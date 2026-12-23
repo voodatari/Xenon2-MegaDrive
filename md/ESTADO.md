@@ -15,7 +15,8 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
 - **Interpolación**: la posición de cada sprite y el scroll se interpolan entre dos pasos, así que la imagen se mueve
   a 50 o 60 imágenes por segundo. La escena se prepara al empezar la espera del juego y se publica en el cambio de
   pantallas, igual que el Amiga la enseña.
-- **Título y menús** (`menu.c`): logotipo, letras de 16×22, zoom y estrellas con planos y sprites.
+- **Título, menús, récords y fin de partida** (`menu.c`): logotipo, letras de 16×22, zoom y estrellas con planos y
+  sprites.
 - **Tienda** (`tienda.c`, generador `gen/tienda.py`): el módulo de la tienda corre sin cambios; unos enganches miran
   lo que dibuja. El fondo fijo va al plano B y las bocas son parches de su mapa. Las casillas, el ruido, las
   persianas, el cursor y los objetos son sprites (los tapados por algo opaco se quitan). El texto y el dinero van en
@@ -24,6 +25,8 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
     desfase; el interior de las casillas coincide imagen a imagen.
   - En el modo Amiga del banco, los costados de la rejilla salen negros y las dos pantallas parpadean al abrirse.
     Es un defecto de la captura del banco, no del juego: la copia que lee la CPU no recibe lo que dibuja el blitter.
+- **Final del juego** (módulo de la tienda: despedida, pantalla vacía con el punto, vuelta al nivel 1): comparado con
+  el Amiga en las partidas `ending` y `ending_natural`, igual salvo la profundidad de color.
 
 ## Cómo se construye y se prueba
 
@@ -56,8 +59,6 @@ el juego ~210 000 ciclos y el controlador ~200 000 (lista de sprites ~69 000, ca
 
 ## Qué falta
 
-- **Pantallas fuera del juego** que faltan: fin de partida y final. El final de la tienda (pantalla vacía, punto,
-  páginas de texto) está empezado pero sin probar.
 - Estrellas de los jefes (`$22DA`): se calculan pero no se dibujan.
 - Sonido: el motor del Amiga sigue corriendo (cuesta ~5 000 ciclos por imagen) pero no suena; falta un controlador
   para el YM2612/PSG/Z80 y rehacer la música.
