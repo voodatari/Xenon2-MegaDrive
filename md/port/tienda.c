@@ -380,8 +380,12 @@ void tienda_vaciar(void) {
     p->sucia = 0;
     p->fondo = -1;
     p->vacia = 1;
-    for (int i = 0; i < TEXTO_N * 8; ++i) T.texto[i] = 0;
-    for (int i = 0; i < (TEXTO_N + 7) / 8; ++i) T.texto_sucio[i] = 0xFF;
+    for (int c = 0; c < TEXTO_N; ++c) {         // solo las que cambian: el final vacía la pantalla en cada paso y
+        uint32_t* t = &T.texto[c * 8];          // solo se suben 40 celdas por imagen
+        uint32_t o = 0;
+        for (int j = 0; j < 8; ++j) { o |= t[j]; t[j] = 0; }
+        if (o) T.texto_sucio[c >> 3] |= (uint8_t)(1 << (c & 7));
+    }
     sellar(p, tienda_ngid - 1, 172, 100);
 }
 
