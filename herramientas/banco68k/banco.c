@@ -565,7 +565,8 @@ static void md_io_write8(uint32_t a, uint8_t v) {
     if (a == 0xA1FF0A) { if (game_started) ++vista_hist[v < 9 ? v : 9]; return; }
     if (a == 0xA1FF08) { cobro_alto = v; return; }
     if (a == 0xA1FF09) {
-        if (!cobrar_drv) refund_line -= cobro_alto << 8 | v;
+        // y se corta el tramo: si no, el juego seguiría por delante de las interrupciones que caen en ese tiempo
+        if (!cobrar_drv) { refund_line -= cobro_alto << 8 | v; m68k_end_timeslice(); }
         return;
     }
     if (a >= 0xA1FF00 && a < 0xA1FF08) {
