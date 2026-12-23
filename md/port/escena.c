@@ -139,6 +139,7 @@ static inline void vdp_soltar(uint16_t sr);
 void escena_carga(uint32_t sector) {
     if (!++gen) gen = 1;
     zona_libre_ok = (sector == 11 || sector == 250 || sector == 514 || sector == 799 || sector == 1154);
+    if (zona_libre_ok) tienda_salir();
     zona_elegir();
     escena_reiniciar(construyendo);
 }
@@ -234,6 +235,7 @@ static volatile uint32_t marcador_listas;
 static volatile uint8_t marcador_listas_b;
 
 void escena_lista(void) {
+    if (tienda_activa) return;
     Escena* e = construyendo;
     if (bob_fin) {
         e->libre = bob_libre;
@@ -1020,6 +1022,14 @@ static void preparar(Escena* e) {
 // Los pasos que no dibujan el juego ni objetos (menús, mensajes) son de menu.c: no se prepara la escena del juego (lo
 // apuntado en ella sería de un paso antiguo).
 void escena_cambio(void) {
+    if (tienda_activa) {
+        if (!menu_activo && !menu_hay()) {
+            lista_hecha = 0;
+            tienda_cambio();
+            return;
+        }
+        tienda_salir();                         // un menú toma la pantalla
+    }
     int objetos = bob_fin && bob_libre != construyendo->bobs;
     if (!juego_dibujado && !objetos && (menu_activo || menu_hay())) {
         lista_hecha = 0;
@@ -1030,6 +1040,18 @@ void escena_cambio(void) {
     if (!lista_hecha) escena_lista();
     lista_hecha = 0;
     if (estado_spr == 3) estado_spr = 2;
+}
+
+// La tienda (tienda.c) usa la RAM de la zona de las escenas y el VDP: sin escenas hasta que se cargue un nivel.
+void escena_tienda(void) {
+    uint16_t sr = vdp_tomar();
+    zona = 0;
+    pila_escena_fin = 0;
+    bobs_cap = 0;
+    spr_buf = 0;
+    bob_libre = bob_fin = 0;                    // los bobs van a bob_registrar y de ahí a tienda_bob (enganches.s)
+    escena_soltar();
+    vdp_soltar(sr);
 }
 
 // Las pantallas fuera del juego (menu.c) toman el VDP: el nivel se vuelve a cargar al volver al juego.
@@ -1043,19 +1065,20 @@ void escena_soltar(void) {
 // ---- paleta ---------------------------------------------------------------------------------------------------
 // Línea 0 = la del Amiga; líneas 1-3 = igual con el índice trio[k-1] cambiado por COLOR00 (negro opaco).
 static uint16_t paleta_antes[16];
-static const Nivel* paleta_nivel = (const Nivel*)1;
+static const uint8_t* paleta_trio = (const uint8_t*)1;
 void escena_paleta(const volatile uint16_t* color) {
-    int cambio = paleta_nivel != nivel;
+    const uint8_t* trio = nivel ? nivel->trio : tienda_activa ? tienda_trio : 0;
+    int cambio = paleta_trio != trio;
     for (int i = 0; i < 16; ++i) {
         uint16_t a = color[i];
         if (a != paleta_antes[i]) { paleta_antes[i] = a; cambio = 1; }
     }
     if (!cambio) return;
-    paleta_nivel = nivel;
+    paleta_trio = trio;
     uint16_t c0 = 0;
     VDP_CTRL32 = CMD_CRAM_W(0);
     for (int16_t k = 0; k < 4; ++k) {
-        int16_t z = k && nivel ? nivel->trio[k - 1] : -1;
+        int16_t z = k && trio ? trio[k - 1] : -1;
         for (int16_t i = 0; i < 16; ++i) {
             uint16_t a = paleta_antes[i];
             uint16_t r = (a >> 9) & 7, g = (a >> 5) & 7, b = (a >> 1) & 7;
@@ -1087,6 +1110,7 @@ static void sat_escribir(const int8_t* t) {
 
 void escena_imagen(void) {
     if (menu_activo) { menu_imagen(); return; }
+    if (tienda_activa) { tienda_imagen(); return; }
     if (estado_spr == 2) {
         const Copia* q = zona ? zona->cola : 0;
         for (uint8_t i = 0; i < pub.ncola; ++i, ++q) dma_vram(q->vram, q->src, q->palabras);

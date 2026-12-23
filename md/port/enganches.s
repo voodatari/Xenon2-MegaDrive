@@ -38,6 +38,16 @@ eng_menu_imagen: jmp eng_menu_imagen_c  | $80A6 (en $8092): logotipo reducido
 eng_menu_texto: jmp eng_menu_texto_c    | $7F12 movea.l $406,a0: línea de 16x22 entera
 eng_menu_punto: jmp eng_menu_punto_c    | $85A4 movea.l $406,a1: estrella
 eng_menu_copiar: jmp eng_menu_copiar_c  | $8FB0 move.w #$1F3F,d0: copia de una pantalla en la otra
+    .globl  eng_tienda_entrar, eng_tienda_hecho, eng_tienda_tira, eng_tienda_negro, eng_tienda_ruido
+    .globl  eng_tienda_cifras, eng_tienda_marco, eng_tienda_vaciar
+eng_tienda_entrar: jmp eng_tienda_entrar_c  | $54E32 movea.l $406,a0: empieza la tienda (tienda.c)
+eng_tienda_hecho: jmp eng_tienda_hecho_c    | $54EB6 movea.l $406,a0: acaba su dibujo del principio
+eng_tienda_tira: jmp eng_tienda_tira_c      | bsr $56912: tira de 7 palabras por línea
+eng_tienda_negro: jmp eng_tienda_negro_c    | bsr $553F2: borrado en negro
+eng_tienda_ruido: jmp eng_tienda_ruido_c    | $56C02 move.w 2(a1),d0: ruido de una casilla
+eng_tienda_cifras: jmp eng_tienda_cifras_c  | $56CB2 move.l $C9A,d0: el dinero
+eng_tienda_marco: jmp eng_tienda_marco_c    | $56756 movea.l $406,a0: barras del marco
+eng_tienda_vaciar: jmp eng_tienda_vaciar_c  | $55198 movea.l $406,a0: pantalla vacía y punto del final
 
 | Los enganches que más se llaman tienen aquí su código (sin el jmp del trampolín).
 | Objeto que dibuja (para seguir sus gráficos de un paso al siguiente al interpolar).
@@ -74,10 +84,21 @@ eng_grafico:
     move.l  %a0,bob_libre
 9:  addq.l  #4,%sp                      | sin la vuelta tras el bsr
     rts
-8:  move.w  %d1,%d2                     | llena o sin zona: bob_registrar
+8:  tst.b   tienda_activa
+    bne.s   7f
+    move.w  %d1,%d2                     | llena o sin zona: bob_registrar
     move.w  %d0,%d1
     move.l  %d3,%d0
     jsr     bob_registrar
+    bra.s   9b
+7:  move.l  4(%sp),-(%sp)               | la tienda (sin zona): tienda_bob(gráfico, x, y, vuelta de quien llamó a $129A)
+    ext.l   %d1
+    move.l  %d1,-(%sp)
+    ext.l   %d0
+    move.l  %d0,-(%sp)
+    move.l  %d3,-(%sp)
+    jsr     tienda_bob
+    lea     16(%sp),%sp
     bra.s   9b
 .endif
 
@@ -145,6 +166,20 @@ eng_grafico_c:
     andi.l  #0xFFFFFF,%d3
     btst    #0,%d3
     bne.s   1f
+.ifdef EXACTO
+    tst.b   tienda_activa
+    beq.s   2f
+    move.l  52(%sp),-(%sp)              | vuelta de quien llamó a $129A (tras los registros y el bsr)
+    ext.l   %d1
+    move.l  %d1,-(%sp)
+    ext.l   %d0
+    move.l  %d0,-(%sp)
+    move.l  %d3,-(%sp)
+    jsr     tienda_bob
+    lea     16(%sp),%sp
+    bra.s   1f
+2:
+.endif
     move.w  %d1,%d2
     move.w  %d0,%d1
     move.l  %d3,%d0
@@ -584,4 +619,72 @@ eng_menu_fila16_c:
     addq.l  #8,%sp
     movem.l (%sp)+,%d0-%d1/%a0-%a1
     lea     0xB666,%a3
+    rts
+
+| ---- la tienda (tienda.c): se mira lo que dibuja y su rutina sigue igual -----------------------------------------
+    .set    T6, TIENDA_ROM - 0x54E00    | dirección del Amiga + T6 = dirección en la ROM
+eng_tienda_entrar_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    jsr     tienda_entrar
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    movea.l SOMBRA+0x406,%a0
+    rts
+eng_tienda_hecho_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    jsr     tienda_inicio_hecho
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    movea.l SOMBRA+0x406,%a0
+    rts
+eng_tienda_marco_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    jsr     tienda_marco
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    movea.l SOMBRA+0x406,%a0
+    rts
+eng_tienda_vaciar_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    jsr     tienda_vaciar
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    movea.l SOMBRA+0x406,%a0
+    rts
+eng_tienda_cifras_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    jsr     tienda_cifras
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    move.l  SOMBRA+0xC9A,%d0
+    rts
+eng_tienda_ruido_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  %a1,-(%sp)
+    jsr     tienda_ruido
+    addq.l  #4,%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    move.w  2(%a1),%d0
+    rts
+| (en lugar del bsr: la vuelta ya está en la pila; se sigue en la rutina del juego)
+eng_tienda_tira_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  %d0,-(%sp)
+    move.l  %a1,-(%sp)
+    move.l  %a0,-(%sp)
+    jsr     tienda_tira
+    lea     12(%sp),%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    jmp     T6+0x56912
+eng_tienda_negro_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  %d0,-(%sp)
+    move.l  %a1,-(%sp)
+    jsr     tienda_negro
+    addq.l  #8,%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    jmp     T6+0x553F2
+| $56D94 lea $4C700,a0 (6 bytes): la letra d0
+eng_tienda_letra_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  %d0,-(%sp)
+    jsr     tienda_letra
+    addq.l  #4,%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    lea     0x4C700,%a0
     rts

@@ -8,7 +8,7 @@ ENTRY(_start)
 MEMORY
 {
     bajo (rx)  : ORIGIN = 0x00000000, LENGTH = 0x400
-    rom (rx)   : ORIGIN = CONTROLADOR_ROM, LENGTH = 0x100000
+    rom (rx)   : ORIGIN = CONTROLADOR_ROM, LENGTH = 0x200000
     ram (rwx)  : ORIGIN = RAM_LO, LENGTH = RAM_HI - RAM_LO
 }
 

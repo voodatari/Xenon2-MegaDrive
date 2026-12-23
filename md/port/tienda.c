@@ -1,0 +1,638 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// La tienda (módulo 6 del disco 2) con el hardware del VDP.
+//
+// El código de la tienda dibuja en su pantalla oculta como en el Amiga (los enganches de enganches.s solo miran lo que
+// hace y le dejan seguir: la lógica va al ciclo con el original). Aquí se apunta, por pantalla del Amiga, lo que se ve:
+//  - fondo (plano B, convertido al construir la ROM: gen/tienda.py): lo que la tienda dibuja al empezar y la cara del
+//    vendedor; la boca son 4 imágenes (se cambian unas filas del mapa);
+//  - "sellos": bobs, tiras de las persianas y ruido de las casillas vacías, cada uno con su imagen ya convertida en
+//    patrones de sprites. Lo que la tienda redibuja en cada paso (casillas, cara, persianas) se borra al empezar el
+//    paso siguiente en esa pantalla; lo que pinta en las dos pantallas a la vez ($553F8: cursor, botones, luces) se
+//    queda hasta que otro dibujo lo pisa en el mismo sitio;
+//  - letras y cifras del dinero: plano A, con unas celdas propias que se escriben como el juego escribe la pantalla.
+// En el cambio de pantallas se escribe la tabla de sprites de atrás; los patrones que falten van a una caché en la VRAM
+// (por DMA en el vblank) y el vblank enseña la tabla nueva cuando están todos.
+// La RAM: la de la copia del mapa del segundo jugador (ZONA_1P), que no se usa hasta el nivel siguiente.
+
+#include <stdint.h>
+#include "juego.h"
+#include "vdp.h"
+#include "escena.h"
+
+#define VAR16(a) (*(volatile uint16_t*)(SOMBRA + (a)))
+#define VAR32(a) (*(volatile uint32_t*)(SOMBRA + (a)))
+#define M6(a) ((uint32_t)(a) - 0x54E00UL + TIENDA_ROM)   // dirección del módulo de la tienda en la ROM
+
+typedef struct __attribute__((packed, aligned(2))) {
+    uint16_t celda;                             // primera celda en tienda_spr_celdas
+    uint8_t ncel, npz;
+    uint16_t pz;                                // primera pieza
+    uint8_t w, h, opaco, linea;
+    int8_t dx, dy;                              // esquina respecto al punto de anclaje
+} Gid;
+typedef struct { int8_t dx, dy; uint8_t tam, c0; } Pieza;
+_Static_assert(sizeof(Gid) == 12 && sizeof(Pieza) == 4, "gen/tienda.py");
+
+extern const uint16_t tienda_fondo_n, tienda_nclaves, tienda_ngid, tienda_fondo_mapa[1000], tienda_parches[];
+extern const uint8_t tienda_trio[4];
+extern const uint32_t tienda_claves[];
+extern const Gid tienda_gid[];
+extern const Pieza tienda_piezas[];
+extern const uint32_t tienda_letras[], tienda_digitos[];
+extern const uint8_t tienda_fondo_celdas[], tienda_spr_celdas[];
+
+// Lo que dibuja la tienda (direcciones del Amiga)
+#define CARA 0x5F43E
+#define BARBILLA 0x5FF9E
+#define BOCA 0x601CE
+#define BOCA_PASO 1904
+#define VUELTA_DOS_A 0x5540C                    // $553F8: el mismo bob en las dos pantallas
+#define VUELTA_DOS_B 0x5541C
+#define VUELTA_FONDO 0x56A44                    // $569BC: fondo de una casilla con objeto
+#define VUELTA_OBJETO 0x56A86                   // y el objeto, centrado
+#define FILAS_TEXTO 0x56DA2                     // operando del lea de la tabla de filas de $56D8C
+
+// VRAM
+#define TEXTO_N 154                             // celdas del plano A: texto (14x10) y dinero (7x2)
+#define RECORTE_N 32                            // celdas de las piezas recortadas por abajo (una tanda por tabla)
+#define RECORTE0 (1536 - 2 * RECORTE_N)
+#define CACHE_FIN RECORTE0
+#define ALTA0 1920                              // $F000-$FFFF: más caché
+#define ALTA_U 16
+static const uint16_t base_sat[2] = {0xD000, 0xD800};
+
+#define NDYN 56
+#define NPER 24
+#define NGID 512
+#define UNIDADES 112
+#define NCOLA 64
+#define NR 40
+typedef struct { uint16_t gid; int16_t x, y; uint8_t c0, recorte; } Sello;
+// c0: rectángulos de lo opaco anteriores a él; recorte: última línea que se ve ([$420] al dibujarlo)
+typedef struct { int16_t x0, y0, x1, y1; } Rect;
+typedef struct {
+    Sello dyn[NDYN];
+    Sello per[NPER];
+    Rect r[NR];                                 // lo opaco dibujado en este paso (tapa a los sellos de antes)
+    uint8_t ndyn, nper, nr, boca, vacia, sucia;
+    int8_t fondo;                               // sello del fondo de casilla recién puesto (-1 = no)
+} Pant;
+typedef struct { uint16_t vram, palabras; const uint8_t* src; } Copia;
+typedef struct {
+    // depuración, al principio (el banco las lee en ZONA_1P: +0 sin clave, +2 sin VRAM, +4 sprites, +6 cola llena,
+    // +8 las últimas claves sin gráfico)
+    uint16_t sin_clave, sin_vram, sprites_max, cola_llena;
+    uint32_t claves[8];
+    Pant pant[2];
+    uint32_t texto[TEXTO_N * 8];                // celdas del plano A (una palabra larga por fila de 8 puntos)
+    uint8_t texto_sucio[(TEXTO_N + 7) / 8];
+    uint16_t gid_celda[NGID];                   // celda de la VRAM (0 = no está)
+    uint16_t gid_paso[NGID];                    // último paso que lo ha usado
+    uint16_t unidad[UNIDADES];                  // gid + 1 de cada grupo de 8 celdas de la caché
+    Copia cola[NCOLA];
+    uint8_t ncola, icola;
+    uint8_t pend, sat_pend, sat_vis, boca_pend, boca_vis, vacia_pend, vacia_vis, encendida, iniciando;
+    uint16_t paso, paso_pend, paso_vis;
+    uint16_t texto0, cache0, nu;                // celdas del texto, de la caché; unidades de la caché baja
+    uint8_t ultimo_tam;                         // tamaño del último sprite escrito (cierra la lista)
+    uint8_t nrecorte;                           // celdas de recorte usadas en la tabla que se escribe
+    uint8_t recorte[2][RECORTE_N * 32];         // sus patrones (el DMA del vblank los copia)
+} Tienda;
+#define T (*(Tienda*)ZONA_1P)
+_Static_assert(sizeof(Tienda) <= 12000, "no cabe en la copia del mapa del segundo jugador");
+
+uint8_t tienda_activa;
+
+static inline uint16_t vdp_tomar(void) {
+    uint16_t sr;
+    __asm__ volatile("move.w %%sr,%0\n\tori.w #0x0700,%%sr" : "=d"(sr) : : "memory");
+    return sr;
+}
+static inline void vdp_soltar(uint16_t sr) { __asm__ volatile("move.w %0,%%sr" : : "d"(sr) : "memory"); }
+static inline uint8_t reg1(int encendida) {
+    return (uint8_t)((encendida ? 0x74 : 0x34) | (*(volatile uint8_t*)0xA10001 & 0x40 ? 0x08 : 0));
+}
+
+static void dma(uint16_t vram, const void* src, uint32_t palabras) {
+    uint32_t s = (uint32_t)src;
+    while (palabras) {
+        uint32_t hasta = ((s | 0x1FFFF) + 1 - s) >> 1;
+        uint32_t n = palabras < hasta ? palabras : hasta;
+        if (n > 0x7FFF) n = 0x7FFF;
+        vdp_dma(CMD_VRAM_DMA(vram), (const void*)s, (uint16_t)n);
+        vram += (uint16_t)(n * 2);
+        s += n * 2;
+        palabras -= n;
+    }
+}
+
+static void vram_cero(uint16_t vram, uint16_t largos) {
+    VDP_CTRL32 = CMD_VRAM_W(vram);
+    while (largos--) VDP_DATA32 = 0;
+}
+
+// ---- gráficos ---------------------------------------------------------------------------------------------------
+
+static int gid_de(uint32_t clave) {
+    int lo = 0, hi = (int)tienda_nclaves - 1;
+    while (lo <= hi) {
+        int m = (lo + hi) >> 1;
+        uint32_t k = tienda_claves[m];
+        if (k == clave) return m;
+        if (k < clave) lo = m + 1; else hi = m - 1;
+    }
+    return -1;
+}
+
+static void sin_clave(uint32_t clave) {
+    for (int i = 0; i < 8; ++i)
+        if (T.claves[i] == clave) return;
+    T.claves[T.sin_clave & 7] = clave;
+    ++T.sin_clave;
+}
+
+static inline Pant* pant_de(uint32_t pantalla) { return &T.pant[(pantalla & 0xFFFFFF) >= 0x4C700]; }
+
+// ¿Tapan los rectángulos r[i..n) entero el rectángulo (x0, y0)-(x1, y1)? (se le quitan uno a uno)
+static int cubierto(int x0, int y0, int x1, int y1, const Rect* r, int i, int n) {
+    for (; i < n; ++i) {
+        const Rect* q = &r[i];
+        if (q->x1 <= x0 || q->x0 >= x1 || q->y1 <= y0 || q->y0 >= y1) continue;
+        if (y0 < q->y0 && !cubierto(x0, y0, x1, q->y0, r, i + 1, n)) return 0;
+        if (y1 > q->y1 && !cubierto(x0, q->y1, x1, y1, r, i + 1, n)) return 0;
+        int ya = y0 > q->y0 ? y0 : q->y0, yb = y1 < q->y1 ? y1 : q->y1;
+        if (x0 < q->x0 && !cubierto(x0, ya, q->x0, yb, r, i + 1, n)) return 0;
+        if (x1 > q->x1 && !cubierto(q->x1, ya, x1, yb, r, i + 1, n)) return 0;
+        return 1;
+    }
+    return 0;
+}
+
+// Quita los sellos que lo opaco dibujado después de ellos en este paso tapa enteros.
+static void tapar_lista(Pant* p, Sello* s, uint8_t* n, const Rect* q, int en_lista) {
+    uint8_t k = 0;
+    for (uint8_t i = 0; i < *n; ++i) {
+        const Gid* g = &tienda_gid[s[i].gid];
+        int x0 = s[i].x + g->dx, y0 = s[i].y + g->dy, x1 = x0 + g->w, y1 = y0 + g->h;
+        if (!(q->x1 <= x0 || q->x0 >= x1 || q->y1 <= y0 || q->y0 >= y1)) {
+            if (en_lista ? cubierto(x0, y0, x1, y1, p->r, s[i].c0, p->nr) : cubierto(x0, y0, x1, y1, q, 0, 1))
+                continue;
+        }
+        s[k++] = s[i];
+    }
+    *n = k;
+}
+static void tapar(Pant* p, int x0, int y0, int x1, int y1) {
+    Rect q = {(int16_t)x0, (int16_t)y0, (int16_t)x1, (int16_t)y1};
+    int en_lista = p->nr < NR;                  // (si no cabe, solo cuenta este)
+    if (en_lista) p->r[p->nr++] = q;
+    tapar_lista(p, p->dyn, &p->ndyn, &q, en_lista);
+    tapar_lista(p, p->per, &p->nper, &q, en_lista);
+    p->fondo = -1;
+}
+
+// Lo que la tienda redibuja en cada paso: al empezar el paso en esta pantalla se olvida el anterior.
+static void paso_empieza(Pant* p) {
+    if (!p->sucia) return;
+    p->sucia = 0;
+    p->ndyn = 0;
+    p->fondo = -1;
+}
+
+static void sellar(Pant* p, int gid, int x, int y) {
+    const Gid* g = &tienda_gid[gid];
+    paso_empieza(p);
+    if (g->opaco) {
+        int8_t f = p->fondo;
+        tapar(p, x + g->dx, y + g->dy, x + g->dx + g->w, y + g->dy + g->h);
+        p->fondo = f;
+    }
+    if (p->ndyn >= NDYN) return;
+    Sello* s = &p->dyn[p->ndyn++];
+    s->gid = (uint16_t)gid;
+    s->x = (int16_t)x;
+    s->y = (int16_t)y;
+    s->c0 = p->nr;
+    int16_t r = (int16_t)VAR16(0x420);
+    s->recorte = (uint8_t)(r < 0 ? 0 : r > 199 ? 199 : r);
+}
+
+// ---- letras y cifras: plano A -----------------------------------------------------------------------------------
+
+static int texto_celda(int cx, int cy) {
+    if (cx >= 26 && cx < 40 && cy >= 14 && cy < 24) return (cy - 14) * 14 + (cx - 26);
+    if (cx >= 17 && cx < 24 && cy >= 21 && cy < 23) return 140 + (cy - 21) * 7 + (cx - 17);
+    return -1;
+}
+
+// 8 puntos (una fila de una letra) en x (múltiplo de 8), y: con o = 1 se suman los 4 de la izquierda a la derecha.
+static void texto_fila(int x, int y, uint32_t fila, int o) {
+    int c = texto_celda(x >> 3, y >> 3);
+    if (c < 0) return;
+    uint32_t* d = &T.texto[c * 8 + (y & 7)];
+    *d = o ? *d | fila >> 16 : fila;
+    T.texto_sucio[c >> 3] |= (uint8_t)(1 << (c & 7));
+}
+
+// Pone a 0 los puntos x0..x1-1 de las líneas y0..y1-1 (borrado en negro o tira opaca encima).
+static void texto_borrar(int x0, int y0, int x1, int y1) {
+    for (int y = y0; y < y1; ++y)
+        for (int cx = x0 >> 3; cx <= (x1 - 1) >> 3; ++cx) {
+            int c = texto_celda(cx, y >> 3);
+            if (c < 0) continue;
+            int a = x0 > cx * 8 ? x0 - cx * 8 : 0, b = x1 < cx * 8 + 8 ? x1 - cx * 8 : 8;
+            uint32_t m = (b - a >= 8 ? 0xFFFFFFFFUL : ((1UL << ((b - a) * 4)) - 1) << ((8 - b) * 4));
+            T.texto[c * 8 + (y & 7)] &= ~m;
+            T.texto_sucio[c >> 3] |= (uint8_t)(1 << (c & 7));
+        }
+}
+
+// $56D94 (lea $4C700,a0 de $56D8C): la letra d0 en la columna [$4F6] (de 4 puntos) y la fila [$4F8].
+void tienda_letra(uint32_t d0) {
+    if (!tienda_activa) return;
+    int c = (int)(d0 & 0xFF) - 32;
+    if (c < 0 || c >= 64) return;
+    const int16_t* filas = (const int16_t*)(*(const volatile uint32_t*)M6(FILAS_TEXTO) & 0xFFFFFF);
+    int y = filas[VAR16(0x4F8)] / 160;
+    uint16_t col = VAR16(0x4F6);
+    for (int j = 0; j < 8; ++j) texto_fila((col >> 1) * 8, y + j, tienda_letras[c * 8 + j], col & 1);
+}
+
+// $56CB2: el dinero [$C9A] con 7 cifras ($1636) en x = 136, y = 172.
+void tienda_cifras(void) {
+    if (!tienda_activa) return;
+    uint32_t v = VAR32(0xC9A);
+    static const uint32_t pot[7] = {1000000, 100000, 10000, 1000, 100, 10, 1};
+    for (int k = 0; k < 7; ++k) {
+        int d = 0;
+        while (v >= pot[k] && d < 9) { v -= pot[k]; ++d; }
+        for (int j = 0; j < 8; ++j) texto_fila(136 + 8 * k, 172 + j, tienda_digitos[d * 8 + j], 0);
+    }
+}
+
+// ---- lo que dibuja la tienda (hilo del juego) -------------------------------------------------------------------
+
+// $129A (bsr $107E) en la tienda: gráfico, punto de anclaje y la vuelta de quien llamó a $129A.
+void tienda_bob(uint32_t grafico, int32_t x, int32_t y, uint32_t vuelta) {
+    if (T.iniciando) return;                    // la rejilla del principio: está en el fondo
+    uint32_t a = grafico & 0xFFFFFF;
+    vuelta &= 0xFFFFFF;
+    Pant* p = pant_de(VAR32(0x406));
+    x = (int16_t)x;
+    y = (int16_t)y;
+    if (vuelta == M6(VUELTA_DOS_A) || vuelta == M6(VUELTA_DOS_B)) {
+        int g = gid_de(a);
+        if (g < 0) { sin_clave(a); return; }
+        for (uint8_t i = 0; i < p->nper; ++i)    // en el mismo sitio: lo pisa
+            if (p->per[i].x == x && p->per[i].y == y) {
+                for (; i + 1 < p->nper; ++i) p->per[i] = p->per[i + 1];
+                --p->nper;
+                break;
+            }
+        if (p->nper >= NPER) {
+            for (uint8_t i = 0; i + 1 < p->nper; ++i) p->per[i] = p->per[i + 1];
+            --p->nper;
+        }
+        Sello* s = &p->per[p->nper++];
+        s->gid = (uint16_t)g;
+        s->x = (int16_t)x;
+        s->y = (int16_t)y;
+        s->c0 = p->nr;
+        s->recorte = 199;
+        return;
+    }
+    if (vuelta == M6(VUELTA_OBJETO) && p->fondo >= 0 && p->fondo < p->ndyn) {
+        int g = gid_de(a | 0x01000000);         // el objeto sobre el fondo de su casilla: una imagen
+        if (g >= 0) {
+            p->dyn[(uint8_t)p->fondo].gid = (uint16_t)g;
+            p->fondo = -1;
+            return;
+        }
+    }
+    int g = gid_de(a);
+    if (g < 0) { sin_clave(a); return; }
+    sellar(p, g, x, y);
+    p->fondo = vuelta == M6(VUELTA_FONDO) ? (int8_t)(p->ndyn - 1) : -1;
+}
+
+// Pantalla y posición de una dirección de pantalla del Amiga (a1 de $56912 y $553F2).
+static Pant* posicion(uint32_t a1, int* x, int* y) {
+    a1 &= 0xFFFFFF;
+    uint32_t base = a1 >= 0x4C700 ? 0x4C700 : 0x44000;
+    uint32_t o = a1 - base;
+    *y = (int)(o / 160);
+    *x = (int)(o % 160) * 8;
+    return &T.pant[base == 0x4C700];
+}
+
+// bsr $56912: tira de 7 palabras por línea (x 215-310 opacos), d0 + 1 líneas de a0 en a1.
+void tienda_tira(uint32_t a0, uint32_t a1, uint32_t d0) {
+    if (!tienda_activa || T.iniciando) return;
+    int x, y, n = (int16_t)d0 + 1;
+    Pant* p = posicion(a1, &x, &y);
+    x += 7;
+    uint32_t src = a0 & 0xFFFFFF;
+    paso_empieza(p);
+    tapar(p, x, y, x + 96, y + n);
+    texto_borrar(x, y, x + 96, y + n);
+    if (src == M6(CARA) || src == M6(BARBILLA)) return;   // el fondo
+    for (int k = 0; k < 4; ++k)
+        if (src == M6(BOCA) + (uint32_t)k * BOCA_PASO) { p->boca = (uint8_t)k; return; }
+    uint32_t clave = src | (uint32_t)n << 24 | 0x80000000UL;
+    int g = gid_de(clave);
+    if (g < 0) { sin_clave(clave); return; }
+    sellar(p, g, x, y);
+}
+
+// bsr $553F2: borra en negro d0 líneas (x 215-310) desde a1.
+void tienda_negro(uint32_t a1, uint32_t d0) {
+    if (!tienda_activa) return;
+    int x, y, n = (uint16_t)d0;
+    if (n <= 0) return;
+    Pant* p = posicion(a1, &x, &y);
+    x += 7;
+    tapar(p, x, y, x + 96, y + n);
+    texto_borrar(x, y, x + 96, y + n);
+}
+
+// $56C02 (move.w 2(a1),d0): ruido de la casilla a1 (32x28 en su posición).
+void tienda_ruido(uint32_t a1) {
+    if (!tienda_activa || T.iniciando) return;
+    const volatile int16_t* c = (const volatile int16_t*)(a1 & 0xFFFFFF);
+    int x = c[1], y = c[2];
+    Pant* p = pant_de(VAR32(0x406));
+    sellar(p, tienda_nclaves + ((x * 3 + y * 5 + T.paso * 7) >> 2 & 7), x, y);
+}
+
+// $56756: vuelve a poner las barras del marco (x 208-319, líneas 0-8 y 105-113) al acabar las persianas.
+void tienda_marco(void) {
+    if (!tienda_activa) return;
+    Pant* p = pant_de(VAR32(0x406));
+    tapar(p, 208, 0, 320, 9);
+    tapar(p, 208, 105, 320, 114);
+}
+
+// $55198: borra la pantalla oculta y pone el punto del final (4x3 en x 172, y 100).
+void tienda_vaciar(void) {
+    if (!tienda_activa) return;
+    Pant* p = pant_de(VAR32(0x406));
+    p->ndyn = p->nper = 0;
+    p->sucia = 0;
+    p->fondo = -1;
+    p->vacia = 1;
+    for (int i = 0; i < TEXTO_N * 8; ++i) T.texto[i] = 0;
+    for (int i = 0; i < (TEXTO_N + 7) / 8; ++i) T.texto_sucio[i] = 0xFF;
+    sellar(p, tienda_ngid - 1, 172, 100);
+}
+
+// ---- entrar y salir ---------------------------------------------------------------------------------------------
+
+static void fondo_fila(int r) {
+    if (r < 25) dma((uint16_t)(VRAM_PLANE_B + r * 128), tienda_fondo_mapa + r * 40, 40);
+    else vram_cero((uint16_t)(VRAM_PLANE_B + r * 128), 20);
+}
+
+static void parche(int k, int base) {
+    const uint16_t* q = tienda_parches;
+    for (int i = 0; i < k; ++i) q += 1 + 2 * q[0];
+    for (uint16_t n = *q++; n; --n, q += 2) {
+        VDP_CTRL32 = CMD_VRAM_W(VRAM_PLANE_B + q[0] / 40 * 128 + q[0] % 40 * 2);
+        VDP_DATA = base ? tienda_fondo_mapa[q[0]] : q[1];
+    }
+}
+
+void escena_tienda(void);
+// $54E32 (movea.l $406.w,a0 al empezar la tienda): toma el VDP.
+void tienda_entrar(void) {
+    if (tienda_ngid > NGID) return;             // (no pasa: lo comprueba gen/tienda.py)
+    menu_salir();
+    escena_tienda();                            // sin escenas del juego (su RAM es la nuestra)
+    uint16_t sr = vdp_tomar();
+    menu_apagada = 0;
+    uint16_t* w = (uint16_t*)&T;
+    for (uint16_t i = 0; i < sizeof(Tienda) / 2; ++i) w[i] = 0;
+    for (int k = 0; k < 2; ++k) T.pant[k].fondo = -1;
+    T.texto0 = tienda_fondo_n;
+    T.cache0 = (uint16_t)((T.texto0 + TEXTO_N + 7) & ~7);
+    T.nu = (uint16_t)((CACHE_FIN - T.cache0) / 8);
+    T.paso = 2;
+    T.paso_vis = 1;
+    T.iniciando = 1;
+    vdp_reg(0x01, reg1(0));
+    vdp_reg(0x02, VRAM_PLANE_A >> 10);
+    vdp_reg(0x04, VRAM_PLANE_B >> 13);
+    vdp_reg(0x05, base_sat[0] >> 9);
+    vdp_reg(0x12, 0x00);                        // sin ventana
+    VDP_CTRL32 = CMD_VRAM_W(VRAM_HSCROLL);
+    VDP_DATA32 = 0;
+    VDP_CTRL32 = CMD_VSRAM_W(0);
+    VDP_DATA32 = 0;
+    dma(0, tienda_fondo_celdas, (uint32_t)tienda_fondo_n * 16);
+    for (int r = 0; r < 32; ++r) fondo_fila(r);
+    if (VAR16(0x428)) parche(3, 0);             // dos jugadores
+    vram_cero((uint16_t)(T.texto0 * 32), TEXTO_N * 8);
+    vram_cero(VRAM_PLANE_A, 64 * 32 / 2);
+    for (int c = 0; c < TEXTO_N; ++c) {
+        int cx = c < 140 ? 26 + c % 14 : 17 + (c - 140) % 7, cy = c < 140 ? 14 + c / 14 : 21 + (c - 140) / 7;
+        VDP_CTRL32 = CMD_VRAM_W(VRAM_PLANE_A + cy * 128 + cx * 2);
+        VDP_DATA = (uint16_t)(T.texto0 + c);
+    }
+    for (int j = 0; j < 2; ++j) vram_cero(base_sat[j], 2);
+    tienda_activa = 1;
+    vdp_soltar(sr);
+}
+
+// $54EB6 (copia de la pantalla del principio en la otra): lo que viene ya no está en el fondo.
+void tienda_inicio_hecho(void) { T.iniciando = 0; }
+
+// Al cargar un nivel (escena.c) o si un menú toma la pantalla: los registros del juego, con la pantalla apagada hasta
+// la primera escena del juego (menu_encender).
+void tienda_salir(void) {
+    if (!tienda_activa) return;
+    tienda_activa = 0;
+    uint16_t sr = vdp_tomar();
+    vdp_reg(0x01, reg1(0));
+    vdp_reg(0x05, VRAM_SPRITES >> 9);
+    vdp_reg(0x12, 0x80 | 24);
+    menu_apagada = 1;
+    vdp_soltar(sr);
+}
+
+// ---- caché de patrones de los sprites ---------------------------------------------------------------------------
+
+static inline uint16_t unidad_celda(int u) {
+    return (uint16_t)(u < T.nu ? T.cache0 + u * 8 : ALTA0 + (u - T.nu) * 8);
+}
+
+static int hueco(int nu) {
+    int total = T.nu + ALTA_U;
+    for (int u = 0; u + nu <= total; ++u) {
+        if (u < T.nu && u + nu > T.nu) { u = T.nu - 1; continue; }   // no cruza de la caché baja a la alta
+        int k = 0;
+        while (k < nu && !T.unidad[u + k]) ++k;
+        if (k == nu) return u;
+        u += k;
+    }
+    return -1;
+}
+
+static void soltar_viejos(void) {
+    int total = T.nu + ALTA_U;
+    for (int u = 0; u < total; ++u) {
+        uint16_t g = T.unidad[u];
+        if (!g--) continue;
+        if ((int16_t)(T.gid_paso[g] - T.paso_vis) >= 0) continue;   // lo usa la tabla que se ve o la que se hace
+        T.gid_celda[g] = 0;
+        for (int v = u; v < total && T.unidad[v] == g + 1; ++v) T.unidad[v] = 0;
+    }
+}
+
+// Celda de la VRAM con los patrones del gid (los pide por DMA si no están); 0 si no caben.
+static uint16_t cargar(int gid) {
+    T.gid_paso[gid] = T.paso;
+    if (T.gid_celda[gid]) return T.gid_celda[gid];
+    const Gid* g = &tienda_gid[gid];
+    int nu = (g->ncel + 7) >> 3;
+    if (T.ncola >= NCOLA) { ++T.cola_llena; return 0; }
+    int u = hueco(nu);
+    if (u < 0) { soltar_viejos(); u = hueco(nu); }
+    if (u < 0) { ++T.sin_vram; return 0; }
+    for (int k = 0; k < nu; ++k) T.unidad[u + k] = (uint16_t)(gid + 1);
+    uint16_t c = unidad_celda(u);
+    T.gid_celda[gid] = c;
+    Copia* q = &T.cola[T.ncola++];
+    q->vram = (uint16_t)(c * 32);
+    q->palabras = (uint16_t)(g->ncel * 16);
+    q->src = tienda_spr_celdas + (uint32_t)g->celda * 32;
+    return c;
+}
+
+// ---- publicar (hilo del juego, en el cambio de pantallas) -------------------------------------------------------
+
+// Pieza que el recorte de abajo corta: sus columnas hasta la línea r (incluida), copiadas en las celdas de recorte de
+// la tabla j. Devuelve la celda (0 si no caben) y el tamaño del sprite en *tam.
+static uint16_t recortar(int j, const Gid* g, const Pieza* pz, int filas, uint8_t* tam) {
+    int cw = (pz->tam >> 2) + 1, ch = (pz->tam & 3) + 1, ch2 = (filas + 7) >> 3;
+    if (T.nrecorte + cw * ch2 > RECORTE_N) return 0;
+    uint16_t celda = (uint16_t)(RECORTE0 + j * RECORTE_N + T.nrecorte);
+    uint32_t* d = (uint32_t*)&T.recorte[j][T.nrecorte * 32];
+    for (int c = 0; c < cw; ++c) {
+        const uint32_t* o = (const uint32_t*)(tienda_spr_celdas + (uint32_t)(g->celda + pz->c0 + c * ch) * 32);
+        for (int k = 0; k < ch2 * 8; ++k) *d++ = k < filas ? o[k] : 0;
+    }
+    T.nrecorte = (uint8_t)(T.nrecorte + cw * ch2);
+    *tam = (uint8_t)((cw - 1) << 2 | (ch2 - 1));
+    return celda;
+}
+
+static int sprites_sello(uint16_t sat, int j, int n, const Sello* s) {
+    const Gid* g = &tienda_gid[s->gid];
+    uint16_t c = cargar(s->gid);
+    if (!c) return n;
+    const Pieza* pz = &tienda_piezas[g->pz];
+    for (uint8_t i = 0; i < g->npz && n < 80; ++i, ++pz) {
+        int x = s->x + pz->dx, y = s->y + pz->dy;
+        int w = ((pz->tam >> 2) + 1) * 8, h = ((pz->tam & 3) + 1) * 8;
+        if (x + w <= 0 || x >= 320 || y + h <= 0 || y >= 240 || x <= -128 || y <= -128) continue;
+        if (y > s->recorte) continue;
+        uint8_t tam = pz->tam;
+        uint16_t celda = (uint16_t)(c + pz->c0);
+        if (y + h - 1 > s->recorte && s->recorte < 199) {
+            celda = recortar(j, g, pz, s->recorte - y + 1, &tam);
+            if (!celda) continue;
+        }
+        VDP_CTRL32 = CMD_VRAM_W(sat + n * 8);
+        VDP_DATA = (uint16_t)(y + 128);
+        VDP_DATA = (uint16_t)(tam << 8 | (n + 1));
+        VDP_DATA = (uint16_t)(g->linea << 13 | celda);
+        VDP_DATA = (uint16_t)(x + 128);
+        T.ultimo_tam = tam;
+        ++n;
+    }
+    return n;
+}
+
+void tienda_cambio(void) {
+    Pant* p = pant_de(VAR32(0x406));
+    uint16_t sr = vdp_tomar();
+    int j = T.sat_vis ^ 1;
+    uint16_t sat = base_sat[j];
+    int n = 0;
+    T.nrecorte = 0;
+    for (int i = p->nper - 1; i >= 0; --i) n = sprites_sello(sat, j, n, &p->per[i]);   // encima: lo último dibujado
+    for (int i = p->ndyn - 1; i >= 0; --i) n = sprites_sello(sat, j, n, &p->dyn[i]);
+    if (T.nrecorte && T.ncola < NCOLA) {        // las piezas recortadas, con los demás patrones
+        Copia* q = &T.cola[T.ncola++];
+        q->vram = (uint16_t)((RECORTE0 + j * RECORTE_N) * 32);
+        q->palabras = (uint16_t)(T.nrecorte * 16);
+        q->src = T.recorte[j];
+    }
+    if (n > T.sprites_max) T.sprites_max = (uint16_t)n;
+    if (n) {
+        VDP_CTRL32 = CMD_VRAM_W(sat + (n - 1) * 8 + 2);   // el último acaba la lista
+        VDP_DATA = (uint16_t)(T.ultimo_tam << 8);
+    } else {
+        vram_cero(sat, 2);
+    }
+    T.pend = 1;
+    T.sat_pend = (uint8_t)j;
+    T.boca_pend = p->boca;
+    T.vacia_pend = p->vacia;
+    T.paso_pend = T.paso;
+    ++T.paso;
+    T.pant[0].sucia = T.pant[1].sucia = 1;      // el paso siguiente en cada pantalla la redibuja
+    p->nr = 0;                                  // lo tapado en el paso que se acaba ya está aplicado
+    for (uint8_t i = 0; i < p->ndyn; ++i) p->dyn[i].c0 = 0;
+    for (uint8_t i = 0; i < p->nper; ++i) p->per[i].c0 = 0;
+    vdp_soltar(sr);
+}
+
+// ---- en cada imagen (vblank) ------------------------------------------------------------------------------------
+
+#define PRESUPUESTO 2400                        // palabras de DMA por imagen (patrones de los sprites)
+
+void tienda_imagen(void) {
+    int sub = 0;
+    for (int b = 0; b < (TEXTO_N + 7) / 8 && sub < 40; ++b) {
+        uint8_t m = T.texto_sucio[b];
+        if (!m) continue;
+        for (int i = 0; i < 8 && sub < 40; ++i) {
+            if (!(m & (1 << i))) continue;
+            int c = b * 8 + i;
+            if (c < TEXTO_N) dma((uint16_t)((T.texto0 + c) * 32), &T.texto[c * 8], 16);
+            m &= (uint8_t)~(1 << i);
+            ++sub;
+        }
+        T.texto_sucio[b] = m;
+    }
+    if (!T.pend) return;
+    uint32_t gasto = 0;
+    while (T.icola < T.ncola && gasto < PRESUPUESTO) {
+        const Copia* q = &T.cola[T.icola++];
+        dma(q->vram, q->src, q->palabras);
+        gasto += q->palabras;
+    }
+    if (T.icola < T.ncola) return;              // faltan patrones: se sigue viendo la tabla anterior
+    T.icola = T.ncola = 0;
+    vdp_reg(0x05, base_sat[T.sat_pend] >> 9);
+    if (T.vacia_pend != T.vacia_vis) {
+        for (int r = 0; r < 25; ++r)
+            if (T.vacia_pend) vram_cero((uint16_t)(VRAM_PLANE_B + r * 128), 20);
+            else fondo_fila(r);
+        if (!T.vacia_pend && VAR16(0x428)) parche(3, 0);
+        T.vacia_vis = T.vacia_pend;
+        T.boca_vis = 0;
+    }
+    if (!T.vacia_vis && T.boca_pend != T.boca_vis) {
+        if (T.boca_vis) parche(T.boca_vis - 1, 1);
+        if (T.boca_pend) parche(T.boca_pend - 1, 0);
+        T.boca_vis = T.boca_pend;
+    }
+    T.sat_vis = T.sat_pend;
+    T.paso_vis = T.paso_pend;
+    T.pend = 0;
+    if (!T.encendida) {
+        T.encendida = 1;
+        vdp_reg(0x01, reg1(1));
+    }
+}

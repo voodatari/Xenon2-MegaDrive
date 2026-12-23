@@ -23,3 +23,10 @@ void menu_juego(void);
 void menu_cambio(void);
 int menu_hay(void);
 void menu_imagen(void);
+extern uint8_t menu_apagada;
+// tienda.c
+extern uint8_t tienda_activa;
+extern const uint8_t tienda_trio[4];
+void tienda_cambio(void);
+void tienda_imagen(void);
+void tienda_salir(void);

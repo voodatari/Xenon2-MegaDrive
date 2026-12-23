@@ -29,6 +29,7 @@ sys.path.insert(0, str(HERE / "gen"))
 import graficos  # noqa: E402
 import catalogo  # noqa: E402
 import menus  # noqa: E402
+import tienda  # noqa: E402
 
 CFLAGS = ["-m68000", "-O2", "-g", "-fomit-frame-pointer", "-ffreestanding", "-fno-builtin", "-nostdlib",
           "-Wall", "-Wextra", "-std=gnu11", "-ffunction-sections", "-fdata-sections"]
@@ -91,7 +92,19 @@ GANCHOS = [
     ("game", 0x8B6A, bytes.fromhex("47f90000b666"), "eng_menu_fila16", 12),  # lea $B666,a3: fila de 16x16
     ("game", 0x85A4, bytes.fromhex("22788406"), "eng_menu_punto", 16),       # movea.l $406.w,a1: estrella
     ("game", 0x8FB0, bytes.fromhex("303c1f3f"), "eng_menu_copiar", 8),       # move.w #$1F3F,d0: copia
-]
+    # la tienda (port/tienda.c): se mira lo que dibuja y sigue igual
+    ("level6", 0x54E32, bytes.fromhex("20788406"), "eng_tienda_entrar", 16),   # movea.l $406.w,a0: empieza
+    ("level6", 0x54EB6, bytes.fromhex("20788406"), "eng_tienda_hecho", 16),    # copia del dibujo del principio
+    ("level6", 0x56756, bytes.fromhex("20788406"), "eng_tienda_marco", 16),    # barras del marco
+    ("level6", 0x55198, bytes.fromhex("20788406"), "eng_tienda_vaciar", 16),   # pantalla vacía del final
+    ("level6", 0x56CB2, bytes.fromhex("20388c9a"), "eng_tienda_cifras", 16),   # move.l $C9A.w,d0: el dinero
+    ("level6", 0x56C02, bytes.fromhex("30290002"), "eng_tienda_ruido", 12),    # move.w 2(a1),d0: ruido
+    ("level6", 0x56D94, bytes.fromhex("41f90004c700"), "eng_tienda_letra", 12),   # lea $4C700,a0: una letra
+] + [("level6", a, None, "eng_tienda_tira", 18)       # bsr $56912 (tira de 7 palabras por línea)
+     for a in (0x5663A, 0x5664E, 0x5667A, 0x566B8, 0x566DC, 0x5690C)] + \
+    [("level6", a, None, "eng_tienda_negro", 18)      # bsr $553F2 (borrado en negro)
+     for a in (0x55368, 0x55374, 0x568FC)]
+BSR_DESTINO = {"eng_tienda_tira": 0x56912, "eng_tienda_negro": 0x553F2}
 # Coste para el banco de las instrucciones cambiadas por TRAP (move.w d8(pc,d5.w),d5; tst.w (a1); tst.w 0(a1,d3.w))
 COSTE_TRAP = {0x22EE: 14, 0x5636A: 8, 0x5638C: 14}
 
@@ -181,7 +194,7 @@ def main():
         "HW_BASE": cons["hw"], "SOMBRA": cons["sombra"], "JUEGO_PC": cons["inicio_pc"], "JUEGO_SSP": cons["inicio_ssp"],
         "MAPA_RAM": mapa_ram, "MAPA_AMIGA": 0x80000 - mapa_size, "NIVEL3_ROM": cons["rom_base"]["level3"],
         "ORIGINAL_DESDE": ORIGINAL[0], "ORIGINAL_HASTA": ORIGINAL[1], "CABECERA_RAM": cons["cabecera"],
-        "MARCADOR_RAM": cons["marcador"], "ZONA_1P": ZONA_1P,
+        "MARCADOR_RAM": cons["marcador"], "ZONA_1P": ZONA_1P, "TIENDA_ROM": cons["rom_base"]["level6"],
     }
     (obj / "juego.inc").write_text("".join("    .set %s, 0x%X\n" % kv for kv in consts.items()), encoding="ascii")
     (obj / "juego.h").write_text("#pragma once\n" + "".join("#define %s 0x%XUL\n" % kv for kv in consts.items()),
@@ -273,6 +286,9 @@ def main():
     mt, resumen = menus.generar(juego, obj)
     print(resumen)
     t.extend(mt)
+    tt, resumen, _ = tienda.generar(juego, cons["rom_base"]["level6"], obj)
+    print(resumen)
+    t.extend(tt)
     (obj / "tablas.s").write_text("\n".join(t) + "\n", encoding="ascii")
 
     objs = []
@@ -310,6 +326,9 @@ def main():
     parches = [("game", 0x921A, bytes(juego[0x921A:0x9220]), jmp)] + PARCHES
     ganchos = []
     for mod, amiga, antes, tramp, coste in GANCHOS:
+        if antes is None:                   # bsr.w a la rutina BSR_DESTINO[tramp]: se comprueba el desplazamiento
+            a = cons["rom_base"][mod] + amiga - 0x54E00
+            antes = bytes.fromhex("6100") + ((BSR_DESTINO[tramp] - amiga - 2) & 0xFFFF).to_bytes(2, "big")
         n = len(antes) if isinstance(antes, bytes) else 6
         # con 6 bytes (jsr o jmp abs.l) se salta directamente al código del controlador, sin el jmp del trampolín
         dest = sym[tramp + "_c"] if n == 6 else sym[tramp]
