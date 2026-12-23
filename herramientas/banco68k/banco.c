@@ -474,13 +474,89 @@ static void hw_note(uint32_t a, char kind, int size) {
     if (nhwu < 4096) hwu[nhwu++] = (HwUse){pc, a, sec, kind, (uint8_t)size, 1};
 }
 
+// --------------------------------------------------------------------------------------------------------------
+// Modo consola (--consola): la ROM completa de la Mega Drive (controlador + juego) con una Mega Drive mínima: VDP
+// (registros, estado, interrupción de imagen; lo que se escribe en la VRAM se ignora), mando de 3 botones en el puerto 1,
+// versión del hardware (PAL), Z80 y TMSS sin efecto. El hardware del Amiga no existe: tocarlo es un error.
+static int consola;
+static uint8_t vdp_regs[32];
+static int vdp_vblank, vint_pending;
+static uint8_t md_pad;          // U D L R B C A S (1 = pulsado)
+static uint8_t pad_th = 0x40;
+static uint64_t md_io_unknown;
+// Las imágenes del banco empiezan en el vblank (línea 0 = interrupción de imagen, como la VBL del Amiga en el modo
+// amiga); el vblank de PAL V30 dura 313 - 240 = 73 líneas.
+enum { MD_LINES = 313, MD_VBLANK_LINES = 73 };
+static uint32_t md_vec4 = 0xFFFFFFFF, md_vec6 = 0xFFFFFFFF;   // manejadores de interrupción de la ROM
+static int drv_prev, drv_last;  // la instrucción anterior era del controlador; ciclos al empezarla
+static int game_started;        // la primera imagen que cuenta empieza cuando el juego ejecuta su entrada ($400)
+static int consola_boot_done, boot_spill;
+static int md_cyc_line = 488;   // --ciclos N: otros ciclos por línea (454 = los del Amiga, para comparar la lógica)
+static uint32_t drv_lo = 0x160000;   // código del controlador: sus lecturas no se comprueban (copias iniciales, cargas)
+static inline int drv_pc(void) {
+    uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC) & 0xFFFFFF;
+    return pc < 0x400 || (pc >= drv_lo && pc < 0x400000);
+}
+#include "vdp_md.c"
+static uint8_t md_io_read8(uint32_t a) {
+    if (a == 0xA10001) return 0xE0;                       // extranjera, PAL, sin unidad de expansión
+    if (a == 0xA10003) {
+        uint8_t p = md_pad;
+        if (pad_th) return (uint8_t)(0x40 | (~((p & 0x0F) | ((p & 0x10) ? 0x10 : 0) | ((p & 0x20) ? 0x20 : 0)) & 0x3F));
+        return (uint8_t)(~(((p >> 6) & 1) << 4 | ((p >> 7) & 1) << 5 | (p & 0x03)) & 0x33);
+    }
+    if (a >= 0xA10004 && a < 0xA10020) return 0xFF;
+    if (a == 0xA11100 || a == 0xA11101) return 0x00;      // bus del Z80 concedido
+    if (a >= 0xA00000 && a < 0xA10000) return 0;
+    if ((a & 0xFFFFE0) == 0xC00000) {
+        uint32_t r = a & 0x1F;
+        if (r >= 4 && r < 8) {
+            vdp_pend = 0;
+            uint16_t st = (uint16_t)(0x3400 | (vdp_vblank ? 0x0008 : 0) | 0x0001);
+            return (r & 1) ? (uint8_t)st : (uint8_t)(st >> 8);
+        }
+        if (r >= 8 && r < 0x10) {
+            // contador V de PAL V30 (la imagen del banco empieza en el vblank): 240-266, salta a $1D2-$1FF, 0-239
+            int k = cur_line;
+            uint8_t v = (uint8_t)(k < 27 ? 0xF0 + k : k < 73 ? 0xD2 + (k - 27) : k - 73);
+            return (r & 1) ? 0 : v;
+        }
+        return 0;
+    }
+    ++md_io_unknown;
+    note_err('H', a);
+    return 0;
+}
+static void md_io_write8(uint32_t a, uint8_t v) {
+    if (a == 0xA10003) { pad_th = v & 0x40; return; }
+    if (a >= 0xA10000 && a < 0xA10020) return;
+    if (a >= 0xA11100 && a < 0xA11202) return;
+    if (a >= 0xA14000 && a < 0xA14004) return;
+    if (a >= 0xA00000 && a < 0xA10000) return;
+    if ((a & 0xFFFFE0) == 0xC00000) return;               // VDP: lo hace la palabra
+    ++md_io_unknown;
+    note_err('H', a);
+}
+static void md_vdp_write16(uint32_t a, uint16_t v) {
+    uint32_t r = a & 0x1F;
+    if (r < 4) vdp_data_write(v);
+    else if (r < 8) vdp_ctrl_write(v);
+}
+static inline int md_io(uint32_t a) { return a >= 0xA00000 && a < 0xE00000; }
+static int md_int_ack(int level) {
+    if (consola && level == 6) { vint_pending = 0; m68k_set_irq(0); }
+    return M68K_INT_ACK_AUTOVECTOR;
+}
+
 static uint8_t rd8(uint32_t a0) {
     uint32_t a = map_addr(a0);
+    if (consola && md_io(a)) return md_io_read8(a);
     // lectura que depende del espejo de los 512 KB de chip (un puntero que se pasa de $80000): rango "M"
     if (acc_on && !md_mode && (a0 & 0xFFFFFF) >= 0x80000 && (a0 & 0xFFFFFF) < 0x200000) pcr_note(a, 'M');
     if (md_mode && norig_pcs && a >= 0x400 && is_orig_pc()) return amiga_view(a);   // (no los vectores)
-    if (md_mode && a < 0x400) a += 0xFF8000; // vectores de excepción: los que el juego escribió en la RAM sombra
+    if (md_mode && !consola && a < 0x400) a += 0xFF8000; // vectores de excepción: los que el juego escribió en la RAM sombra
     if (md_mode && !(flags[a] & F_R)) {
+        if (consola && drv_pc()) return mem[a];
         if (is_hw(a)) goto hw;
         note_err('R', a);
     } else if (md_mode && (flags[a] & F_S)) {
@@ -504,6 +580,7 @@ hw:
 
 static void wr8(uint32_t a0, uint8_t v) {
     uint32_t a = map_addr(a0);
+    if (consola && md_io(a)) { md_io_write8(a, v); return; }
     if (md_mode && !(flags[a] & F_W)) {
         if (is_hw(a)) goto hw;
         note_err('W', a);
@@ -529,6 +606,7 @@ hw:
 unsigned int m68k_read_memory_8(unsigned int a) { return rd8(a); }
 unsigned int m68k_read_memory_16(unsigned int a) {
     uint32_t m = map_addr(a);
+    if (consola && md_io(m)) return (uint16_t)(md_io_read8(m) << 8 | md_io_read8(m + 1));
     if ((m & 0xFFF000) == 0xDFF000) { hw_note(m, 'R', 2); return custom_read(m); }
     return (rd8(a) << 8) | rd8(a + 1);
 }
@@ -554,6 +632,11 @@ unsigned int m68k_read_memory_32(unsigned int a) {
 void m68k_write_memory_8(unsigned int a, unsigned int v) { wr8(a, (uint8_t)v); }
 void m68k_write_memory_16(unsigned int a, unsigned int v) {
     uint32_t m = map_addr(a);
+    if (consola && md_io(m)) {
+        if ((m & 0xFFFFE0) == 0xC00000) md_vdp_write16(m, (uint16_t)v);
+        else { md_io_write8(m, (uint8_t)(v >> 8)); md_io_write8(m + 1, (uint8_t)v); }
+        return;
+    }
     if ((m & 0xFFF000) == 0xDFF000) { hw_note(m, 'W', 2); custom_write(m, (uint16_t)v); return; }
     wr8(a, (uint8_t)(v >> 8));
     wr8(a + 1, (uint8_t)v);
@@ -710,6 +793,24 @@ static void disk_load(void) {
     do_rts();
 }
 
+static void md_load_note(void) {
+    uint32_t sector = m68k_get_reg(NULL, M68K_REG_D0) & 0xFFFF;
+    uint32_t count = m68k_get_reg(NULL, M68K_REG_D1) & 0xFFFF;
+    uint32_t dest = m68k_get_reg(NULL, M68K_REG_A0) & 0xFFFFFF;
+    ++loads_done;
+    if (reg_f) fprintf(reg_f, "carga frame=%u sector=%u n=%u destino=%06X\n", frame_no, sector, count, dest);
+    if (dest == MOD_BASE) cur_sector_loaded = sector;
+    for (int i = 0; i < ncargas; ++i)
+        if (cargas[i].sector == sector && !strcmp(cargas[i].accion, "vista")) {
+            nvistas = 0;
+            for (uint32_t k = 0; k < count * 512 && MOD_BASE + k < 0x80000; ++k) orig[MOD_BASE + k] = disc2[sector * 512 + k];
+            break;
+        }
+    for (int i = 0; i < ncargas; ++i)
+        if (cargas[i].sector == sector && !strcmp(cargas[i].accion, "vista") && nvistas < 512)
+            vistas[nvistas++] = (Tramo){cargas[i].a, cargas[i].b, cargas[i].c};
+}
+
 static uint32_t dump_every;
 static const char* dump_prefix;
 static void dump_view(const char* path);
@@ -722,16 +823,49 @@ static void trace_regs(uint32_t pc) {
     uint32_t sp = m68k_get_reg(NULL, M68K_REG_A7);
     printf(" pila=%08X %08X\n", peek(sp, 4), peek(sp + 4, 4));
 }
+static uint32_t amiga_vector(uint32_t v) {   // vector de interrupción del juego en su vista Amiga (la sombra)
+    uint32_t t;
+    if (!traducir(v, &t)) return 0xFFFFFFFF;
+    return ((uint32_t)mem[t] << 24 | (uint32_t)mem[t + 1] << 16 | (uint32_t)mem[t + 2] << 8 | mem[t + 3]) & 0xFFFFFF;
+}
 static FILE* tlog;
 static uint32_t tlog_f0, tlog_f1;
 static int tlog_line(void);
 static void instr_hook(unsigned int pc) {
     pc &= 0xFFFFFF;
+    if (consola) {
+        // el tiempo del controlador no se le quita al juego: así el juego tiene los mismos ciclos que en el Amiga
+        // (en la consola real sobra: 488 ciclos por línea frente a 454)
+        int now = m68k_cycles_run();
+        // el jmp del cargador ($921A) también: en el modo amiga la carga no cuesta tiempo
+        int es_drv = pc < 0x400 || (pc >= drv_lo && pc < 0x400000) || pc == loader_pc;
+        // TRAP #0-#2 de los parches (instrucciones del juego que leen fuera de sitio): el juego paga lo que costaba la
+        // instrucción original (move.w d8(pc,d5.w),d5 = 14; tst.w (a1) = 8; tst.w 0(a1,d3.w) = 14)
+        if (!es_drv && mem[pc] == 0x4E && (mem[pc + 1] & 0xFC) == 0x40 && (mem[pc + 1] & 3) < 3) {
+            static const int coste[3] = {14, 8, 14};
+            es_drv = 1;
+            refund_line -= coste[mem[pc + 1] & 3];
+        }
+        // el salto a una interrupción del controlador (44 ciclos, cobrados a la instrucción del juego que se
+        // interrumpe) también es del controlador: el juego paga esos 44 al entrar en su manejador
+        if (!drv_prev && es_drv && (pc == md_vec6 || pc == md_vec4)) refund_line += 44;
+        if (drv_prev) {
+            refund_line += now - drv_last;
+            // el controlador entra en la VBL o en el teclado del juego: lo que costaría la excepción en el Amiga
+            if (!es_drv && (pc == amiga_vector(0x6C) || pc == amiga_vector(0x68))) refund_line -= 44;
+        }
+        drv_last = now;
+        drv_prev = es_drv;
+    }
     if (tlog && frame_no >= tlog_f0 && frame_no <= tlog_f1) fprintf(tlog, "%u %d %06X\n", frame_no, tlog_line(), pc);
     for (int i = 0; i < ntrace; ++i)
         if (trace_pc[i] == pc && trace_left[i]) { --trace_left[i]; trace_regs(pc); }
     if (acc_on && !md_mode && map_addr(pc) < 0x80000) acc_mark(map_addr(pc), A_I);
-    if (pc == loader_pc) { disk_load(); return; }
+    if (consola && !consola_boot_done && pc == 0x400) { consola_boot_done = 1; m68k_end_timeslice(); }
+    if (pc == loader_pc) {
+        if (consola) md_load_note();   // el controlador hace la carga; el banco solo cambia sus vistas del módulo
+        else { disk_load(); return; }
+    }
     if (pc == main_loop_pc) {
         if (dump_every && steps % dump_every == 0) {
             char path[1100];
@@ -826,6 +960,7 @@ static void apply_frame_input(uint32_t f) {
     for (int i = 0; i < nevs; ++i) {
         Ev* e = &evs[i];
         if (e->type == 'k') {
+            if (consola) continue;
             if (f == e->start) key_event((uint8_t)e->a, 0);
             if (f == e->start + 2) key_event((uint8_t)e->a, 1);
             continue;
@@ -847,6 +982,18 @@ static void apply_frame_input(uint32_t f) {
             }
         }
     }
+    if (consola) {
+        // mando: U D L R B (disparo); teclas del guion: P = START, ESPACIO = A, ESC = C (lo que hace el controlador)
+        uint8_t p = (uint8_t)(dirs & 0x1F);
+        for (int i = 0; i < nevs; ++i) {
+            Ev* e = &evs[i];
+            if (e->type != 'k' || f < e->start || f >= e->start + 2) continue;
+            if (e->a == 0x19) p |= 0x80;
+            else if (e->a == 0x40) p |= 0x40;
+            else if (e->a == 0x45) p |= 0x20;
+        }
+        md_pad = p;
+    }
     int up = dirs & 1, down = (dirs >> 1) & 1, left = (dirs >> 2) & 1, right = (dirs >> 3) & 1;
     uint16_t v = 0;
     if (right) v |= 0x0002;
@@ -862,12 +1009,39 @@ static void apply_frame_input(uint32_t f) {
 
 static int cpu_debt;
 
-static int tlog_line(void) { return cur_line * 1000 + line_used + m68k_cycles_run() - refund_line; }
+static int line_debt0;   // exceso de la línea anterior (la línea empezó ya con estos ciclos hechos)
+static int tlog_line(void) { return cur_line * 1000 + line_debt0 + line_used + m68k_cycles_run() - refund_line; }
+static void run_frame_md(void) {
+    for (cur_line = 0; cur_line < MD_LINES; ++cur_line) {
+        vdp_vblank = cur_line < MD_VBLANK_LINES;
+        if (cur_line == 0 && (vdp_regs[1] & 0x20)) { vint_pending = 1; m68k_set_irq(6); }
+        // interrupción de línea: al final de la línea activa reg10 (una por imagen si reg10 >= 120)
+        if ((vdp_regs[0] & 0x10) && cur_line == MD_VBLANK_LINES + vdp_regs[10] + 1) m68k_set_irq(4);
+        if (!game_started && consola_boot_done) { cur_line = MD_LINES; break; }
+        int budget = md_cyc_line - cpu_debt;
+        line_debt0 = cpu_debt;
+        line_used = 0;
+        while (line_used < budget && !(consola_boot_done && !game_started)) {
+            refund_line = 0;
+            drv_last = 0;
+            int n = m68k_execute(budget - line_used);
+            if (consola_boot_done && !game_started) boot_spill = n - drv_last;   // ya hecho de la primera imagen
+            if (drv_prev) refund_line += n - drv_last;   // la instrucción con la que acabó el tramo
+            line_used += n - refund_line;
+        }
+        refund_line = 0;
+        cpu_debt = line_used - budget;
+    }
+    ++frame_no;
+}
+
 static void run_frame(void) {
+    if (consola) { run_frame_md(); return; }
     for (cur_line = 0; cur_line < LINES; ++cur_line) {
         if (cur_line == 0) { intreq |= 0x0020; update_irq(); }
         keyboard_step();
         int budget = CYC_LINE - cpu_debt;
+        line_debt0 = cpu_debt;
         line_used = 0;
         while (line_used < budget) {
             refund_line = 0;
@@ -955,7 +1129,7 @@ static void load_map(const char* path) {
                 unsigned long x = 0, y = 0, z = 0;
                 if (sscanf(line, "%*s %*s %*s %lx %lx %lx", &x, &y, &z) == 3) { cg->a = (uint32_t)x; cg->b = (uint32_t)y; cg->c = (uint32_t)z; }
             }
-        } else if (!strcmp(w, "init") && sscanf(line, "%*s %lx %lx %lx", &a, &b, &c) == 3) {
+        } else if (!consola && !strcmp(w, "init") && sscanf(line, "%*s %lx %lx %lx", &a, &b, &c) == 3) {
             for (unsigned long k = 0; k < c; ++k) mem[b + k] = mem[a + k];
         } else if (!strcmp(w, "cero") && sscanf(line, "%*s %lx %lx", &a, &b) == 2) {
             for (unsigned long k = a; k < b; ++k) mem[k] = 0;
@@ -982,6 +1156,8 @@ int main(int argc, char** argv) {
     int64_t frames_arg = -1;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--modo") && i + 1 < argc) md_mode = !strcmp(argv[++i], "md");
+        else if (!strcmp(argv[i], "--consola")) { consola = 1; md_mode = 1; }
+        else if (!strcmp(argv[i], "--ciclos") && i + 1 < argc) md_cyc_line = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--assets") && i + 1 < argc) assets = argv[++i];
         else if (!strcmp(argv[i], "--rom") && i + 1 < argc) rom = argv[++i];
         else if (!strcmp(argv[i], "--mapa") && i + 1 < argc) mapa = argv[++i];
@@ -1069,7 +1245,12 @@ int main(int argc, char** argv) {
         if (!r || n > 0x400000) { fprintf(stderr, "no puedo leer %s (o pasa de 4 MB)\n", rom); return 1; }
         memcpy(mem, r, n);
         free(r);
+        if (consola) {
+            for (size_t k = 0; k < n; ++k) flags[k] = F_R;
+        }
         load_map(mapa);
+        if (consola)
+            for (uint32_t k = 0xFF0000; k < 0x1000000; ++k) flags[k] = F_R | F_W;
         snprintf(path, sizeof path, "%s/game_0400.bin", assets);
         uint8_t* g = read_all(path, &n);
         if (g && n == 0x3FC00) memcpy(orig + 0x400, g, n);
@@ -1082,13 +1263,28 @@ int main(int argc, char** argv) {
     m68k_init();
     m68k_set_cpu_type(M68K_CPU_TYPE_68000);
     m68k_set_instr_hook_callback(instr_hook);
+    m68k_set_int_ack_callback(md_int_ack);
+    if (consola) {
+        md_vec4 = ((uint32_t)mem[0x70] << 24 | (uint32_t)mem[0x71] << 16 | (uint32_t)mem[0x72] << 8 | mem[0x73]) & 0xFFFFFF;
+        md_vec6 = ((uint32_t)mem[0x78] << 24 | (uint32_t)mem[0x79] << 16 | (uint32_t)mem[0x7A] << 8 | mem[0x7B]) & 0xFFFFFF;
+    }
     m68k_pulse_reset();
-    m68k_set_reg(M68K_REG_SR, 0x2700);
-    m68k_set_reg(M68K_REG_A7, start_ssp);
-    m68k_set_reg(M68K_REG_SP, start_ssp);
-    m68k_set_reg(M68K_REG_PC, start_pc);
+    if (!consola) {
+        m68k_set_reg(M68K_REG_SR, 0x2700);
+        m68k_set_reg(M68K_REG_A7, start_ssp);
+        m68k_set_reg(M68K_REG_SP, start_ssp);
+        m68k_set_reg(M68K_REG_PC, start_pc);
+    }
     total_errs = 0; nerrs = 0; // las lecturas del reinicio (vectores en 0-7) no cuentan
 
+    if (consola) {
+        // arranque del controlador: no cuenta; la imagen 0 empieza en la primera instrucción del juego
+        for (int k = 0; k < 600 && !consola_boot_done; ++k) run_frame_md();
+        if (!consola_boot_done) { printf("el controlador no llega a la entrada del juego\n"); return 1; }
+        game_started = 1;
+        frame_no = 0;
+        cpu_debt = boot_spill;
+    }
     for (uint32_t f = 0; f < total_frames; ++f) {
         if (total_errs > max_errs) { printf("parado en el frame %u: demasiados errores\n", f); total_frames = f; break; }
         apply_frame_input(f);
@@ -1099,11 +1295,11 @@ int main(int argc, char** argv) {
         for (int i = 0; i < nvol; ++i)
             if (vol_frame[i] == f) dump_view(vol_file[i]);
         for (int i = 0; i < ncap; ++i)
-            if (cap_frame[i] == f) capture_ppm(cap_file[i]);
+            if (cap_frame[i] == f) { if (consola) vdp_capture_ppm(cap_file[i]); else capture_ppm(cap_file[i]); }
         if (cap_every && f > 0 && f % cap_every == 0) {
             char path[1100];
             snprintf(path, sizeof path, "%s_%05u.ppm", cap_prefix, f);
-            capture_ppm(path);
+            if (consola) vdp_capture_ppm(path); else capture_ppm(path);
         }
         if (vol_every && f > 0 && f % vol_every == 0) {
             char path[1100];

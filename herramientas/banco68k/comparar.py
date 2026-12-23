@@ -141,6 +141,9 @@ def steps_of(stdout):
     return int(m.group(1)) if m else -1
 
 
+CONSOLA = None   # (rom, mapa, ciclos) con --consola: la ROM completa de Mega Drive con su controlador
+
+
 def run(name, every, frames, tmp, mp):
     guion = REPLAYS / (name + ".txt")
     fr = list(range(every, frames, every))
@@ -150,8 +153,11 @@ def run(name, every, frames, tmp, mp):
     la, lm = tmp / ("a_%s.log" % name), tmp / ("m_%s.log" % name)
     ra = subprocess.run(base + ["--modo", "amiga", "--registro", str(la)] + vol_a, capture_output=True, text=True,
                         encoding="utf-8", errors="replace")
-    rm = subprocess.run(base + ["--modo", "md", "--rom", str(MD / "rom_banco.bin"), "--mapa", str(MD / "mapa_banco.txt"),
-                                "--registro", str(lm)] + vol_m, capture_output=True, text=True, encoding="utf-8",
+    if CONSOLA:
+        modo_m = ["--consola", "--rom", str(CONSOLA[0]), "--mapa", str(CONSOLA[1]), "--ciclos", str(CONSOLA[2])]
+    else:
+        modo_m = ["--modo", "md", "--rom", str(MD / "rom_banco.bin"), "--mapa", str(MD / "mapa_banco.txt")]
+    rm = subprocess.run(base + modo_m + ["--registro", str(lm)] + vol_m, capture_output=True, text=True, encoding="utf-8",
                         errors="replace")
     sa, sm = steps_of(ra.stdout), steps_of(rm.stdout)
     errs = re.search(r"errores de acceso (\d+)", rm.stdout)
@@ -196,8 +202,14 @@ def main():
     ap.add_argument("--cada", type=int, default=100)
     ap.add_argument("--frames", type=int, default=6000)
     ap.add_argument("--tmp", default=None)
+    ap.add_argument("--consola", action="store_true", help="comparar la ROM completa (out/md/x2md.bin)")
+    ap.add_argument("--ciclos", type=int, default=454, help="ciclos de CPU por línea en --consola")
     ap.add_argument("partidas", nargs="+")
     a = ap.parse_args()
+    global CONSOLA, MD
+    if a.consola:
+        CONSOLA = (MD / "x2md.bin", MD / "consola" / "mapa_banco.txt", a.ciclos)
+        MD = MD / "consola"
     names = a.partidas
     if names == ["todas"]:
         names = sorted(p.stem for p in REPLAYS.glob("*.txt"))
