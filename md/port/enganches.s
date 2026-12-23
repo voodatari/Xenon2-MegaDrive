@@ -32,6 +32,8 @@ eng_objeto: jmp     eng_objeto_c        | $3672 movea.l 6(a0),a1: el bucle de di
 eng_copia_mapa: jmp eng_copia_mapa_c    | $6F9A lea $3BCAC,a1: copia del mapa para el segundo jugador
     .globl  eng_curva
 eng_curva:  jmp     eng_curva_c         | $9762 lea $98F6,a2: bucle del movimiento en curva de los objetos
+    .globl  eng_colision
+eng_colision: jmp   eng_colision_c      | $30F6 movem.w $36(a1),d4-d7: un punto contra las cajas de la lista $B4C
 
     .section .text
 | $17D6 copia el fondo lejano y redibuja el mapa visible con el blitter: en la consola eso lo hacen los planos (la
@@ -251,6 +253,72 @@ eng_curva_c:
 9:
 .endif
     rts                                 | al bucle original
+
+| Punto contra cajas ($30DE; el bucle $30F2-$3124): recorre la lista desde a1 (en cada registro la caja son 4 palabras:
+| x1 $36, y1 $38, x2 $3A, y2 $3C; el tipo $B8 salta a [+$5A] antes de seguir por +$12) hasta el primero que contiene
+| d0, d1 (sale por $3112: d4 = 1) o hasta el registro 0 (sale por $3126). El original carga la caja con movem.w en
+| cada registro; aquí se compara en memoria y el movem.w se hace una vez al salir, del último registro mirado (d4-d7
+| quedan igual). Se entra con a1 ya comprobado (tst.w (a1) distinto de 0): el juego ya ha pagado ese tst y su beq, y
+| el gancho el movem.w. Ciclos del original por registro (movem.w 32): fuera en la comparación i 98 + 12 i (+ 14 si
+| es $B8), dentro y $B8 144, dentro 116 (hasta $3112), registro 0 18 (hasta $3126).
+.macro COBRA n, sigue
+.ifdef DEPURAR
+    addi.w  #\n,%d7
+.ifnb \sigue
+    bra.s   \sigue
+.endif
+.endif
+.endm
+eng_colision_c:
+.ifndef EXACTO
+    addq.l  #4,%sp                      | sin la vuelta a $30FC
+.ifdef DEPURAR
+    moveq   #-48,%d7                    | tst, beq y movem del primero ya cobrados
+.endif
+    move.w  (%a1),%d4
+1:  move.l  %a1,%d5
+    cmp.w   0x36(%a1),%d0
+    blt.s   5f
+    cmp.w   0x3A(%a1),%d0
+    bgt.s   6f
+    cmp.w   0x38(%a1),%d1
+    blt.s   7f
+    cmp.w   0x3C(%a1),%d1
+    bgt.s   8f
+    cmpi.w  #0xB8,%d4
+    bne.s   4f
+    COBRA   144
+    bra.s   3f
+5:  COBRA   110, 2f
+6:  COBRA   122, 2f
+7:  COBRA   134, 2f
+8:  COBRA   146
+2:  cmpi.w  #0xB8,%d4
+    bne.s   3f
+    COBRA   14
+    movea.l 0x5A(%a1),%a1
+3:  movea.l 0x12(%a1),%a1
+    move.w  (%a1),%d4
+    bne.s   1b
+    COBRA   18
+.ifdef DEPURAR
+    move.w  %d7,0xA1FF08
+.endif
+    move.l  %a1,-(%sp)
+    movea.l %d5,%a1
+    movem.w 0x36(%a1),%d4-%d7
+    movea.l (%sp)+,%a1
+    jmp     0x3126
+4:  COBRA   116
+.ifdef DEPURAR
+    move.w  %d7,0xA1FF08
+.endif
+    movem.w 0x36(%a1),%d4-%d7
+    jmp     0x3112
+.else
+    movem.w 0x36(%a1),%d4-%d7
+    rts
+.endif
 
 eng_bob_detras_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)

@@ -78,6 +78,8 @@ GANCHOS = [
     ("game", 0x6F9A, bytes.fromhex("43f9") + ZONA_1P.to_bytes(4, "big"), "eng_copia_mapa", 12),   # lea $3BCAC,a1
     # bucle del movimiento en curva ($9740): lo mismo en la mitad de ciclos (es lo que más gasta con muchos enemigos)
     ("game", 0x9762, bytes.fromhex("45f9000098f6"), "eng_curva", 12),   # lea $98F6,a2
+    # bucle de un punto contra las cajas de la lista $B4C ($30DE): lo mismo sin el movem.w de cada registro
+    ("game", 0x30F6, bytes.fromhex("4ca900f00036"), "eng_colision", 32),   # movem.w $36(a1),d4-d7
 ]
 # Coste para el banco de las instrucciones cambiadas por TRAP (move.w d8(pc,d5.w),d5; tst.w (a1); tst.w 0(a1,d3.w))
 COSTE_TRAP = {0x22EE: 14, 0x5636A: 8, 0x5638C: 14}
