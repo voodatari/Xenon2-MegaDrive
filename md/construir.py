@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Construye la ROM de Xenon 2 para la Mega Drive a partir de los datos del jugador.
+
+Pasos: (1) el reubicador ya dejó la imagen del juego para la consola en out/md/consola (rom_banco.bin y consola.json:
+`python -I md/gen/reubicar.py --assets DIR --accesos DIR --consola --out out/md/consola`); (2) aquí se generan las
+tablas del controlador (copias iniciales, reglas de carga, bytes originales que algunas instrucciones leen como dato),
+se compila el controlador (md/port) con el gcc de SGDK, se juntan las dos partes y se aplican los parches de las
+instrucciones que se sustituyen.
+
+Todo lo generado lleva datos del juego: solo en out/ (nunca en el repo).
+
+uso: python -I md/construir.py --assets DIR [--sgdk DIR] [--out DIR]
+"""
+import argparse
+import json
+import os
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+DEFAULT_SGDK = Path(os.environ.get("X2MD_SGDK", ROOT.parent / "deps-md" / "sgdk"))
+PORT = HERE / "port"
+
+CFLAGS = ["-m68000", "-O2", "-g", "-fomit-frame-pointer", "-ffreestanding", "-fno-builtin", "-nostdlib",
+          "-Wall", "-Wextra", "-std=gnu11", "-ffunction-sections", "-fdata-sections"]
+CONTROLADOR_ROM_ALIGN = 0x10000
+ORIGINAL = (0x400, 0x9660)      # bytes originales del residente (para los TRAP que leen código como dato)
+SECTOR0 = 1                     # sectores del disco 2 que el juego lee tal cual (comprobación del disco)
+
+# Parches: (módulo, dirección del Amiga, bytes que tiene que haber, bytes nuevos)
+#   $921A disk_read_sectors -> jmp cargador (se rellena la dirección)
+#   $22EE move.w $22B8(pc,d5.w),d5 -> trap #0; nop
+#   nivel 3 $5636A tst.w (a1) -> trap #1; nivel 3 $5638C tst.w 0(a1,d3.w) -> trap #2; nop
+#   $2048 lea VHPOSR,a0 -> lea contador V del VDP,a0; $2058 cmpi.b #2,(a0) -> cmpi.b #185,(a0): espera del haz antes de
+#     cambiar de pantalla. El primer bucle (bit V8 de VPOSR, línea >= 256) se queda: ese bit lo pone la interrupción de
+#     línea del controlador. El segundo (línea >= 258) mira el contador del VDP: 185 en PAL V30 (vblank en 240).
+#     Mismas instrucciones y ciclos que en el Amiga.
+PARCHES = [
+    ("game", 0x2048, ("41F9", "HW", 0x006), bytes.fromhex("41F900C00008")),
+    ("game", 0x2058, bytes.fromhex("0C10000265FA"), bytes.fromhex("0C1000B965FA")),
+    ("game", 0x22EE, bytes.fromhex("3A3B50C8"), bytes.fromhex("4E404E71")),
+    ("level3", 0x5636A, bytes.fromhex("4A51"), bytes.fromhex("4E41")),
+    ("level3", 0x5638C, bytes.fromhex("4A713000"), bytes.fromhex("4E424E71")),
+]
+
+ENV = dict(os.environ)
+
+
+def run(cmd):
+    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, env=ENV)
+    if r.returncode:
+        sys.stderr.write(r.stdout + r.stderr)
+        raise SystemExit("falló: " + " ".join(str(c) for c in cmd[:3]))
+    if r.stderr.strip():
+        sys.stderr.write(r.stderr)
+
+
+def elf_cargas(path):
+    """Segmentos PT_LOAD de un ELF32 big-endian: [(dirección de carga, bytes)]."""
+    b = path.read_bytes()
+    assert b[:4] == b"\x7fELF" and b[4] == 1 and b[5] == 2, "no es un ELF32 big-endian"
+    phoff, = struct.unpack(">I", b[28:32])
+    phentsize, phnum = struct.unpack(">HH", b[42:46])
+    out = []
+    for i in range(phnum):
+        p = b[phoff + i * phentsize: phoff + (i + 1) * phentsize]
+        ptype, off, vaddr, paddr, filesz, memsz, flags, align = struct.unpack(">8I", p[:32])
+        if ptype == 1 and filesz:
+            out.append((paddr, b[off:off + filesz]))
+    return out
+
+
+def elf_simbolos(nm, elf):
+    r = subprocess.run([str(nm), str(elf)], capture_output=True, text=True, env=ENV)
+    s = {}
+    for line in r.stdout.splitlines():
+        p = line.split()
+        if len(p) == 3:
+            s[p[2]] = int(p[0], 16)
+    return s
+
+
+def suma_control(rom):
+    s = 0
+    for o in range(0x200, len(rom), 2):
+        s = (s + ((rom[o] << 8) | rom[o + 1])) & 0xFFFF
+    rom[0x18E:0x190] = s.to_bytes(2, "big")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--assets", required=True, help="carpeta con game_0400.bin y disc2.bin (de los discos del jugador)")
+    ap.add_argument("--sgdk", default=str(DEFAULT_SGDK))
+    ap.add_argument("--consola", default=str(ROOT / "out" / "md" / "consola"))
+    ap.add_argument("--out", default=str(ROOT / "out" / "md"))
+    args = ap.parse_args()
+    bin_dir = Path(args.sgdk) / "bin"
+    gcc, nm = bin_dir / "gcc.exe", bin_dir / "nm.exe"
+    if not gcc.exists():
+        raise SystemExit("no encuentro el gcc de SGDK en " + str(bin_dir))
+    ENV["PATH"] = str(bin_dir) + os.pathsep + ENV.get("PATH", "")
+    cons_dir = Path(args.consola)
+    cons = json.loads((cons_dir / "consola.json").read_text(encoding="ascii"))
+    juego = bytearray((cons_dir / "rom_banco.bin").read_bytes())
+    original = Path(args.assets, "game_0400.bin").read_bytes()
+    disco2 = Path(args.assets, "disc2.bin").read_bytes()
+    out = Path(args.out)
+    obj = out / "obj_port"
+    obj.mkdir(parents=True, exist_ok=True)
+
+    ctrl_rom = (cons["rom_fin"] + CONTROLADOR_ROM_ALIGN - 1) & ~(CONTROLADOR_ROM_ALIGN - 1)
+    mapa_ram = cons["mapa"][0]
+    mapa_size = cons["mapa"][1] - cons["mapa"][0]
+    consts = {
+        "HW_BASE": cons["hw"], "SOMBRA": cons["sombra"], "JUEGO_PC": cons["inicio_pc"], "JUEGO_SSP": cons["inicio_ssp"],
+        "MAPA_RAM": mapa_ram, "MAPA_AMIGA": 0x80000 - mapa_size, "NIVEL3_ROM": cons["rom_base"]["level3"],
+        "ORIGINAL_DESDE": ORIGINAL[0], "ORIGINAL_HASTA": ORIGINAL[1], "CABECERA_RAM": cons["cabecera"],
+    }
+    (obj / "juego.inc").write_text("".join("    .set %s, 0x%X\n" % kv for kv in consts.items()), encoding="ascii")
+    (obj / "juego.h").write_text("#pragma once\n" + "".join("#define %s 0x%XUL\n" % kv for kv in consts.items()),
+                                 encoding="ascii")
+    # Tablas: copias iniciales, cargas, bytes originales, datos del disco que se leen tal cual.
+    (obj / "original.bin").write_bytes(original[ORIGINAL[0] - 0x400:ORIGINAL[1] - 0x400])
+    (obj / "disco0.bin").write_bytes(disco2[:SECTOR0 * 512])
+    t = ["    .section .rodata", "    .even", "    .globl tabla_init, tabla_cargas, juego_original", "tabla_init:"]
+    for src, dst, n in cons["init"]:
+        t.append("    .long 0x%X, 0x%X, 0x%X" % (src, dst, n))
+    t.append("    .long 0")
+    t.append("tabla_cargas:")
+    t.append("    .word 0, 1")
+    t.append("    .long disco0, 0, 0")
+    for sec, entradas in sorted(cons["cargas"].items(), key=lambda kv: int(kv[0])):
+        t.append("    .word %d, %d" % (int(sec), len(entradas)))
+        for src, dst, n in entradas:
+            t.append("    .long 0x%X, 0x%X, 0x%X" % (src, dst, n))
+    t.append("    .word -1")
+    t.append("    .even")
+    t.append("juego_original:")
+    t.append('    .incbin "%s"' % (obj / "original.bin").as_posix())
+    t.append("    .even")
+    t.append("disco0:")
+    t.append('    .incbin "%s"' % (obj / "disco0.bin").as_posix())
+    (obj / "tablas.s").write_text("\n".join(t) + "\n", encoding="ascii")
+
+    objs = []
+    fuentes = sorted(p for p in PORT.iterdir() if p.suffix in (".c", ".s")) + [obj / "tablas.s"]
+    for src in fuentes:
+        o = obj / (src.stem + ".o")
+        if src.suffix == ".c":
+            run([gcc, *CFLAGS, "-I", PORT, "-I", obj, "-c", src, "-o", o])
+        else:
+            run([gcc, "-m68000", "-c", "-x", "assembler", "-Wa,-I" + str(obj), "-Wa,-I" + str(PORT), src, "-o", o])
+        objs.append(o)
+    elf = out / "x2md.elf"
+    libgcc = Path(args.sgdk) / "lib" / "libgcc.a"
+    run([gcc, "-m68000", "-nostdlib", "-fno-use-linker-plugin", "-T", PORT / "port.ld", "-Wl,--gc-sections",
+         "-Wl,-Map," + str(out / "x2md.map"),
+         "-Wl,--defsym=CONTROLADOR_ROM=0x%X" % ctrl_rom, "-Wl,--defsym=RAM_LO=0x%X" % cons["ram_lo"],
+         "-Wl,--defsym=RAM_HI=0x%X" % cons["ram_hi"], *objs, libgcc, "-o", elf])
+    sym = elf_simbolos(nm, elf)
+
+    rom = juego
+    fin = len(rom)
+    for addr, data in elf_cargas(elf):
+        if addr < 0x400:
+            assert addr + len(data) <= 0x400, "el arranque no cabe antes de $400"
+        elif addr < ctrl_rom:
+            raise SystemExit("segmento del controlador en $%06X, dentro del juego" % addr)
+        end = addr + len(data)
+        if end > len(rom):
+            rom.extend(bytes(end - len(rom)))
+        rom[addr:end] = data
+        fin = max(fin, end)
+    # Parches
+    jmp = bytes([0x4E, 0xF9]) + sym["cargador"].to_bytes(4, "big")
+    parches = [("game", 0x921A, bytes(juego[0x921A:0x9220]), jmp)] + PARCHES
+    for mod, amiga, antes, nuevo in parches:
+        if isinstance(antes, tuple):        # bytes con un registro del Amiga ya llevado a la sombra (HW + desplazamiento)
+            b = b""
+            k = 0
+            while k < len(antes):
+                if antes[k] == "HW":
+                    b += (0xFF000000 | cons["hw"] + antes[k + 1]).to_bytes(4, "big")   # la reubicación lo deja así
+                    k += 2
+                else:
+                    b += bytes.fromhex(antes[k])
+                    k += 1
+            antes = b
+        a = amiga if mod == "game" else cons["rom_base"][mod] + amiga - 0x54E00
+        if bytes(rom[a:a + len(antes)]) != antes:
+            raise SystemExit("parche %s $%06X: esperaba %s y hay %s" % (mod, amiga, antes.hex(), rom[a:a + len(antes)].hex()))
+        rom[a:a + len(nuevo)] = nuevo
+    if len(rom) & 1:
+        rom.append(0)
+    tam = 1 << max(17, (len(rom) - 1).bit_length())   # potencia de 2 (los cartuchos y emuladores lo prefieren)
+    rom.extend(b"\xFF" * (tam - len(rom)))
+    rom[0x1A4:0x1A8] = (len(rom) - 1).to_bytes(4, "big")
+    suma_control(rom)
+    (out / "x2md.bin").write_bytes(rom)
+    print("ROM: %s (%d KB; controlador en $%06X; RAM del controlador $%06X-$%06X, usada hasta $%06X)" % (
+        out / "x2md.bin", len(rom) // 1024, ctrl_rom, cons["ram_lo"], cons["ram_hi"], sym.get("__bss_end", 0)))
+
+
+if __name__ == "__main__":
+    main()
