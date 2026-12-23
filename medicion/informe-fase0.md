@@ -51,15 +51,56 @@ residente son 32 KB (8 336 instrucciones) y cada módulo de nivel 4,6-7,2 KB. Es
 | NTSC 60 Hz | 299 | 84 (esperado 83) | 0 | posición nueva en 295 de 299 imágenes (≈2,5 px por imagen) |
 | PAL 50 Hz | 299 | 100 (uno cada 3) | 0 | 3 px por imagen, 297 de 299 |
 
-## 3. Pendiente de la fase 0
+## 3. Gráficos: caben con una caché de tiles en el nivel 4
 
-- **Tiles por nivel.** Dato provisional: en el módulo del nivel 1, el bloque de `$6E80A` (12 000 B, el que escribe la
-  partida de dos jugadores) tiene 177 valores distintos y 4 549 de 6 000 casillas vacías; si es el mapa, serían ~177 tiles
-  de 16×16 = ~700 tiles de 8×8, que caben en la VRAM (~1 400 libres). Falta confirmarlo con un volcado de la RAM al empezar
-  cada nivel y contar también los gráficos de objetos y jefes.
-- **Sprites por línea e imagen** y tamaño de los jefes (con la captura de dibujo del port de PC).
-- **Colores por nivel** (16 en el Amiga; en la Mega Drive 4 paletas de 15 + transparente: el color 0 opaco de los tiles con
-  máscara necesitará una entrada aparte).
+**Cómo:** `medicion/f0_graficos.py` con un volcado de la RAM en el último fotograma de cada partida (cuando ya está en
+su nivel) y el registro de dibujo por paso de la copia de pruebas (`X2_STEP_LOG`, con el nivel activo marcado). Formato
+de los tiles (`$18B6`): el número del mapa es un desplazamiento/2 dentro de `[$54E08]`; positivo = tile opaco 16x16
+a 4 planos (128 B), negativo = tile con máscara (cada fila: máscara + 4 planos, 160 B). La capa lejana es una imagen
+**fija** de 320x192 a 2 planos en `[$54E00]` del módulo que se repite en bucle (`$436` = fila inicial), no un anillo
+que se rellene.
+
+Celdas de 8x8 distintas (con volteo H/V, como permite el VDP; las vacías no cuentan):
+
+| Nivel | Tiles 16x16 del mapa | Celdas del fondo | Celdas con color 0 opaco | Celdas capa lejana | Total |
+|---|---|---|---|---|---|
+| 1 | 184 | 662 | 91 | 671 | 1333 |
+| 2 | 212 | 654 | 122 | 731 | 1385 |
+| 3 | 182 | 572 | 76 | 531 | 1103 |
+| 4 | 351 | 1028 | 222 | 639 | **1667** |
+| 5 | 161 | 574 | 35 | 580 | 1154 |
+
+La VRAM deja ~1 700 celdas para patrones (64 KB menos planos y tablas). Todo cabe salvo el nivel 4 junto con los
+sprites. Solución sin dibujar por software: el fondo baja 1 línea por paso y en pantalla hay ~13 filas de tiles, así
+que basta una **caché de tiles** que se carga por DMA en el vblank al entrar cada fila nueva (≤ 2,5 KB cada 16 pasos).
+
+Objetos dibujados como bobs (`$128E/$1368/$1438`), pasados a sprites del VDP (máx. 32x32 cada uno):
+
+| Nivel | Sprites por imagen (mediana / p99 / máx.) | Por línea (máx.) | Px de sprite por línea (máx.) | Pasos que pasan algún límite |
+|---|---|---|---|---|
+| 1 | 17 / 24 / 24 | 5 | 96 | 0 |
+| 2 | 15 / 30 / 33 | 13 | 368 | 8 pasos > 320 px por línea (objetos de 320-336 px de ancho y 1-16 de alto) |
+| 3 | 20 / 41 / 43 | 17 | 304 | 0 |
+| 4 | 15 / 40 / 43 | 11 | 336 | 1 paso > 320 px |
+| 5 | 2 / 21 / 23 | 9 | 272 | 0 |
+
+Límites del VDP en H40: 80 sprites por imagen, 20 por línea, 320 px por línea. El **jefe del nivel 1** (96x128 y 96x144)
+está hecho con la rutina de tiles y siempre en la rejilla de 16 px en x (0 blits fuera de ella): va al plano A como
+tiles, no a sprites. En la partida `boss1` aparecen hasta 134 sprites (≈100 enemigos de 16x16, actualización `$96B6`),
+pero esa partida adelanta el scroll a saltos con pokes (`-$40` cada 25 fotogramas) y junta oleadas enteras: no es juego
+normal. Hay que medir los jefes 2-5 y las oleadas con partidas sin pokes.
+
+Pendiente de diseño:
+- **Color 0 opaco** en tiles con máscara (35-222 celdas por nivel): necesita una entrada de paleta aparte (otra línea de
+  paleta con ese color en un índice que la celda no use).
+- **Estrellas**: en el Amiga se pintan donde los 4 planos son 0, también sobre el negro de los tiles opacos. Con
+  sprites de prioridad baja detrás de los planos se ven donde los dos planos son transparentes; el negro de los tiles
+  opacos taparía las estrellas salvo que se trate aparte.
+- Objetos de 320-336 px de ancho del nivel 2: ver qué son (¿rayos?); quizá mejor en el plano A.
+
+## 4. Pendiente
+
+- **Colores y fundidos por nivel** (cambios de paleta a media pantalla).
 - **Diseño del código:** el 68000 es el mismo, pero las variables con dirección corta (`$0CC6.w`) caerían en la ROM de la
   Mega Drive. Idea a medir: llevar las variables bajas a `$FF8000-$FFFFFF` (con dirección corta, `$8CC6.w` apunta ahí
   sin cambiar el tamaño de la instrucción) y reensamblar el código residente y los módulos en la ROM. Los módulos de nivel
