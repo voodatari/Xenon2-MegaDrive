@@ -89,10 +89,11 @@ CUSTOM_LO = 0xDFF000
 HW_SIZE = 0x220              # registros del Amiga en RAM: $200 de chips propios + 2 x 16 de las CIA
 # Marcador: las líneas 192-199 de las dos pantallas. El juego las escribe con la CPU, a la vez y con lo mismo en las dos
 # (mover, AND, OR), y nada más las toca en el juego. En la consola no hay pantallas en memoria: las dos van al mismo búfer
-# de la RAM (8 líneas x 4 planos x 40 bytes) que el controlador lleva al plano window. La puntuación pasa de una
+# de la RAM (8 líneas x 4 planos x 40 bytes, y una de sobra) que el controlador lleva al plano window. La puntuación pasa de una
 # pantalla a la otra restando $8700 (adda.l #$FFFF7900): esa diferencia pasa a 0.
-HUD_RANGES = ((0x4B800, 0x4BD00), (0x53F00, 0x54400))
-HUD_SIZE = 0x500
+# Una línea más (la 200, fuera de la imagen): la rutina de los iconos ($176E) escribe 8 líneas desde la 193.
+HUD_RANGES = ((0x4B800, 0x4BDA0), (0x53F00, 0x544A0))
+HUD_SIZE = 0x5A0
 # Excepción: $95F4/$9618 guardan en $4FA las líneas del marcador de la pantalla 2 y las devuelven a las dos al quitar un
 # mensaje (menús, cambio de turno). Esos mensajes se dibujan con punteros a pantalla, que no van al búfer del marcador:
 # estas copias siguen siendo copias de pantalla (en la consola no pintan nada; el búfer del marcador no se toca).
@@ -555,8 +556,32 @@ def main():
             i = a - base
             if 0 <= i < len(x) and x[i] & A_I:     # una instrucción empezó aquí (no basta con haber leído el byte)
                 t.add(a)
+        # Rutinas que el código de confianza guarda como puntero (move.l #rutina,6(a0): la rutina de un objeto) o que
+        # los datos apuntan (bit A_PTR): si el barrido encontró una instrucción ahí y el banco no la vio leer como
+        # dato, también es código (las partidas no pasan por todos los objetos de cada nivel). Hasta que no salga nada.
+        sweep = mods[n].code
+        dptr = data_ptr_values(imgs[n], x, base, set())
+        def es_dato(v):
+            i = v - base
+            return 0 <= i < len(x) and (x[i] & A_R) and not (x[i] & A_I)
+        nuevas = 0
+        while True:
+            cand = {v for v in dptr if v in sweep and v not in t and not es_dato(v)}
+            for f in collect_fields(imgs[n], mods[n], t):
+                v = f.val & 0xFFFFFF
+                if f.cls == "imm" and f.op in ("move", "movea") and v in sweep and v not in t and not es_dato(v):
+                    cand.add(v)
+            if not cand:
+                break
+            antes = len(m.code)
+            m.reach(cand)
+            t |= set(m.code)
+            nuevas += len(m.code) - antes
+            for v in sorted(cand):
+                print("%-7s rutina apuntada sin confirmar: $%06X" % (n, v))
         trusted[n] = t
-        print("%-7s instrucciones: %d descubiertas, %d de confianza" % (n, len(mods[n].code), len(t)))
+        print("%-7s instrucciones: %d descubiertas, %d de confianza (%d por punteros)" % (
+            n, len(mods[n].code), len(t), nuevas))
     fields = {n: collect_fields(imgs[n], mods[n], trusted[n]) for n in names}
     if args.consola:
         # Una dirección del hardware del Amiga no se confunde con un dato: también se cambia en el código que solo
