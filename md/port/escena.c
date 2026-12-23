@@ -570,46 +570,14 @@ static inline uint32_t nibbles_a(uint32_t m, uint32_t t) {
 }
 
 // Una celda: los 4 planos de sus 8 filas. La línea de paleta es la primera (1-3) cuyo índice cambiado no sale en la
-// celda (un píxel vale t si cada plano coincide con su bit de t); sus píxeles de color 0 pasan a ese índice.
+// celda (un píxel vale t si cada plano coincide con su bit de t); sus píxeles de color 0 pasan a ese índice. En
+// objetos.s (marcador_celda_s).
+void marcador_celda_s(const volatile uint8_t* m, int c, const uint8_t* trio, uint8_t* linea, const uint32_t* tabla,
+                      int valido);
+_Static_assert(MARCADOR_CELDA == 1460 && VRAM_WINDOW + FILA_MARCADOR * 128 == 0xBC00, "objetos.s, marcador_celda_s");
 static void marcador_celda(int c) {
-    const volatile uint8_t* m = (const volatile uint8_t*)MARCADOR_RAM + c;
-    uint8_t b[8][4];
-    for (int l = 0; l < 8; ++l, m += 160) {
-        b[l][0] = m[0];
-        b[l][1] = m[40];
-        b[l][2] = m[80];
-        b[l][3] = m[120];
-    }
-    int linea = 0;
-    if (nivel)
-        for (int i = 0; i < 4; ++i) {       // primero la línea que tenía la celda
-            int k = i ? i : marcador_linea[c];
-            if (!k || (i && k == marcador_linea[c])) continue;
-            uint8_t t = nivel->trio[k - 1];
-            uint8_t x0 = (t & 1) ? 0 : 0xFF, x1 = (t & 2) ? 0 : 0xFF, x2 = (t & 4) ? 0 : 0xFF, x3 = (t & 8) ? 0 : 0xFF;
-            uint8_t hay = 0;
-            for (int l = 0; l < 8; ++l) hay |= (uint8_t)((b[l][0] ^ x0) & (b[l][1] ^ x1) & (b[l][2] ^ x2) & (b[l][3] ^ x3));
-            if (!hay) {
-                linea = k;
-                for (int l = 0; l < 8; ++l) {
-                    uint8_t z = (uint8_t)~(b[l][0] | b[l][1] | b[l][2] | b[l][3]);
-                    if (t & 1) b[l][0] |= z;
-                    if (t & 2) b[l][1] |= z;
-                    if (t & 4) b[l][2] |= z;
-                    if (t & 8) b[l][3] |= z;
-                }
-                break;
-            }
-        }
-    VDP_CTRL32 = CMD_VRAM_W((MARCADOR_CELDA + c) * 32);
-    const uint32_t *p0 = plano_a_nibbles[0], *p1 = plano_a_nibbles[1], *p2 = plano_a_nibbles[2],
-                   *p3 = plano_a_nibbles[3];
-    for (int l = 0; l < 8; ++l) VDP_DATA32 = p0[b[l][0]] | p1[b[l][1]] | p2[b[l][2]] | p3[b[l][3]];
-    if (marcador_linea[c] != linea || !marcador_valido) {
-        marcador_linea[c] = (uint8_t)linea;
-        VDP_CTRL32 = CMD_VRAM_W(VRAM_WINDOW + FILA_MARCADOR * 128 + c * 2);
-        VDP_DATA = (uint16_t)(0x8000 | linea << 13 | (MARCADOR_CELDA + c));
-    }
+    marcador_celda_s((const volatile uint8_t*)MARCADOR_RAM + c, c, nivel ? nivel->trio : 0, marcador_linea + c,
+                     plano_a_nibbles[0], marcador_valido);
 }
 
 static void marcador_presentar(uint16_t grupos) {
