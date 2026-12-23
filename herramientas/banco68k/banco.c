@@ -509,8 +509,12 @@ static int64_t drv_frame, drv_max, drv_total;
 static uint32_t drv_max_frame, drv_frames, drv_largas;
 static int drv_prev, drv_last;
 static uint32_t drv_ultpc, *perfil_drv;   // --perfil-drv: ciclos del controlador por instrucción
+static uint32_t perfil_f0, perfil_f1 = 0xFFFFFFFF;   // --perfil-imagenes A:B: solo esas imágenes
 static const char* perfil_drv_fich;
-static int cobrar_drv;   // --cobrar-drv: el tiempo del controlador se le quita al juego (como en la consola)  // la instrucción anterior era del controlador; ciclos al empezarla
+static int cobrar_drv;
+static FILE* paso_log;           // --pasos FICH: por paso, imágenes, ciclos del controlador y de espera del juego
+static uint32_t paso_espera, paso_drv, paso_vdp;
+static int espera_last, espera_prev;   // --cobrar-drv: el tiempo del controlador se le quita al juego (como en la consola)  // la instrucción anterior era del controlador; ciclos al empezarla
 static int game_started;        // la primera imagen que cuenta empieza cuando el juego ejecuta su entrada ($400)
 static int consola_boot_done, boot_spill;
 static const char* vram_dump;   // --volcar-vram: VRAM, CRAM, VSRAM y registros del VDP al terminar
@@ -552,10 +556,18 @@ static uint8_t md_io_read8(uint32_t a) {
     return 0;
 }
 // Puerto de depuración (solo lo usa el controlador compilado con DEPURAR): 8 bytes en $A1FF00-$A1FF07 = una línea
-// de --claves.
+// de --claves; una palabra en $A1FF08 = ciclos que se cobran al juego (lo que costaba el código del juego que el
+// controlador hace por él: sin cobrar el controlador, el juego sigue al ciclo con el original).
 static FILE* claves_f;
-static uint8_t claves_buf[8];
+static uint8_t claves_buf[8], cobro_alto;
+static uint32_t vista_hist[10];   // $A1FF0A: imágenes que se ha visto cada escena (el controlador lo dice al cambiar)
 static void md_io_write8(uint32_t a, uint8_t v) {
+    if (a == 0xA1FF0A) { if (game_started) ++vista_hist[v < 9 ? v : 9]; return; }
+    if (a == 0xA1FF08) { cobro_alto = v; return; }
+    if (a == 0xA1FF09) {
+        if (!cobrar_drv) refund_line -= cobro_alto << 8 | v;
+        return;
+    }
     if (a >= 0xA1FF00 && a < 0xA1FF08) {
         claves_buf[a & 7] = v;
         if ((a & 7) == 7 && claves_f)
@@ -906,9 +918,17 @@ static void instr_hook(unsigned int pc) {
         if (!drv_prev && es_drv && (pc == md_vec6 || pc == md_vec4)) refund_line += 44;
         if (drv_prev) {
             refund_line += now - drv_last;
-            if (perfil_drv && drv_ultpc < 0x400000 && game_started) perfil_drv[drv_ultpc >> 1] += now - drv_last;
+            if (perfil_drv && drv_ultpc < 0x400000 && game_started && frame_no >= perfil_f0 && frame_no <= perfil_f1) perfil_drv[drv_ultpc >> 1] += now - drv_last;
             // el controlador entra en la VBL o en el teclado del juego: lo que costaría la excepción en el Amiga
             if (!es_drv && (pc == amiga_vector(0x6C) || pc == amiga_vector(0x68))) refund_line -= 44;
+        }
+        // espera del juego ($2034-$205D: cuenta de VBL y haz): lo que le sobra de cada paso
+        if (paso_log && game_started) {
+            int d = now >= espera_last ? now - espera_last : now;
+            if (espera_prev) paso_espera += (uint32_t)d;
+            if (drv_prev) paso_drv += (uint32_t)d;
+            espera_prev = pc >= 0x2034 && pc < 0x205E;
+            espera_last = now;
         }
         drv_last = now;
         drv_prev = es_drv;
@@ -932,6 +952,8 @@ static void instr_hook(unsigned int pc) {
         ++steps;
         if (game_started) {
             uint32_t d = frame_no - paso_ult_imagen;
+            if (paso_log) fprintf(paso_log, "%u %u %u %u %u\n", frame_no, d, paso_drv, paso_espera, paso_vdp);
+            paso_drv = paso_espera = paso_vdp = 0;
             ++paso_hist[d < 9 ? d : 9];
             paso_ult_imagen = frame_no;
         }
@@ -1091,6 +1113,7 @@ static void run_frame_md(void) {
             if (drv_prev) refund_line += n - drv_last;   // la instrucción con la que acabó el tramo
             line_used += n - (cobrar_drv ? 0 : refund_line);
             if (cobrar_drv) line_used += vdp_coste;
+            paso_vdp += (uint32_t)vdp_coste;
             drv_frame += refund_line + vdp_coste;
             vdp_coste = 0;
         }
@@ -1244,10 +1267,16 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--volcar-vram") && i + 1 < argc) vram_dump = argv[++i];
         else if (!strcmp(argv[i], "--volcar-ram") && i + 1 < argc) ram_dump = argv[++i];
         else if (!strcmp(argv[i], "--cobrar-drv")) cobrar_drv = 1;
+        else if (!strcmp(argv[i], "--pasos") && i + 1 < argc) paso_log = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--claves") && i + 1 < argc) claves_f = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--perfil-drv") && i + 1 < argc) {
             perfil_drv_fich = argv[++i];
             perfil_drv = calloc(0x200000, 4);
+        }
+        else if (!strcmp(argv[i], "--perfil-imagenes") && i + 1 < argc) {
+            perfil_f0 = (uint32_t)strtoul(argv[++i], NULL, 10);
+            const char* c = strchr(argv[i], ':');
+            if (c) perfil_f1 = (uint32_t)strtoul(c + 1, NULL, 10);
         }
         else if (!strcmp(argv[i], "--vigilar-vram") && i + 2 < argc) {
             vram_watch_lo = (uint32_t)strtoul(argv[i + 1], NULL, 16);
@@ -1429,6 +1458,11 @@ int main(int argc, char** argv) {
     if (consola && drv_frames)
         printf("controlador: ciclos por imagen máx %lld (imagen %u), media %lld, imágenes de más de 20000: %u\n",
                (long long)drv_max, drv_max_frame, (long long)(drv_total / drv_frames), drv_largas);
+    if (vista_hist[0] + vista_hist[1] + vista_hist[2] + vista_hist[3] + vista_hist[4] + vista_hist[9]) {
+        printf("imágenes por escena vista:");
+        for (int i = 0; i < 10; ++i) if (vista_hist[i]) printf(" %d%s:%u", i, i == 9 ? "+" : "", vista_hist[i]);
+        printf("\n");
+    }
     printf("frames %u, pasos de lógica %llu, cargas %u, errores de acceso %llu (%d distintos), hw desconocido L%llu E%llu\n",
            total_frames, (unsigned long long)steps, loads_done, (unsigned long long)total_errs, nerrs,
            (unsigned long long)unk_hw_reads, (unsigned long long)unk_hw_writes);

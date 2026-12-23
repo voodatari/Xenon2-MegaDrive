@@ -33,7 +33,10 @@ STARS = (0x42FDC, 0x430FC)
 # Copia de las líneas del marcador de la pantalla 2 ($95F4 guarda, $9618 devuelve a las dos pantallas): son píxeles.
 # En el Amiga mezclan el marcador con lo que pintan los mensajes de menú; en la consola los mensajes aún no se pintan.
 HUD_SAVE = (0x4FA, 0x9FA)
-PIXELS = (STARS, HUD_SAVE)
+# Copia del mapa para el segundo jugador ($6F94 la llena al empezar el nivel, $6E70 la cambia en cada turno): en las
+# partidas de un jugador no se lee nunca y la consola no la llena (el controlador la usa para sus escenas).
+MAP_2P = (0x3BCAC, 0x3BCAC + 12000)
+PIXELS = (MAP_2P, STARS, HUD_SAVE)
 SECTOR_BUFFER = (0x49600, 0x49800)   # búfer de la comprobación del disco: antes de la primera lectura tiene basura
 MOD_BASE = 0x54E00
 SHOP_SECTOR = 1476
@@ -210,11 +213,13 @@ def main():
     ap.add_argument("--tmp", default=None)
     ap.add_argument("--consola", action="store_true", help="comparar la ROM completa (out/md/x2md.bin)")
     ap.add_argument("--ciclos", type=int, default=454, help="ciclos de CPU por línea en --consola")
+    ap.add_argument("--rom", default=None,
+                    help="con --consola, otra ROM (p. ej. out/md_exacto/x2md.bin, de construir.py --exacto)")
     ap.add_argument("partidas", nargs="+")
     a = ap.parse_args()
     global CONSOLA, MD
     if a.consola:
-        CONSOLA = (MD / "x2md.bin", MD / "consola" / "mapa_banco.txt", a.ciclos)
+        CONSOLA = (Path(a.rom) if a.rom else MD / "x2md.bin", MD / "consola" / "mapa_banco.txt", a.ciclos)
         MD = MD / "consola"
     names = a.partidas
     if names == ["todas"]:

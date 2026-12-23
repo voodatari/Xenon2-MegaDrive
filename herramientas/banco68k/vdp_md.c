@@ -20,7 +20,8 @@ static uint32_t vdp_dma_words; // palabras transferidas por DMA (estadística po
 static int vdp_coste;
 static void vdp_cobrar(int c) {
     vdp_coste += c;
-    if (perfil_drv && game_started) perfil_drv[(cur_ppc() & 0x3FFFFF) >> 1] += (uint32_t)c;
+    if (perfil_drv && game_started && frame_no >= perfil_f0 && frame_no <= perfil_f1)
+        perfil_drv[(cur_ppc() & 0x3FFFFF) >> 1] += (uint32_t)c;
 }
 static inline void vdp_cobrar_dma(uint32_t palabras) {
     vdp_cobrar((int)(palabras * (vdp_vblank ? 488u / 102u : 488u / 9u)));
