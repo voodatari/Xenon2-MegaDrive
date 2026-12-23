@@ -154,7 +154,8 @@ def run(name, every, frames, tmp, mp):
     ra = subprocess.run(base + ["--modo", "amiga", "--registro", str(la)] + vol_a, capture_output=True, text=True,
                         encoding="utf-8", errors="replace")
     if CONSOLA:
-        modo_m = ["--consola", "--rom", str(CONSOLA[0]), "--mapa", str(CONSOLA[1]), "--ciclos", str(CONSOLA[2])]
+        modo_m = ["--consola", "--rom", str(CONSOLA[0]), "--mapa", str(CONSOLA[1]), "--ciclos", str(CONSOLA[2]),
+                  "--ganchos", str(CONSOLA[0].parent / "ganchos.txt")]
     else:
         modo_m = ["--modo", "md", "--rom", str(MD / "rom_banco.bin"), "--mapa", str(MD / "mapa_banco.txt")]
     rm = subprocess.run(base + modo_m + ["--registro", str(lm)] + vol_m, capture_output=True, text=True, encoding="utf-8",

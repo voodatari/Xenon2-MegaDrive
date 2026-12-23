@@ -487,10 +487,13 @@ static uint64_t md_io_unknown;
 // Las imágenes del banco empiezan en el vblank (línea 0 = interrupción de imagen, como la VBL del Amiga en el modo
 // amiga); el vblank de PAL V30 dura 313 - 240 = 73 líneas.
 enum { MD_LINES = 313, MD_VBLANK_LINES = 73 };
+enum { GANCHO_MAX = 0x400000 };
+static uint8_t gancho_coste[GANCHO_MAX / 2];   // --ganchos: ciclos de la instrucción original en cada enganche
 static uint32_t md_vec4 = 0xFFFFFFFF, md_vec6 = 0xFFFFFFFF;   // manejadores de interrupción de la ROM
 static int drv_prev, drv_last;  // la instrucción anterior era del controlador; ciclos al empezarla
 static int game_started;        // la primera imagen que cuenta empieza cuando el juego ejecuta su entrada ($400)
 static int consola_boot_done, boot_spill;
+static const char* vram_dump;   // --volcar-vram: VRAM, CRAM, VSRAM y registros del VDP al terminar
 static int md_cyc_line = 488;   // --ciclos N: otros ciclos por línea (454 = los del Amiga, para comparar la lógica)
 static uint32_t drv_lo = 0x160000;   // código del controlador: sus lecturas no se comprueban (copias iniciales, cargas)
 static inline int drv_pc(void) {
@@ -839,12 +842,11 @@ static void instr_hook(unsigned int pc) {
         int now = m68k_cycles_run();
         // el jmp del cargador ($921A) también: en el modo amiga la carga no cuesta tiempo
         int es_drv = pc < 0x400 || (pc >= drv_lo && pc < 0x400000) || pc == loader_pc;
-        // TRAP #0-#2 de los parches (instrucciones del juego que leen fuera de sitio): el juego paga lo que costaba la
-        // instrucción original (move.w d8(pc,d5.w),d5 = 14; tst.w (a1) = 8; tst.w 0(a1,d3.w) = 14)
-        if (!es_drv && mem[pc] == 0x4E && (mem[pc + 1] & 0xFC) == 0x40 && (mem[pc + 1] & 3) < 3) {
-            static const int coste[3] = {14, 8, 14};
+        // Instrucciones del juego cambiadas por un enganche o un TRAP (ganchos.txt de construir.py): el juego paga lo
+        // que costaba la instrucción original; el salto y el código del controlador no cuentan
+        if (!es_drv && pc < GANCHO_MAX && gancho_coste[pc >> 1]) {
             es_drv = 1;
-            refund_line -= coste[mem[pc + 1] & 3];
+            refund_line -= gancho_coste[pc >> 1];
         }
         // el salto a una interrupción del controlador (44 ciclos, cobrados a la instrucción del juego que se
         // interrumpe) también es del controlador: el juego paga esos 44 al entrar en su manejador
@@ -1169,6 +1171,15 @@ int main(int argc, char** argv) {
             trace_left[ntrace++] = (uint32_t)atoi(argv[i + 2]);
             i += 2;
         }
+        else if (!strcmp(argv[i], "--volcar-vram") && i + 1 < argc) vram_dump = argv[++i];
+        else if (!strcmp(argv[i], "--ganchos") && i + 1 < argc) {
+            FILE* g = fopen(argv[++i], "r");
+            if (!g) { fprintf(stderr, "no puedo leer %s\n", argv[i]); return 1; }
+            unsigned a; int c;
+            while (fscanf(g, "%x %d", &a, &c) == 2)
+                if (a < GANCHO_MAX) gancho_coste[a >> 1] = (uint8_t)c;
+            fclose(g);
+        }
         else if (!strcmp(argv[i], "--vigilar") && i + 2 < argc) {
             watch_lo = (uint32_t)strtoul(argv[i + 1], NULL, 16);
             watch_hi = (uint32_t)strtoul(argv[i + 2], NULL, 16);
@@ -1305,6 +1316,16 @@ int main(int argc, char** argv) {
             char path[1100];
             snprintf(path, sizeof path, "%s_%u.bin", vol_prefix, f);
             dump_view(path);
+        }
+    }
+    if (vram_dump) {
+        FILE* vf = fopen(vram_dump, "wb");
+        if (vf) {
+            fwrite(vram, 1, sizeof vram, vf);
+            for (int k = 0; k < 64; ++k) { fputc(cram[k] >> 8, vf); fputc(cram[k] & 255, vf); }
+            for (int k = 0; k < 40; ++k) { fputc(vsram[k] >> 8, vf); fputc(vsram[k] & 255, vf); }
+            fwrite(vdp_regs, 1, 32, vf);
+            fclose(vf);
         }
     }
     printf("frames %u, pasos de lógica %llu, cargas %u, errores de acceso %llu (%d distintos), hw desconocido L%llu E%llu\n",
