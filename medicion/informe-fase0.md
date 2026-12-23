@@ -101,8 +101,20 @@ Pendiente de diseño:
 ## 4. Pendiente
 
 - **Colores y fundidos por nivel** (cambios de paleta a media pantalla).
-- **Diseño del código:** el 68000 es el mismo, pero las variables con dirección corta (`$0CC6.w`) caerían en la ROM de la
-  Mega Drive. Idea a medir: llevar las variables bajas a `$FF8000-$FFFFFF` (con dirección corta, `$8CC6.w` apunta ahí
-  sin cambiar el tamaño de la instrucción) y reensamblar el código residente y los módulos en la ROM. Los módulos de nivel
-  viven todos en `$54E00` en el Amiga, así que en la ROM hay que reubicarlos: hace falta saber qué palabras de sus datos
-  son punteros.
+- **Reensamblado (empezado).** `md/gen/reensamblar.py` convierte la imagen residente y los 6 módulos en fuente de GNU
+  as con los bytes exactos de cada instrucción y cada campo de dirección como símbolo (`A_xxxxxx` para abs.w/abs.l,
+  `P_xxxxxx` para inmediatos largos que podrían ser punteros), definidos en `mapa_<módulo>.inc`. Con el mapa identidad,
+  **las 7 imágenes salen idénticas byte a byte**. Campos: residente 1 060 abs.w, 827 abs.l, 332 inmediatos; cada módulo
+  165-249 abs.w, 63-214 abs.l, 28-107 inmediatos; 16-133 accesos relativos al PC por imagen.
+  Plan del mapa (sin cambiar el tamaño de ninguna instrucción):
+  - el código residente se queda en `$400` de la ROM (sus direcciones de código no cambian);
+  - las variables bajas (`$404-$E0B` y las sueltas por debajo de `$8000`) van, compactadas por bloques, a
+    `$FF8000-$FF8FFF`: con abs.w (`$8xxx.w`) llegan ahí sin alargar la instrucción;
+  - lo que se accede con abs.l (objetos y tablas `$3BCAC-$435FC`, mapa en uso, sonido) va al resto de la RAM;
+  - las lecturas relativas al PC de variables pasan a abs.w (mismo tamaño);
+  - cada módulo va a su sitio en la ROM; las referencias del residente a la cabecera (`$54E04`, `$54E08`, `jsr $54E24`...)
+    van a una copia de la cabecera en RAM con saltos `jmp` al módulo activo.
+- **Punteros en los datos de los módulos.** Es lo que falta para reubicarlos: contando cada posición par hay
+  1 049-1 746 "largos" por módulo que caen dentro del módulo, casi todos falsos (gráficos y mapas). Hay que medirlo en
+  ejecución: marcar qué palabras largas de datos lee el juego y luego usa como dirección (con el intérprete 68000 de la
+  copia de pruebas), y comprobar el resultado ejecutando el juego reubicado contra el original.
