@@ -241,6 +241,19 @@ static uint16_t colors[32], bplmod[2];
 static uint32_t cop1lc;
 static uint64_t blit_fill_warn;
 static inline uint32_t chip(uint32_t a) { return md_mode ? (a & 0xFFFFFE) : (a & 0x7FFFE); }
+// Sombra de las pantallas (modo amiga con blitter, para capturar): la CPU lee y escribe la sombra, que no recibe lo
+// que pinta el blitter; la memoria normal es la imagen. Así el juego ve lo mismo que en las partidas sin capturas: las
+// estrellas ($233A) miran si el píxel está a 0 antes de pintarse, y con lo que pinta el blitter cambiaban los ciclos
+// del paso y la partida se separaba. En la imagen, cada estrella se pinta solo si el píxel de verdad está a 0.
+enum { SOMBRA_LO = 0x44000, SOMBRA_HI = 0x54E00 };
+static uint8_t sombra_pant[SOMBRA_HI - SOMBRA_LO];
+static int estrella_ok;
+static inline int en_sombra(uint32_t a) { return blit_on && !md_mode && a >= SOMBRA_LO && a < SOMBRA_HI; }
+static inline int estrella_lee(uint32_t pc) { return pc == 0x2354 || pc == 0x237A || pc == 0x23A2 || pc == 0x23CC; }
+static inline int estrella_pinta(uint32_t pc) {
+    return pc == 0x2366 || pc == 0x238C || pc == 0x238E || pc == 0x23B4 || pc == 0x23B8 || pc == 0x23DE ||
+           pc == 0x23E0 || pc == 0x23E4;
+}
 static inline uint16_t mrd16(uint32_t a) { a = chip(a); return (uint16_t)(mem[a] << 8 | mem[a + 1]); }
 static inline void mwr16(uint32_t a, uint16_t v) { a = chip(a); mem[a] = (uint8_t)(v >> 8); mem[a + 1] = (uint8_t)v; }
 static void blit_run(void) {
@@ -572,6 +585,16 @@ static uint8_t rd8(uint32_t a0) {
     if (acc_on && !md_mode) acc_mark(a, A_R);
     if (a >= watch_lo && a < watch_hi) watch_note(a, 'R');
     if (acc_on && !md_mode && a >= 0x400 && a < 0x80000) { pcr_note(a, 'R'); code_read_note(a); }
+    if (en_sombra(a)) {
+        uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC);
+        if (estrella_lee(pc) && !(a & 1)) {     // primera lectura de una estrella: ¿está a 0 el píxel de verdad?
+            uint32_t a2 = m68k_get_reg(NULL, M68K_REG_A2) & 0x7FFFE;
+            uint16_t d0 = (uint16_t)m68k_get_reg(NULL, M68K_REG_D0), o = 0;
+            for (int p = 0; p < 4; ++p) o |= mrd16(a2 + 40 * p);
+            estrella_ok = !(o & d0);
+        }
+        return sombra_pant[a - SOMBRA_LO];
+    }
     return mem[a];
 hw:
     hw_note(a, 'R', 1);
@@ -599,6 +622,13 @@ static void wr8(uint32_t a0, uint8_t v) {
     if (acc_on && !md_mode) acc_mark(a, A_W);
     if (a >= watch_lo && a < watch_hi) watch_note(a, 'W');
     if (acc_on && !md_mode && a >= 0x400 && a < 0x80000) pcr_note(a, 'W');
+    if (en_sombra(a)) {
+        sombra_pant[a - SOMBRA_LO] = v;
+        if (estrella_pinta(m68k_get_reg(NULL, M68K_REG_PPC))) {
+            if (estrella_ok) mem[a] |= v;
+            return;
+        }
+    }
     mem[a] = v;
     return;
 hw:
@@ -759,11 +789,15 @@ static void disk_load(void) {
         }
         for (uint32_t i = 0; i < count * 512; ++i) {
             mem[map_addr(dest + i)] = disc2[sector * 512 + i];
+            if (en_sombra(map_addr(dest + i))) sombra_pant[map_addr(dest + i) - SOMBRA_LO] = disc2[sector * 512 + i];
             if (map_addr(dest + i) < 0x80000) orig[map_addr(dest + i)] = disc2[sector * 512 + i];
             if (acc_on) acc_mark(map_addr(dest + i), A_L);
         }
         uint32_t last_track = (sector + count - 1) / 11;
-        for (uint32_t i = 0; i < 11 * 512; ++i) mem[map_addr(0x44000 + i)] = disc2[last_track * 11 * 512 + i];
+        for (uint32_t i = 0; i < 11 * 512; ++i) {
+            mem[map_addr(0x44000 + i)] = disc2[last_track * 11 * 512 + i];
+            if (en_sombra(map_addr(0x44000 + i))) sombra_pant[map_addr(0x44000 + i) - SOMBRA_LO] = disc2[last_track * 11 * 512 + i];
+        }
     } else {
         int hecho = 0;
         for (int i = 0; i < ncargas; ++i)
