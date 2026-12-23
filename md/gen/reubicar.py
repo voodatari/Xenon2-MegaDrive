@@ -536,6 +536,22 @@ def main():
         trusted[n] = t
         print("%-7s instrucciones: %d descubiertas, %d de confianza" % (n, len(mods[n].code), len(t)))
     fields = {n: collect_fields(imgs[n], mods[n], trusted[n]) for n in names}
+    if args.consola:
+        # Una dirección del hardware del Amiga no se confunde con un dato: también se cambia en el código que solo
+        # encontró el barrido (p. ej. $1A112 del motor de sonido, que las partidas no ejecutan). En la consola esas
+        # direcciones son espejos del VDP o huecos y colgarían la máquina.
+        def is_hw(v):
+            v &= 0xFFFFFF
+            return CUSTOM_LO <= v < CUSTOM_LO + 0x200 or 0xBFD000 <= v <= 0xBFEF01
+        dead = (0x7104, 0x763A)   # bloque anti-traza muerto (ghidra-code-map.md, sección 6)
+        for n in names:
+            have = {(f.pc, f.off) for f in fields[n]}
+            extra = [f for f in collect_fields(imgs[n], mods[n], set(mods[n].code))
+                     if (f.pc, f.off) not in have and f.cls in ("abs", "imm") and is_hw(f.val)
+                     and not (n == "game" and dead[0] <= f.pc < dead[1])]
+            for f in extra:
+                print("%s $%06X: dirección del hardware $%06X en código no confirmado: se cambia" % (n, f.pc, f.val))
+            fields[n] += extra
 
     def code_bytes(n):
         s = set()
@@ -783,7 +799,31 @@ def main():
                 lines.append("carga %d vista %X %X %X" % (sec, a, b, d + a - lo))
         lines.append("carga %d vista %X %X %X" % (sec, MOD_BASE, mod_end[n], rom_base[n]))
     # la ROM de las islas de módulo está envenenada: el banco copia con mem[] directo, sin comprobar
+    if args.consola:
+        lines.append("escribir %X %X" % (layout.hw_dst, layout.free_hi))   # registros del Amiga y RAM del controlador
     (out / "mapa_banco.txt").write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
+    if args.consola:
+        # Lo que necesita el controlador de la consola (md/port): copias iniciales, reglas de carga y direcciones.
+        cons = {
+            "inicio_pc": 0x400, "inicio_ssp": BLOCK_DST + (BLOCK_HI - BLOCK_LO),
+            "sombra": SHADOW, "hw": layout.hw_dst, "ram_lo": layout.free_lo, "ram_hi": layout.free_hi,
+            "mapa": [layout.map_dst, layout.map_end_dst], "cabecera": layout.hdr_dst, "rom_fin": rom_end,
+            "rom_base": rom_base,
+            "init": [[0x400, SHADOW + 0x400, LOW_END - 0x400]] +
+                    [[lo, d, hi - lo] for (lo, hi), d in layout.game_islands.items() if hi <= 0x40000] +
+                    [[BLOCK_LO, BLOCK_DST, 0x40000 - BLOCK_LO]],
+            "cargas": {}, "disco": [0],
+            "traducir": [[lo, hi, d] for lo, hi, d in layout.ram_ranges()] +
+                        [[MAP_END_AMIGA - MAP_SIZE, MAP_END_AMIGA, layout.map_dst], [MOD_BASE, MOD_BASE + HDR_LEN, layout.hdr_dst]],
+        }
+        for n in names[1:]:
+            sec = MODULE_SECTOR[n]
+            h, th, thl = tmpl[n]
+            c = [[h, layout.hdr_dst, HDR_LEN], [th, layout.thunk_dst, thl]]
+            c += [[rom_base[n] + lo - MOD_BASE, d, hi - lo] for (lo, hi), d in layout.mod_islands[n].items()]
+            cons["cargas"][str(sec)] = c
+        import json
+        (out / "consola.json").write_text(json.dumps(cons, indent=1) + "\n", encoding="ascii", newline="\n")
     (out / "rom_banco.bin").write_bytes(rom)
 
     rep = ["Reubicación para la Mega Drive", ""]
