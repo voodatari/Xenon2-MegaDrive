@@ -500,7 +500,8 @@ static uint8_t pad_th = 0x40;
 static uint64_t md_io_unknown;
 // Las imágenes del banco empiezan en el vblank (línea 0 = interrupción de imagen, como la VBL del Amiga en el modo
 // amiga); el vblank de PAL V30 dura 313 - 240 = 73 líneas.
-enum { MD_LINES = 313, MD_VBLANK_LINES = 73 };
+static int MD_LINES = 313, MD_VBLANK_LINES = 73;   // --ntsc: 262 y 38 (V28: 224 activas)
+static int md_ntsc;
 enum { GANCHO_MAX = 0x400000 };
 static uint8_t gancho_coste[GANCHO_MAX / 2];   // --ganchos: ciclos de la instrucción original en cada enganche
 static uint32_t md_vec4 = 0xFFFFFFFF, md_vec6 = 0xFFFFFFFF;   // manejadores de interrupción de la ROM
@@ -527,7 +528,7 @@ static inline int drv_pc(void) {
 }
 #include "vdp_md.c"
 static uint8_t md_io_read8(uint32_t a) {
-    if (a == 0xA10001) return 0xE0;                       // extranjera, PAL, sin unidad de expansión
+    if (a == 0xA10001) return md_ntsc ? 0xA0 : 0xE0;     // extranjera, PAL (o NTSC), sin unidad de expansión
     if (a == 0xA10003) {
         uint8_t p = md_pad;
         if (pad_th) return (uint8_t)(0x40 | (~((p & 0x0F) | ((p & 0x10) ? 0x10 : 0) | ((p & 0x20) ? 0x20 : 0)) & 0x3F));
@@ -545,8 +546,10 @@ static uint8_t md_io_read8(uint32_t a) {
         }
         if (r >= 8 && r < 0x10) {
             // contador V de PAL V30 (la imagen del banco empieza en el vblank): 240-266, salta a $1D2-$1FF, 0-239
+            // NTSC V28: 224-234, salta a $E5-$FF, 0-223
             int k = cur_line;
-            uint8_t v = (uint8_t)(k < 27 ? 0xF0 + k : k < 73 ? 0xD2 + (k - 27) : k - 73);
+            uint8_t v = md_ntsc ? (uint8_t)(k < 11 ? 0xE0 + k : k < 38 ? 0xE5 + (k - 11) : k - 38)
+                                : (uint8_t)(k < 27 ? 0xF0 + k : k < 73 ? 0xD2 + (k - 27) : k - 73);
             return (r & 1) ? 0 : v;
         }
         return 0;
@@ -1255,6 +1258,7 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[i], "--modo") && i + 1 < argc) md_mode = !strcmp(argv[++i], "md");
         else if (!strcmp(argv[i], "--consola")) { consola = 1; md_mode = 1; }
         else if (!strcmp(argv[i], "--ciclos") && i + 1 < argc) md_cyc_line = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--ntsc")) { md_ntsc = 1; MD_LINES = 262; MD_VBLANK_LINES = 38; }
         else if (!strcmp(argv[i], "--assets") && i + 1 < argc) assets = argv[++i];
         else if (!strcmp(argv[i], "--rom") && i + 1 < argc) rom = argv[++i];
         else if (!strcmp(argv[i], "--mapa") && i + 1 < argc) mapa = argv[++i];
