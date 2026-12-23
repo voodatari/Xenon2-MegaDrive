@@ -34,7 +34,7 @@ eng_colision: jmp   eng_colision_c      | $30F6 movem.w $36(a1),d4-d7: un punto 
     .globl  eng_menu_borrar, eng_menu_logo, eng_menu_imagen, eng_menu_texto, eng_menu_punto, eng_menu_copiar
 eng_menu_borrar: jmp eng_menu_borrar_c  | $7EB6 movea.l $406,a0: borra la pantalla oculta (menu.c)
 eng_menu_logo: jmp  eng_menu_logo_c     | $7DE6 movea.l $406,a0: logotipo entero
-eng_menu_imagen: jmp eng_menu_imagen_c  | $8092 muls.w $7DDA,d0: logotipo reducido
+eng_menu_imagen: jmp eng_menu_imagen_c  | $80A6 (en $8092): logotipo reducido
 eng_menu_texto: jmp eng_menu_texto_c    | $7F12 movea.l $406,a0: línea de 16x22 entera
 eng_menu_punto: jmp eng_menu_punto_c    | $85A4 movea.l $406,a1: estrella
 eng_menu_copiar: jmp eng_menu_copiar_c  | $8FB0 move.w #$1F3F,d0: copia de una pantalla en la otra
@@ -461,6 +461,14 @@ eng_marcador_inicio_c:                  | todo
     rts
 
 | ---- pantallas fuera del juego (menu.c): se apunta lo que se dibuja y el juego sigue con su rutina -------------
+| Con --exacto y con --depurar (que mide con el tiempo del original) las rutinas del juego se hacen enteras; en la ROM
+| normal, las que solo dibujan (borrar, copiar el logotipo, reducirlo) se saltan.
+.ifdef EXACTO
+    .set MENU_ORIGINAL, 1
+.endif
+.ifdef DEPURAR
+    .set MENU_ORIGINAL, 1
+.endif
 | $7EB6 borra la pantalla oculta. Sin --exacto no se borra (en la consola no hay pantalla): se dejan los registros como
 | los deja el borrado (a0 = pantalla, d0-d6 y a1 = 0, d7.w = -1).
 eng_menu_borrar_c:
@@ -468,7 +476,7 @@ eng_menu_borrar_c:
     jsr     menu_borrar
     movem.l (%sp)+,%d0-%d1/%a0-%a1
     movea.l SOMBRA+0x406,%a0
-.ifndef EXACTO
+.ifndef MENU_ORIGINAL
     moveq   #0,%d0
     moveq   #0,%d1
     moveq   #0,%d2
@@ -490,12 +498,13 @@ eng_menu_logo_c:
     addq.l  #4,%sp
     movem.l (%sp)+,%d0-%d1/%a0-%a1
     movea.l SOMBRA+0x406,%a0
-.ifndef EXACTO
+.ifndef MENU_ORIGINAL
     addq.l  #4,%sp
 .endif
     rts
 
-| $8092: imagen a0 reducida (d0-d3 posición y tamaño, zoom en $7DDA). Sin --exacto no se dibuja.
+| $80A6 (en $8092, imagen a0 reducida; d2-d3 tamaño, d0-d1 ya son la esquina en pantalla). Se engancha aquí y no en el
+| muls del principio: el muls tarda según el dato y el banco no podría devolverlo al ciclo. Sin --exacto no se dibuja.
 eng_menu_imagen_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
     move.l  %d3,-(%sp)
@@ -506,9 +515,8 @@ eng_menu_imagen_c:
     jsr     menu_reducida
     lea     20(%sp),%sp
     movem.l (%sp)+,%d0-%d1/%a0-%a1
-.ifdef EXACTO
-    movea.w 0x809E.w,%a1                | la variable del zoom ($7DDA, reubicada) del operando de la instrucción
-    muls.w  (%a1),%d0                   | (a1 lo carga después la rutina)
+.ifdef MENU_ORIGINAL
+    movea.l SOMBRA+0x406,%a1
 .else
     addq.l  #4,%sp
 .endif

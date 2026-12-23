@@ -18,6 +18,8 @@ void escena_soltar(void);
 // menu.c
 extern uint8_t menu_activo;
 void menu_salir(void);
+void menu_encender(void);
 void menu_juego(void);
 void menu_cambio(void);
+int menu_hay(void);
 void menu_imagen(void);

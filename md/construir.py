@@ -85,7 +85,7 @@ GANCHOS = [
     ("game", 0x7EB6, bytes.fromhex("20788406"), "eng_menu_borrar", 16),      # movea.l $406.w,a0: borrar
     ("game", 0x6BD2, bytes.fromhex("41f90004c700"), "eng_menu_borrar_dos", 12),   # lea $4C700,a0: borrar las dos
     ("game", 0x7DE6, bytes.fromhex("20788406"), "eng_menu_logo", 16),        # logotipo entero
-    ("game", 0x8092, bytes.fromhex("c1f88e62"), "eng_menu_imagen", 50),      # muls.w $7DDA.w,d0: reducido
+    ("game", 0x80A6, bytes.fromhex("22788406"), "eng_menu_imagen", 16),      # movea.l $406.w,a1: reducido
     ("game", 0x7F12, bytes.fromhex("20788406"), "eng_menu_texto", 16),       # línea de 16x22
     ("game", 0x7F64, bytes.fromhex("0c7800108e62"), "eng_menu_zoom", 16),    # cmpi.w #16,$7DDA.w: reducida
     ("game", 0x8B6A, bytes.fromhex("47f90000b666"), "eng_menu_fila16", 12),  # lea $B666,a3: fila de 16x16

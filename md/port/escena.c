@@ -131,6 +131,7 @@ uint16_t dbg_escenas, dbg_tiles_desconocidos, dbg_bobs_perdidos, dbg_sprites_per
     dbg_sin_hueco, dbg_sin_vram, dbg_copias, dbg_cola_llena, dbg_spr_ocupada;
 
 static void zona_elegir(void);
+static uint8_t juego_dibujado;                  // escena_empezar desde el último cambio de pantallas
 static void escena_reiniciar(Escena* e);
 static inline uint16_t vdp_tomar(void);
 static inline void vdp_soltar(uint16_t sr);
@@ -176,6 +177,7 @@ static inline uint16_t fila_suma(uint32_t s) { return (uint16_t)(s ^ (s >> 16));
 void escena_empezar(void) {
     Escena* e = construyendo;
     menu_juego();
+    juego_dibujado = 1;
     e->lejana_img = CAB32(0) & 0xFFFFFF;
     e->lejana_fila = VAR16(0x436);
     e->mapa = (*(volatile uint8_t*)(SOMBRA + 0xD85)) ? 0 : (CAB32(4) & 0xFFFFFF);
@@ -671,7 +673,7 @@ static void objetos_nivel(uint16_t libre) {
     }
     zona_u0[3] = n_unidades = u;
     for (int i = 0; i < UNIDADES_MAX; ++i) { unidad_paso[i] = (uint8_t)(paso - 100); unidad_dueno[i] = 0; }
-    for (int i = 0; i < HUECOS; ++i) { hueco_clave[i] = 0; hueco_paso[i] = (uint8_t)(paso - 100); }
+    for (int i = 0; i < HUECOS; ++i) { hueco_clave[i] = 0; hueco_nu[i] = 0; hueco_paso[i] = (uint8_t)(paso - 100); }
     for (int i = 0; i < 256; ++i) indice[i] = 0;
     rover = 0;
     turno = 0;
@@ -1015,11 +1017,19 @@ static void preparar(Escena* e) {
 
 // Cambio de pantalla del juego ($205E): la escena preparada se ve desde el vblank siguiente, como en el Amiga. Las
 // esperas que no entran por $202E (las de $2026: menús, pantallas enteras) preparan aquí.
+// Los pasos que no dibujan el juego ni objetos (menús, mensajes) son de menu.c: no se prepara la escena del juego (lo
+// apuntado en ella sería de un paso antiguo).
 void escena_cambio(void) {
+    int objetos = bob_fin && bob_libre != construyendo->bobs;
+    if (!juego_dibujado && !objetos && (menu_activo || menu_hay())) {
+        lista_hecha = 0;
+        menu_cambio();
+        return;
+    }
+    juego_dibujado = 0;
     if (!lista_hecha) escena_lista();
     lista_hecha = 0;
     if (estado_spr == 3) estado_spr = 2;
-    menu_cambio();
 }
 
 // Las pantallas fuera del juego (menu.c) toman el VDP: el nivel se vuelve a cargar al volver al juego.
@@ -1087,6 +1097,7 @@ void escena_imagen(void) {
         fase = 0;
         vis_on = 1;
         estado_spr = 0;
+        menu_encender();
     }
     if (!vis_on || !nivel) return;
     if (fase < 250) ++fase;

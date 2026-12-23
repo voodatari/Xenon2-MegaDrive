@@ -70,6 +70,15 @@ extern uint8_t H[];                             // escena.c: la caché de los ob
 _Static_assert(sizeof(Menu) <= 1472, "no cabe en la caché de los objetos");
 
 uint8_t menu_activo;
+// H guarda lo de los menús (1) o es la caché de los objetos del nivel (0). Mientras hay nivel no se lee ni se escribe M.
+static uint8_t m_valida;
+static void tomar_h(void) {
+    if (m_valida) return;
+    uint16_t* w = (uint16_t*)&M;
+    for (uint16_t i = 0; i < sizeof(Menu) / 2; ++i) w[i] = 0;
+    m_valida = 1;
+    escena_soltar();                            // la caché de los objetos ya no vale: el nivel se volverá a cargar
+}
 
 static inline uint16_t vdp_tomar(void) {
     uint16_t sr;
@@ -99,6 +108,7 @@ static void vram_cero(uint16_t vram, uint16_t largos) {
 // ---- apuntar (hilo del juego, desde los enganches) -------------------------------------------------------------
 
 static Pantalla* pantalla(uint32_t clave) {
+    tomar_h();
     clave &= 0xFFFFFF;
     for (int i = 0; i < 2; ++i)
         if (M.pant[i].clave == clave) return &M.pant[i];
@@ -119,10 +129,12 @@ static void vaciar(Pantalla* p) {
 // $7EB6: borra la pantalla oculta.
 void menu_borrar(void) { vaciar(actual()); }
 // $6BC8/$6BCE: borra las dos.
+static void publicar(Pantalla* p);
 void menu_borrar_dos(void) {
     for (int i = 0; i < 2; ++i) M.pant[i].clave = 0;
     vaciar(pantalla(0x4C700));
     vaciar(pantalla(0x44000));
+    publicar(actual());                         // la que se ve también queda en negro, sin esperar al cambio
 }
 // $8FA4: copia la pantalla a1 en la a0.
 void menu_copiar(uint32_t dst, uint32_t src) {
@@ -145,8 +157,8 @@ void menu_logo(uint32_t z) {
 void menu_reducida(uint32_t a0, uint32_t d0, uint32_t d1, uint32_t d2, uint32_t d3) {
     (void)d0; (void)d1; (void)d2; (void)d3;
     int16_t z = OPERANDO16(0x809E);
-    if ((a0 & 0xFFFFFF) == 0xC966 && (int16_t)d0 == -112 && (int16_t)d1 == -80 && (int16_t)d2 == 207 &&
-        (int16_t)d3 == 53)
+    // (enganche en $80A6: d0-d1 ya son la esquina; el juego solo reduce el logotipo, en -112,-80 del centro)
+    if ((a0 & 0xFFFFFF) == 0xC966 && (int16_t)d2 == 207 && (int16_t)d3 == 53)
         menu_logo((uint32_t)z);
     else
         actual()->usada = 1;
@@ -208,10 +220,14 @@ void menu_punto(uint32_t x, uint32_t y, uint32_t z) {
 
 // ---- entrar y salir --------------------------------------------------------------------------------------------
 
+uint8_t menu_apagada;                           // pantalla apagada desde que se sale hasta la primera imagen del juego
+static inline uint8_t reg1(int encendida) {
+    return (uint8_t)((encendida ? 0x74 : 0x34) | (*(volatile uint8_t*)0xA10001 & 0x40 ? 0x08 : 0));
+}
 static void entrar(void) {
     uint16_t sr = vdp_tomar();
     escena_soltar();
-    vdp_reg(0x01, 0x34 | (*(volatile uint8_t*)0xA10001 & 0x40 ? 0x08 : 0));   // pantalla apagada: DMA rápido
+    vdp_reg(0x01, reg1(0));                     // pantalla apagada: DMA rápido
     vdp_reg(0x12, 0x00);                        // sin ventana
     vram_cero(0, 8);
     dma(C22 * 32, menu_letras22, (uint32_t)menu_cuentas[0] * 6 * 16);
@@ -233,15 +249,27 @@ static void entrar(void) {
     M.logo_vram = 0;
     M.pub = 0;
     menu_activo = 1;
-    vdp_reg(0x01, 0x74 | (*(volatile uint8_t*)0xA10001 & 0x40 ? 0x08 : 0));
+    menu_apagada = 0;
+    vdp_reg(0x01, reg1(1));
     vdp_soltar(sr);
 }
 
 // Al volver al juego (escena.c, antes de cargar el nivel): los registros del juego.
+void menu_encender(void) {
+    if (!menu_apagada) return;
+    menu_apagada = 0;
+    vdp_reg(0x01, reg1(1));
+}
+
+// Al volver al juego (escena.c, antes de cargar el nivel): los registros del juego. En el Amiga la pantalla del menú
+// se sigue viendo hasta el primer cambio de pantallas del juego; aquí sus celdas se pisan al cargar el nivel, así que
+// la pantalla se apaga hasta que la interrupción ponga la primera escena del juego.
 void menu_salir(void) {
+    m_valida = 0;                               // el nivel que se carga ahora usa H
     if (!menu_activo) return;
     menu_activo = 0;
-    M.pant[0].clave = M.pant[1].clave = 0;
+    menu_apagada = 1;
+    vdp_reg(0x01, reg1(0));
     vdp_reg(0x02, VRAM_PLANE_A >> 10);
     vdp_reg(0x04, VRAM_PLANE_B >> 13);
     vdp_reg(0x05, VRAM_SPRITES >> 9);
@@ -250,7 +278,7 @@ void menu_salir(void) {
 
 // El juego dibuja un paso ($17D6): lo apuntado en las pantallas ya no se ve.
 void menu_juego(void) {
-    M.pant[0].usada = M.pant[1].usada = 0;
+    if (m_valida) M.pant[0].usada = M.pant[1].usada = 0;
 }
 
 // ---- publicar (hilo del juego, en el cambio de pantallas) ------------------------------------------------------
@@ -413,9 +441,15 @@ static void patrones_zoom(const Pantalla* p) {
 // Cambio de pantallas del juego ($205E, escena_cambio): la pantalla terminada se escribe en el juego de atrás.
 void menu_cambio(void) {
     Pantalla* p = actual();
-    if (!p->usada) return;
+    if (p->usada || menu_activo) publicar(p);
+}
+int menu_hay(void) { return m_valida && actual()->usada; }
+
+static void publicar(Pantalla* p) {
     if (!menu_activo) entrar();
-    for (uint16_t k = 1; M.pub && k; ++k) {}   // la anterior aún no se ha visto (un paso muy corto)
+    // Si la anterior aún no se ha visto (dos cambios en la misma imagen), se escribe encima: el juego de planos de
+    // atrás no se enseña hasta el vblank y aquí se escribe con las interrupciones cortadas. Esperar al vblank
+    // retrasaría al juego una imagen.
     int j = M.juego ^ 1;
     uint16_t sr = vdp_tomar();
     // los planos se escriben antes que los sprites: las enteras que no caben pasan a z = 17 (en una copia: la pantalla
