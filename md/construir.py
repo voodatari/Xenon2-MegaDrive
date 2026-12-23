@@ -296,9 +296,10 @@ def main():
     parches = [("game", 0x921A, bytes(juego[0x921A:0x9220]), jmp)] + PARCHES
     ganchos = []
     for mod, amiga, antes, tramp, coste in GANCHOS:
-        dest = sym[tramp]
-        assert dest < 0x8000, "trampolín fuera del alcance de jsr abs.w"
         n = len(antes) if isinstance(antes, bytes) else 6
+        # con 6 bytes (jsr o jmp abs.l) se salta directamente al código del controlador, sin el jmp del trampolín
+        dest = sym[tramp + "_c"] if n == 6 else sym[tramp]
+        assert n == 6 or dest < 0x8000, "trampolín fuera del alcance de jsr abs.w"
         if isinstance(antes, bytes) and antes[:2] == b"\x4e\xf9":     # jmp abs.l: el trampolín vuelve con jmp
             nuevo = bytes.fromhex("4EF9") + dest.to_bytes(4, "big")
         else:
