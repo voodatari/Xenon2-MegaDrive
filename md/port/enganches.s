@@ -31,6 +31,13 @@ eng_copia_mapa: jmp eng_copia_mapa_c    | $6F9A lea $3BCAC,a1: copia del mapa pa
 eng_curva:  jmp     eng_curva_c         | $9762 lea $98F6,a2: bucle del movimiento en curva de los objetos
     .globl  eng_colision
 eng_colision: jmp   eng_colision_c      | $30F6 movem.w $36(a1),d4-d7: un punto contra las cajas de la lista $B4C
+    .globl  eng_menu_borrar, eng_menu_logo, eng_menu_imagen, eng_menu_texto, eng_menu_punto, eng_menu_copiar
+eng_menu_borrar: jmp eng_menu_borrar_c  | $7EB6 movea.l $406,a0: borra la pantalla oculta (menu.c)
+eng_menu_logo: jmp  eng_menu_logo_c     | $7DE6 movea.l $406,a0: logotipo entero
+eng_menu_imagen: jmp eng_menu_imagen_c  | $8092 muls.w $7DDA,d0: logotipo reducido
+eng_menu_texto: jmp eng_menu_texto_c    | $7F12 movea.l $406,a0: línea de 16x22 entera
+eng_menu_punto: jmp eng_menu_punto_c    | $85A4 movea.l $406,a1: estrella
+eng_menu_copiar: jmp eng_menu_copiar_c  | $8FB0 move.w #$1F3F,d0: copia de una pantalla en la otra
 
 | Los enganches que más se llaman tienen aquí su código (sin el jmp del trampolín).
 | Objeto que dibuja (para seguir sus gráficos de un paso al siguiente al interpolar).
@@ -451,4 +458,122 @@ eng_marcador_inicio_c:                  | todo
     ori.w   #0x03FF,marcador_grupos
     move.b  #2,marcador_sucio
     tst.w   SOMBRA+0x428
+    rts
+
+| ---- pantallas fuera del juego (menu.c): se apunta lo que se dibuja y el juego sigue con su rutina -------------
+| $7EB6 borra la pantalla oculta. Sin --exacto no se borra (en la consola no hay pantalla): se dejan los registros como
+| los deja el borrado (a0 = pantalla, d0-d6 y a1 = 0, d7.w = -1).
+eng_menu_borrar_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    jsr     menu_borrar
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    movea.l SOMBRA+0x406,%a0
+.ifndef EXACTO
+    moveq   #0,%d0
+    moveq   #0,%d1
+    moveq   #0,%d2
+    moveq   #0,%d3
+    moveq   #0,%d4
+    moveq   #0,%d5
+    moveq   #0,%d6
+    move.w  #-1,%d7
+    suba.l  %a1,%a1
+    addq.l  #4,%sp                      | sin la vuelta a $7EBA
+.endif
+    rts
+
+| $7DE6: el logotipo entero (sin --exacto no se copia: quien llama a $7DE2 no usa lo que deja la copia).
+eng_menu_logo_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    pea     16
+    jsr     menu_logo
+    addq.l  #4,%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    movea.l SOMBRA+0x406,%a0
+.ifndef EXACTO
+    addq.l  #4,%sp
+.endif
+    rts
+
+| $8092: imagen a0 reducida (d0-d3 posición y tamaño, zoom en $7DDA). Sin --exacto no se dibuja.
+eng_menu_imagen_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  %d3,-(%sp)
+    move.l  %d2,-(%sp)
+    move.l  %d1,-(%sp)
+    move.l  %d0,-(%sp)
+    move.l  %a0,-(%sp)
+    jsr     menu_reducida
+    lea     20(%sp),%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifdef EXACTO
+    movea.w 0x809E.w,%a1                | la variable del zoom ($7DDA, reubicada) del operando de la instrucción
+    muls.w  (%a1),%d0                   | (a1 lo carga después la rutina)
+.else
+    addq.l  #4,%sp
+.endif
+    rts
+
+| $7F12: línea a1 entera. La rutina sigue (deja a1 en el carácter 21 y otros registros que se usan después).
+eng_menu_texto_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  %a1,-(%sp)
+    jsr     menu_texto
+    addq.l  #4,%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    movea.l SOMBRA+0x406,%a0
+    rts
+
+| $85A4: estrella en (d0, d1), profundidad d2; la rutina sigue.
+eng_menu_punto_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  %d2,-(%sp)
+    move.l  %d1,-(%sp)
+    move.l  %d0,-(%sp)
+    jsr     menu_punto
+    lea     12(%sp),%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    movea.l SOMBRA+0x406,%a1
+    rts
+
+| $8FB0: copia de la pantalla a1 en la a0.
+eng_menu_copiar_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  %a1,-(%sp)
+    move.l  %a0,-(%sp)
+    jsr     menu_copiar
+    addq.l  #8,%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    move.w  #0x1F3F,%d0
+    rts
+
+| Enganches de 6 bytes (jsr abs.l directo aquí).
+| $6BD2 lea $4C700,a0: borra las dos pantallas.
+eng_menu_borrar_dos_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    jsr     menu_borrar_dos
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    lea     0x4C700,%a0
+    rts
+
+| $7F64 cmpi.w #16,$7DDA: línea a1 reducida (con 16, la rutina salta a $7F12, que la apunta entera).
+eng_menu_zoom_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  %a1,-(%sp)
+    jsr     menu_texto_zoom
+    addq.l  #4,%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    movea.w 0x7F76.w,%a0                | (a0 lo carga después la rutina, o $7F12)
+    cmpi.w  #16,(%a0)
+    rts
+
+| $8B6A lea $B666,a3: fila a0 de 15 caracteres de 16x16 en la posición a1.
+eng_menu_fila16_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  %a1,-(%sp)
+    move.l  %a0,-(%sp)
+    jsr     menu_fila16
+    addq.l  #8,%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    lea     0xB666,%a3
     rts

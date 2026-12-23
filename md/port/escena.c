@@ -175,6 +175,7 @@ static inline uint16_t fila_suma(uint32_t s) { return (uint16_t)(s ^ (s >> 16));
 
 void escena_empezar(void) {
     Escena* e = construyendo;
+    menu_juego();
     e->lejana_img = CAB32(0) & 0xFFFFFF;
     e->lejana_fila = VAR16(0x436);
     e->mapa = (*(volatile uint8_t*)(SOMBRA + 0xD85)) ? 0 : (CAB32(4) & 0xFFFFFF);
@@ -340,6 +341,7 @@ static inline Spr* lista_llenar(void) { return (spr_buf & 1) ? (Spr*)zona->bobs 
 
 static void nivel_cargar(const Nivel* n) {
     uint16_t sr = vdp_tomar();
+    menu_salir();
     nivel = n;
     vis_on = 0;
     estado_spr = 0;
@@ -1017,6 +1019,15 @@ void escena_cambio(void) {
     if (!lista_hecha) escena_lista();
     lista_hecha = 0;
     if (estado_spr == 3) estado_spr = 2;
+    menu_cambio();
+}
+
+// Las pantallas fuera del juego (menu.c) toman el VDP: el nivel se vuelve a cargar al volver al juego.
+void escena_soltar(void) {
+    nivel = 0;
+    vis_on = 0;
+    estado_spr = 0;
+    prep_lej = prep_map = -1;
 }
 
 // ---- paleta ---------------------------------------------------------------------------------------------------
@@ -1065,6 +1076,7 @@ static void sat_escribir(const int8_t* t) {
 }
 
 void escena_imagen(void) {
+    if (menu_activo) { menu_imagen(); return; }
     if (estado_spr == 2) {
         const Copia* q = zona ? zona->cola : 0;
         for (uint8_t i = 0; i < pub.ncola; ++i, ++q) dma_vram(q->vram, q->src, q->palabras);

@@ -28,6 +28,7 @@ GEN = HERE / "gen"
 sys.path.insert(0, str(HERE / "gen"))
 import graficos  # noqa: E402
 import catalogo  # noqa: E402
+import menus  # noqa: E402
 
 CFLAGS = ["-m68000", "-O2", "-g", "-fomit-frame-pointer", "-ffreestanding", "-fno-builtin", "-nostdlib",
           "-Wall", "-Wextra", "-std=gnu11", "-ffunction-sections", "-fdata-sections"]
@@ -80,6 +81,16 @@ GANCHOS = [
     ("game", 0x9762, bytes.fromhex("45f9000098f6"), "eng_curva", 12),   # lea $98F6,a2
     # bucle de un punto contra las cajas de la lista $B4C ($30DE): lo mismo sin el movem.w de cada registro
     ("game", 0x30F6, bytes.fromhex("4ca900f00036"), "eng_colision", 32),   # movem.w $36(a1),d4-d7
+    # pantallas fuera del juego (port/menu.c): lo que dibujan sus rutinas se lleva a planos y sprites
+    ("game", 0x7EB6, bytes.fromhex("20788406"), "eng_menu_borrar", 16),      # movea.l $406.w,a0: borrar
+    ("game", 0x6BD2, bytes.fromhex("41f90004c700"), "eng_menu_borrar_dos", 12),   # lea $4C700,a0: borrar las dos
+    ("game", 0x7DE6, bytes.fromhex("20788406"), "eng_menu_logo", 16),        # logotipo entero
+    ("game", 0x8092, bytes.fromhex("c1f88e62"), "eng_menu_imagen", 50),      # muls.w $7DDA.w,d0: reducido
+    ("game", 0x7F12, bytes.fromhex("20788406"), "eng_menu_texto", 16),       # línea de 16x22
+    ("game", 0x7F64, bytes.fromhex("0c7800108e62"), "eng_menu_zoom", 16),    # cmpi.w #16,$7DDA.w: reducida
+    ("game", 0x8B6A, bytes.fromhex("47f90000b666"), "eng_menu_fila16", 12),  # lea $B666,a3: fila de 16x16
+    ("game", 0x85A4, bytes.fromhex("22788406"), "eng_menu_punto", 16),       # movea.l $406.w,a1: estrella
+    ("game", 0x8FB0, bytes.fromhex("303c1f3f"), "eng_menu_copiar", 8),       # move.w #$1F3F,d0: copia
 ]
 # Coste para el banco de las instrucciones cambiadas por TRAP (move.w d8(pc,d5.w),d5; tst.w (a1); tst.w 0(a1,d3.w))
 COSTE_TRAP = {0x22EE: 14, 0x5636A: 8, 0x5638C: 14}
@@ -259,6 +270,9 @@ def main():
             t.append("    .even")
             t.append("%s_%s:" % (nombre, suf))
             t.append('    .incbin "%s"' % (obj / ("%s_%s.bin" % (nombre, suf))).as_posix())
+    mt, resumen = menus.generar(juego, obj)
+    print(resumen)
+    t.extend(mt)
     (obj / "tablas.s").write_text("\n".join(t) + "\n", encoding="ascii")
 
     objs = []

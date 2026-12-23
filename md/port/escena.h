@@ -14,3 +14,10 @@ void escena_copia_mapa(void);
 uint8_t imagenes_por_paso(void);
 void escena_cada_imagen(void);
 void escena_paleta(const volatile uint16_t* color);
+void escena_soltar(void);
+// menu.c
+extern uint8_t menu_activo;
+void menu_salir(void);
+void menu_juego(void);
+void menu_cambio(void);
+void menu_imagen(void);

@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Pantallas fuera del juego (título, créditos, récords, menús, mensajes) con el hardware del VDP.
+//
+// El juego las dibuja en su pantalla oculta con cuatro primitivas (enganches en enganches.s): el logotipo entero o
+// reducido, líneas de la letra de 16x22 (enteras o reducidas), filas de la letra de 16x16 y estrellas de un píxel.
+// Aquí se apuntan por pantalla del Amiga (las dos de la doble memoria: la clave es su dirección, [$406] al dibujar)
+// y, en el cambio de pantallas, la que se ha terminado se lleva a los planos y sprites:
+//  - logotipo: plano A, con las celdas de su zoom (convertidas al construir la ROM: gen/menus.py);
+//  - líneas enteras: plano A o B, con las celdas de las letras; cada plano tiene un scroll vertical de 0-7 para que la
+//    línea empiece en una fila de celdas (las que no caben van a sprites);
+//  - líneas reducidas: un sprite por letra, con el patrón de ese zoom (DMA en el vblank);
+//  - estrellas: sprites de una celda detrás de los planos (el juego solo las pinta donde la pantalla está a 0).
+// Los planos y la tabla de sprites van en dos juegos en la VRAM: se escribe el de atrás en el cambio de pantallas y el
+// vblank cambia los registros, como el Amiga cambia de pantalla.
+// La RAM: la de la caché de patrones de los objetos (en estas pantallas no hay nivel; al volver al juego se recarga).
+
+#include <stdint.h>
+#include "juego.h"
+#include "vdp.h"
+#include "escena.h"
+
+#define VAR32(a) (*(volatile uint32_t*)(SOMBRA + (a)))
+#define OPERANDO16(pc) (*(volatile int16_t*)(int32_t)*(const int16_t*)(pc))   // variable abs.w de una instrucción
+
+typedef struct __attribute__((packed, aligned(2))) { uint32_t off; uint8_t cw, ch; } ZoomInfo;
+typedef struct { uint16_t celda0, n, ent0, fila, filas, col, cols; } LogoInfo;
+extern const uint8_t menu_letras22[], menu_letras16[], menu_puntos[], menu_zoom[], menu_logo_celdas[];
+extern const uint16_t menu_logo_entradas[], menu_cuentas[2];
+extern const ZoomInfo menu_zoom_info[15];
+extern const LogoInfo menu_logo_info[16];
+extern const uint8_t menu_mapa22[256], menu_mapa16[256], menu_color_estrella[8];
+
+// Celdas de la VRAM en estas pantallas
+#define C22 1                                   // letras de 16x22: 6 celdas cada una (41)
+#define C16 (C22 + 41 * 6)                      // letras de 16x16: 4 celdas (38)
+#define CPUNTO (C16 + 38 * 4)                   // un píxel de color 1-15
+#define CLOGO 416                               // logotipo del zoom que se ve (hasta 256 celdas)
+#define CZOOM (CLOGO + 256)                     // letras reducidas (20 x hasta 6 celdas)
+#define CFIN (CZOOM + 120)
+_Static_assert(CFIN * 32 <= 0x8000, "las celdas pisan el segundo juego de planos");
+static const uint16_t base_a[2] = {0xC000, 0x8000}, base_b[2] = {0xE000, 0xA000}, base_sat[2] = {0xD000, 0xD800};
+
+#define LINEAS 12
+#define PUNTOS 48
+typedef struct {
+    int16_t x, y;
+    uint8_t letra;                              // 0: 16x22; 1: 16x16
+    uint8_t z;                                  // 16 = entera
+    uint8_t n;
+    uint8_t g[20];                              // letra + 1 de cada carácter (0 = nada)
+} Linea;
+typedef struct { uint16_t x; uint8_t y, c; } Punto;
+typedef struct {
+    uint32_t clave;
+    uint8_t usada, logo, nl, np;
+    Linea l[LINEAS];
+    Punto p[PUNTOS];
+} Pantalla;
+
+typedef struct {
+    Pantalla pant[2];
+    uint16_t firma[2][2][32];                   // juego, plano, fila: suma de lo escrito (0 = vacía)
+    const Pantalla* pub;                        // la que ha publicado el cambio de pantallas (0 = nada nuevo)
+    uint8_t juego;                              // juego de planos que se ve
+    uint8_t logo_vram;                          // zoom del logotipo que hay en CLOGO (0 = ninguno)
+    uint8_t vs[2];                              // scroll vertical de cada plano en el juego de atrás
+} Menu;
+extern uint8_t H[];                             // escena.c: la caché de los objetos (sin nivel no se usa)
+#define M (*(Menu*)H)
+_Static_assert(sizeof(Menu) <= 1472, "no cabe en la caché de los objetos");
+
+uint8_t menu_activo;
+
+static inline uint16_t vdp_tomar(void) {
+    uint16_t sr;
+    __asm__ volatile("move.w %%sr,%0\n\tori.w #0x0700,%%sr" : "=d"(sr) : : "memory");
+    return sr;
+}
+static inline void vdp_soltar(uint16_t sr) { __asm__ volatile("move.w %0,%%sr" : : "d"(sr) : "memory"); }
+
+static void dma(uint16_t vram, const void* src, uint32_t palabras) {
+    uint32_t s = (uint32_t)src;
+    while (palabras) {
+        uint32_t hasta = ((s | 0x1FFFF) + 1 - s) >> 1;
+        uint32_t n = palabras < hasta ? palabras : hasta;
+        if (n > 0x7FFF) n = 0x7FFF;
+        vdp_dma(CMD_VRAM_DMA(vram), (const void*)s, (uint16_t)n);
+        vram += (uint16_t)(n * 2);
+        s += n * 2;
+        palabras -= n;
+    }
+}
+
+static void vram_cero(uint16_t vram, uint16_t largos) {
+    VDP_CTRL32 = CMD_VRAM_W(vram);
+    while (largos--) VDP_DATA32 = 0;
+}
+
+// ---- apuntar (hilo del juego, desde los enganches) -------------------------------------------------------------
+
+static Pantalla* pantalla(uint32_t clave) {
+    clave &= 0xFFFFFF;
+    for (int i = 0; i < 2; ++i)
+        if (M.pant[i].clave == clave) return &M.pant[i];
+    // una libre; si no, la que no espera a verse
+    Pantalla* p = !M.pant[0].clave ? &M.pant[0] : !M.pant[1].clave ? &M.pant[1] :
+                  M.pub == &M.pant[1] ? &M.pant[0] : &M.pant[1];
+    p->clave = clave;
+    p->usada = 0;
+    p->logo = p->nl = p->np = 0;
+    return p;
+}
+static inline Pantalla* actual(void) { return pantalla(VAR32(0x406)); }
+static void vaciar(Pantalla* p) {
+    p->usada = 1;
+    p->logo = p->nl = p->np = 0;
+}
+
+// $7EB6: borra la pantalla oculta.
+void menu_borrar(void) { vaciar(actual()); }
+// $6BC8/$6BCE: borra las dos.
+void menu_borrar_dos(void) {
+    for (int i = 0; i < 2; ++i) M.pant[i].clave = 0;
+    vaciar(pantalla(0x4C700));
+    vaciar(pantalla(0x44000));
+}
+// $8FA4: copia la pantalla a1 en la a0.
+void menu_copiar(uint32_t dst, uint32_t src) {
+    Pantalla* s = pantalla(src);
+    Pantalla* d = pantalla(dst);
+    if (s == d) return;
+    uint32_t k = d->clave;
+    const uint16_t* a = (const uint16_t*)s;
+    uint16_t* b = (uint16_t*)d;
+    for (uint16_t i = 0; i < sizeof(Pantalla) / 2; ++i) b[i] = a[i];
+    d->clave = k;
+}
+
+// $7DE6 (logotipo entero) y $8092 (reducido: a0 imagen, d0-d3 posición y tamaño, zoom en $7DDA).
+void menu_logo(uint32_t z) {
+    Pantalla* p = actual();
+    p->usada = 1;
+    if (z >= 1 && z <= 16) p->logo = (uint8_t)z;
+}
+void menu_reducida(uint32_t a0, uint32_t d0, uint32_t d1, uint32_t d2, uint32_t d3) {
+    (void)d0; (void)d1; (void)d2; (void)d3;
+    int16_t z = OPERANDO16(0x809E);
+    if ((a0 & 0xFFFFFF) == 0xC966 && (int16_t)d0 == -112 && (int16_t)d1 == -80 && (int16_t)d2 == 207 &&
+        (int16_t)d3 == 53)
+        menu_logo((uint32_t)z);
+    else
+        actual()->usada = 1;
+}
+
+static Linea* linea_nueva(Pantalla* p) {
+    p->usada = 1;
+    return p->nl < LINEAS ? &p->l[p->nl++] : 0;
+}
+
+// $7F12: línea a1 de 20 caracteres de 16x22 en y = [$7DDC] - 8; $7F64 con zoom < 16: reducida.
+void menu_texto(const uint8_t* s) {
+    Linea* l = linea_nueva(actual());
+    if (!l) return;
+    l->x = 0;
+    l->y = (int16_t)(OPERANDO16(0x7F18) - 8);
+    l->letra = 0;
+    l->z = 16;
+    l->n = 20;
+    for (int i = 0; i < 20; ++i) l->g[i] = menu_mapa22[s[i]];
+}
+void menu_texto_zoom(const uint8_t* s) {
+    int16_t z = OPERANDO16(0x7F76);
+    if (z >= 16) return;                        // entera: la apunta $7F12
+    if (z <= 0) { actual()->usada = 1; return; }
+    Linea* l = linea_nueva(actual());
+    if (!l) return;
+    l->x = (int16_t)(160 - 10 * z);
+    l->y = (int16_t)((uint16_t)(2 * OPERANDO16(0x7F7A) - z) >> 1);
+    l->letra = 0;
+    l->z = (uint8_t)z;
+    l->n = 20;
+    for (int i = 0; i < 20; ++i) l->g[i] = menu_mapa22[s[i]];
+}
+// $8B6A: 15 caracteres de 16x16 desde a0 en la posición a1 de la pantalla.
+void menu_fila16(const uint8_t* s, uint32_t pos) {
+    Linea* l = linea_nueva(actual());
+    if (!l) return;
+    uint32_t o = (pos - VAR32(0x406)) & 0xFFFF;
+    l->y = (int16_t)(o / 160);
+    l->x = (int16_t)((o % 160) * 8);
+    l->letra = 1;
+    l->z = 16;
+    l->n = 15;
+    for (int i = 0; i < 15; ++i) l->g[i] = s[i] == ' ' ? 0 : menu_mapa16[s[i]];
+}
+// $85A4: estrella en (d0, d1) con profundidad d2.
+void menu_punto(uint32_t x, uint32_t y, uint32_t z) {
+    Pantalla* p = actual();
+    p->usada = 1;
+    if (p->np >= PUNTOS) return;
+    uint8_t c = menu_color_estrella[((uint16_t)z >> 10) & 7];
+    if (!c) return;
+    Punto* q = &p->p[p->np++];
+    q->x = (uint16_t)x;
+    q->y = (uint8_t)y;
+    q->c = c;
+}
+
+// ---- entrar y salir --------------------------------------------------------------------------------------------
+
+static void entrar(void) {
+    uint16_t sr = vdp_tomar();
+    escena_soltar();
+    vdp_reg(0x01, 0x34 | (*(volatile uint8_t*)0xA10001 & 0x40 ? 0x08 : 0));   // pantalla apagada: DMA rápido
+    vdp_reg(0x12, 0x00);                        // sin ventana
+    vram_cero(0, 8);
+    dma(C22 * 32, menu_letras22, (uint32_t)menu_cuentas[0] * 6 * 16);
+    dma(C16 * 32, menu_letras16, (uint32_t)menu_cuentas[1] * 4 * 16);
+    dma(CPUNTO * 32, menu_puntos, 15 * 16);
+    for (int j = 0; j < 2; ++j) {
+        vram_cero(base_a[j], 1024);
+        vram_cero(base_b[j], 1024);
+        vram_cero(base_sat[j], 2);
+        for (int k = 0; k < 2; ++k)
+            for (int r = 0; r < 32; ++r) M.firma[j][k][r] = 0;
+    }
+    vdp_reg(0x02, base_a[0] >> 10);
+    vdp_reg(0x04, base_b[0] >> 13);
+    vdp_reg(0x05, base_sat[0] >> 9);
+    VDP_CTRL32 = CMD_VSRAM_W(0);
+    VDP_DATA32 = 0;
+    M.juego = 0;
+    M.logo_vram = 0;
+    M.pub = 0;
+    menu_activo = 1;
+    vdp_reg(0x01, 0x74 | (*(volatile uint8_t*)0xA10001 & 0x40 ? 0x08 : 0));
+    vdp_soltar(sr);
+}
+
+// Al volver al juego (escena.c, antes de cargar el nivel): los registros del juego.
+void menu_salir(void) {
+    if (!menu_activo) return;
+    menu_activo = 0;
+    M.pant[0].clave = M.pant[1].clave = 0;
+    vdp_reg(0x02, VRAM_PLANE_A >> 10);
+    vdp_reg(0x04, VRAM_PLANE_B >> 13);
+    vdp_reg(0x05, VRAM_SPRITES >> 9);
+    vdp_reg(0x12, 0x80 | 24);
+}
+
+// El juego dibuja un paso ($17D6): lo apuntado en las pantallas ya no se ve.
+void menu_juego(void) {
+    M.pant[0].usada = M.pant[1].usada = 0;
+}
+
+// ---- publicar (hilo del juego, en el cambio de pantallas) ------------------------------------------------------
+
+typedef struct { int8_t vs; uint8_t libre[32]; } Plano;
+
+static inline uint16_t entrada_letra(const Linea* l, int g, int col, int fila) {
+    return (uint16_t)(0x8000 | (l->letra ? C16 + g * 4 + col * 2 + fila : C22 + g * 6 + col * 3 + fila));
+}
+
+// Plano (0 A, 1 B) de cada línea entera (2 = sprites) y fila de celdas de arriba.
+static void repartir(const Pantalla* p, uint8_t* donde, uint8_t* fila0, Plano* pl) {
+    for (int k = 0; k < 2; ++k) {
+        pl[k].vs = -1;
+        for (int r = 0; r < 32; ++r) pl[k].libre[r] = 1;
+    }
+    if (p->logo) {
+        const LogoInfo* li = &menu_logo_info[p->logo - 1];
+        pl[0].vs = 0;
+        for (int r = 0; r < li->filas; ++r) pl[0].libre[li->fila + r] = 0;
+    }
+    for (int i = 0; i < p->nl; ++i) {
+        const Linea* l = &p->l[i];
+        donde[i] = 2;
+        if (l->z != 16 || l->y < 0 || l->y >= 200) continue;
+        int alto = l->letra ? 2 : 3;
+        int8_t vs = (int8_t)((-l->y) & 7);
+        int r0 = (l->y + vs) >> 3;
+        for (int k = 0; k < 2; ++k) {
+            if (pl[k].vs >= 0 && pl[k].vs != vs) continue;
+            int ok = 1;
+            for (int r = 0; r < alto; ++r) ok &= pl[k].libre[(r0 + r) & 31];
+            if (!ok) continue;
+            for (int r = 0; r < alto; ++r) pl[k].libre[(r0 + r) & 31] = 0;
+            pl[k].vs = vs;
+            donde[i] = (uint8_t)k;
+            fila0[i] = (uint8_t)r0;
+            break;
+        }
+    }
+}
+
+static void escribir_planos(const Pantalla* p, int j) {
+    uint8_t donde[LINEAS], fila0[LINEAS];
+    Plano pl[2];
+    repartir(p, donde, fila0, pl);
+    uint16_t e[40];
+    for (int k = 0; k < 2; ++k) {
+        M.vs[k] = (uint8_t)(pl[k].vs < 0 ? 0 : pl[k].vs);
+        uint16_t base = k ? base_b[j] : base_a[j];
+        for (int r = 0; r < 32; ++r) {
+            uint16_t firma = 0;
+            if (!pl[k].libre[r]) {
+                for (int c = 0; c < 40; ++c) e[c] = 0;
+                if (!k && p->logo) {
+                    const LogoInfo* li = &menu_logo_info[p->logo - 1];
+                    if (r >= li->fila && r < li->fila + li->filas) {
+                        const uint16_t* s = menu_logo_entradas + li->ent0 + (r - li->fila) * li->cols;
+                        for (int c = 0; c < li->cols; ++c)
+                            if (s[c]) e[li->col + c] = (uint16_t)(0x8000 | (CLOGO - 1 + s[c]));
+                    }
+                }
+                for (int i = 0; i < p->nl; ++i) {
+                    if (donde[i] != k) continue;
+                    const Linea* l = &p->l[i];
+                    int fr = (r - fila0[i]) & 31;
+                    if (fr >= (l->letra ? 2 : 3)) continue;
+                    int c0 = l->x >> 3;
+                    for (int q = 0; q < l->n; ++q) {
+                        if (!l->g[q]) continue;
+                        int c = c0 + 2 * q;
+                        if (c >= 0 && c < 40) e[c] = entrada_letra(l, l->g[q] - 1, 0, fr);
+                        if (c + 1 >= 0 && c + 1 < 40) e[c + 1] = entrada_letra(l, l->g[q] - 1, 1, fr);
+                    }
+                }
+                uint32_t s = 0;
+                for (int c = 0; c < 40; ++c) s = ((s << 1) | (s >> 31)) + e[c] + (uint32_t)c;
+                firma = (uint16_t)((s ^ (s >> 16)) | 1);
+            }
+            if (firma == M.firma[j][k][r]) continue;
+            M.firma[j][k][r] = firma;
+            VDP_CTRL32 = CMD_VRAM_W(base + r * 128);
+            if (!firma)
+                for (int c = 0; c < 20; ++c) VDP_DATA32 = 0;
+            else
+                for (int c = 0; c < 40; ++c) VDP_DATA = e[c];
+        }
+    }
+    // las líneas que no han cabido en los planos van con las reducidas (sprites)
+    for (int i = 0; i < p->nl; ++i)
+        if (donde[i] == 2 && p->l[i].z == 16) ((Linea*)&p->l[i])->z = 17;   // 17: entera en sprites
+}
+
+static uint16_t spr_tam;                        // tamaño del último sprite escrito (para cerrar la lista)
+static void spr(uint16_t sat, int n, int y, uint16_t tam, uint16_t attr, int x) {
+    VDP_CTRL32 = CMD_VRAM_W(sat + n * 8);
+    VDP_DATA = (uint16_t)(y + 128);
+    VDP_DATA = (uint16_t)(tam << 8 | (n + 1));
+    VDP_DATA = attr;
+    VDP_DATA = (uint16_t)(x + 128);
+    spr_tam = tam;
+}
+
+// Tabla de sprites del juego j: letras (encima: primero) y estrellas (prioridad baja: detrás de los planos).
+// Devuelve cuántos; las letras reducidas toman sus celdas desde CZOOM en este orden (el vblank copia sus patrones).
+static int sprites(const Pantalla* p, int j) {
+    uint16_t sat = base_sat[j];
+    int n = 0;
+    uint16_t celda = CZOOM;
+    for (int i = 0; i < p->nl && n < 80; ++i) {
+        const Linea* l = &p->l[i];
+        if (l->z == 16) continue;
+        if (l->z == 17) {                       // entera, en sprites
+            for (int q = 0; q < l->n && n < 80; ++q) {
+                if (!l->g[q]) continue;
+                int g = l->g[q] - 1;
+                spr(sat, n++, l->y, l->letra ? 0x05 : 0x06, (uint16_t)(0x8000 | (l->letra ? C16 + g * 4 : C22 + g * 6)),
+                    l->x + 16 * q);
+            }
+            continue;
+        }
+        const ZoomInfo* zi = &menu_zoom_info[l->z - 1];
+        uint16_t ncel = (uint16_t)(zi->cw * zi->ch);
+        if (l->y >= 200) continue;
+        for (int q = 0; q < l->n && n < 80; ++q) {
+            if (!l->g[q]) continue;
+            if (celda + ncel > CFIN) break;
+            spr(sat, n++, l->y, (uint16_t)((zi->cw - 1) << 2 | (zi->ch - 1)), (uint16_t)(0x8000 | celda),
+                l->x + l->z * q);
+            celda = (uint16_t)(celda + ncel);
+        }
+    }
+    for (int i = 0; i < p->np && n < 80; ++i) {
+        const Punto* q = &p->p[i];
+        spr(sat, n++, q->y, 0, (uint16_t)(CPUNTO - 1 + q->c), q->x);
+    }
+    VDP_CTRL32 = CMD_VRAM_W(sat + (n ? n - 1 : 0) * 8 + 2);   // el último acaba la lista
+    VDP_DATA = n ? (uint16_t)(spr_tam << 8) : 0;
+    if (!n) { VDP_CTRL32 = CMD_VRAM_W(sat); VDP_DATA = 0; }
+    return n;
+}
+
+// Patrones de las letras reducidas de la pantalla publicada, en el orden de sprites() (en el vblank).
+static void patrones_zoom(const Pantalla* p) {
+    uint16_t celda = CZOOM;
+    for (int i = 0; i < p->nl; ++i) {
+        const Linea* l = &p->l[i];
+        if (l->z >= 16 || l->y >= 200) continue;
+        const ZoomInfo* zi = &menu_zoom_info[l->z - 1];
+        uint16_t ncel = (uint16_t)(zi->cw * zi->ch);
+        for (int q = 0; q < l->n; ++q) {
+            if (!l->g[q]) continue;
+            if (celda + ncel > CFIN) return;
+            dma((uint16_t)(celda * 32), menu_zoom + zi->off + (uint32_t)(l->g[q] - 1) * ncel * 32, (uint32_t)ncel * 16);
+            celda = (uint16_t)(celda + ncel);
+        }
+    }
+}
+
+// Cambio de pantallas del juego ($205E, escena_cambio): la pantalla terminada se escribe en el juego de atrás.
+void menu_cambio(void) {
+    Pantalla* p = actual();
+    if (!p->usada) return;
+    if (!menu_activo) entrar();
+    for (uint16_t k = 1; M.pub && k; ++k) {}   // la anterior aún no se ha visto (un paso muy corto)
+    int j = M.juego ^ 1;
+    uint16_t sr = vdp_tomar();
+    // los planos se escriben antes que los sprites: las enteras que no caben pasan a z = 17 (en una copia: la pantalla
+    // sigue siendo la del juego si la vuelve a mostrar)
+    escribir_planos(p, j);
+    sprites(p, j);
+    for (int i = 0; i < p->nl; ++i)
+        if (p->l[i].z == 17) p->l[i].z = 16;
+    vdp_soltar(sr);
+    M.pub = p;
+}
+
+// En cada imagen (interrupción de imagen): si hay una pantalla nueva, sus patrones y el cambio de juego.
+void menu_imagen(void) {
+    const Pantalla* p = M.pub;
+    if (!p) return;
+    if (p->logo && p->logo != M.logo_vram) {
+        const LogoInfo* li = &menu_logo_info[p->logo - 1];
+        dma(CLOGO * 32, menu_logo_celdas + (uint32_t)li->celda0 * 32, (uint32_t)li->n * 16);
+        M.logo_vram = p->logo;
+    }
+    int j = M.juego ^ 1;
+    // (las líneas reducidas: z < 16; las enteras que fueron a sprites tienen sus celdas fijas)
+    patrones_zoom(p);
+    vdp_reg(0x02, base_a[j] >> 10);
+    vdp_reg(0x04, base_b[j] >> 13);
+    vdp_reg(0x05, base_sat[j] >> 9);
+    VDP_CTRL32 = CMD_VSRAM_W(0);
+    VDP_DATA = M.vs[0];
+    VDP_DATA = M.vs[1];
+    M.juego = (uint8_t)j;
+    M.pub = 0;
+}
