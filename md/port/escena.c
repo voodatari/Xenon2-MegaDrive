@@ -27,6 +27,9 @@ typedef struct {
     const uint16_t* til_directa;   // 16384: número de tile del mapa -> orden + 1 (máscara: 8192 + (tid & $1FFF))
     const uint16_t* til_lista;     // 4 entradas por tile (celda desde 1, volteos, línea de paleta)
     uint8_t trio[4];               // índice que cada línea de paleta 1-3 cambia por COLOR00 (negro opaco)
+    const uint32_t* cat_claves;    // catálogo de patrones de los objetos (catalogo.py): claves ordenadas
+    const uint32_t* cat_datos;     // dirección de sus patrones | línea de paleta << 24
+    uint16_t cat_n;
 } Nivel;
 extern const Nivel niveles[];
 
@@ -73,7 +76,7 @@ static uint8_t zona_libre_ok;
 
 uint16_t dbg_escenas, dbg_presentadas, dbg_tiles_desconocidos, dbg_bobs_perdidos, dbg_sprites_perdidos,
     dbg_conversiones, dbg_negro_fallido, dbg_bloques_raros, dbg_bobs_max, dbg_bobs_repetidos, dbg_sat_llena,
-    dbg_sin_hueco, dbg_sin_vram;
+    dbg_sin_hueco, dbg_sin_vram, dbg_copias;
 
 void escena_carga(uint32_t sector) {
     if (!++gen) gen = 1;
@@ -556,6 +559,19 @@ static uint8_t banda_subir(const Fuente* f, int modo, int y0, int y1, int ancho_
     return linea;
 }
 
+// Patrones de la clave en el catálogo del nivel (búsqueda binaria), o 0.
+static const uint32_t* catalogo_buscar(uint32_t k) {
+    if (!nivel) return 0;
+    const uint32_t* c = nivel->cat_claves;
+    uint16_t lo = 0, hi = nivel->cat_n;
+    while (lo < hi) {
+        uint16_t m = (uint16_t)((lo + hi) >> 1);
+        if (c[m] < k) lo = (uint16_t)(m + 1);
+        else hi = m;
+    }
+    return lo < nivel->cat_n && c[lo] == k ? nivel->cat_datos + lo : 0;
+}
+
 static inline uint8_t clave_dispersion(uint32_t k) {
     return (uint8_t)((k >> 1) ^ (k >> 8) ^ (k >> 15) ^ (k >> 23));
 }
@@ -584,7 +600,19 @@ static int hueco_de(uint32_t k, const Fuente* f, int modo, int y0, int y1, int a
     hueco_nu[j] = (uint8_t)nu;
     hueco_celda[j] = (uint16_t)(zona_celda[z] + 4 * (u - zona_u0[z]));
     hueco_usar(j);
+    const uint32_t* c = catalogo_buscar(k);
+    if (c) {
+        dma_vram((uint16_t)(hueco_celda[j] * 32), (const void*)(*c & 0xFFFFFF), (uint32_t)ancho_c * alto_c * 16);
+        hueco_linea[j] = (uint8_t)(*c >> 24);
+        ++dbg_copias;
+        ++dbg_conversiones;             // (mapa_marcar_dinamicas mira si cambia)
+        return j;
+    }
     hueco_linea[j] = banda_subir(f, modo, y0, y1, ancho_c, alto_c, hueco_celda[j]);
+#ifdef DEPURAR
+    *(volatile uint32_t*)0xA1FF00 = nivel ? nivel->lejana : 0;   // puerto del banco: patrones convertidos aquí
+    *(volatile uint32_t*)0xA1FF04 = k;
+#endif
     return j;
 }
 
@@ -637,7 +665,7 @@ static int tile_fuente(int16_t tid, Fuente* f) {
 static int tile_hueco(int16_t tid, uint16_t* e) {
     Fuente f;
     uint32_t ta = (uint32_t)tile_fuente(tid, &f);
-    int j = hueco_de(ta | 1u << 29, &f, 0, 0, 16, 2, 2);
+    int j = hueco_de(ta | 1u << 29 | (tid < 0 ? 1u << 30 : 0), &f, 0, 0, 16, 2, 2);
     if (j < 0) return 0;
     uint16_t a = (uint16_t)(hueco_linea[j] << 13 | hueco_celda[j]);
     e[0] = a; e[1] = (uint16_t)(a + 1); e[2] = (uint16_t)(a + 2); e[3] = (uint16_t)(a + 3);
@@ -660,7 +688,7 @@ static void bloque_presentar(const Bob* b) {
             if (!tid || sx >= 320) continue;
             Fuente f;
             uint32_t ta = (uint32_t)tile_fuente(tid, &f);
-            int j = hueco_de(ta | (uint32_t)modo << 27 | 1u << 29, &f, modo, 0, 16, 2, 2);
+            int j = hueco_de(ta | (uint32_t)modo << 27 | 1u << 29 | (tid < 0 ? 1u << 30 : 0), &f, modo, 0, 16, 2, 2);
             if (j < 0) { ++dbg_sprites_perdidos; continue; }
             sat_poner(sy, sx, 2, 2, j);
         }

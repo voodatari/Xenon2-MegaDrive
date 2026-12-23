@@ -24,8 +24,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 DEFAULT_SGDK = Path(os.environ.get("X2MD_SGDK", ROOT.parent / "deps-md" / "sgdk"))
 PORT = HERE / "port"
+GEN = HERE / "gen"
 sys.path.insert(0, str(HERE / "gen"))
 import graficos  # noqa: E402
+import catalogo  # noqa: E402
 
 CFLAGS = ["-m68000", "-O2", "-g", "-fomit-frame-pointer", "-ffreestanding", "-fno-builtin", "-nostdlib",
           "-Wall", "-Wextra", "-std=gnu11", "-ffunction-sections", "-fdata-sections"]
@@ -121,7 +123,10 @@ def main():
     ap.add_argument("--sgdk", default=str(DEFAULT_SGDK))
     ap.add_argument("--consola", default=str(ROOT / "out" / "md" / "consola"))
     ap.add_argument("--out", default=str(ROOT / "out" / "md"))
+    ap.add_argument("--depurar", action="store_true", help="controlador con el puerto de depuración del banco")
     args = ap.parse_args()
+    if args.depurar:
+        CFLAGS.append("-DDEPURAR")
     bin_dir = Path(args.sgdk) / "bin"
     gcc, nm = bin_dir / "gcc.exe", bin_dir / "nm.exe"
     if not gcc.exists():
@@ -199,6 +204,14 @@ def main():
         niveles.append((far, nombre, len(cel.lista) - 1, len(til.cel.lista) - 1, til.trio))
         print("nivel (sector %s): capa lejana %d celdas, tiles %d (%d celdas), píxeles de color equivocado %d" % (
             sec, len(cel.lista) - 1, len(til.tids), len(til.cel.lista) - 1, til.mal))
+    # Catálogo de patrones de los objetos (catalogo.py): por nivel, claves ordenadas y dónde están sus patrones.
+    cat = catalogo.Catalogo()
+    claves = catalogo.leer_claves(GEN / "claves_graficos.txt")
+    for far, nombre, nf, nt, trio in niveles:
+        n = cat.nivel(far, juego, claves.get(far, []), trio, len(juego))
+        print("catálogo %s: %d claves" % (nombre, n))
+    print("catálogo: %d KB de patrones" % (len(cat.datos) // 1024))
+    (obj / "catalogo.bin").write_bytes(bytes(cat.datos))
     t.append("niveles:")
     for far, nombre, nf, nt, trio in niveles:
         t.append("    .long 0x%X, %s_fc" % (far, nombre))
@@ -207,7 +220,18 @@ def main():
         t.append("    .word %d" % nt)
         t.append("    .long %s_td, %s_tl" % (nombre, nombre))
         t.append("    .byte %d, %d, %d, 0" % trio)
+        t.append("    .long %s_cc, %s_cd" % (nombre, nombre))
+        t.append("    .word %d" % len(cat.niveles[far]))
     t.append("    .long 0")
+    for far, nombre, nf, nt, trio in niveles:
+        t.append("    .even")
+        t.append("%s_cc:" % nombre)
+        t.extend("    .long 0x%X" % k for k, _ in cat.niveles[far])
+        t.append("%s_cd:" % nombre)
+        t.extend("    .long catalogo + 0x%X" % d for _, d in cat.niveles[far])
+    t.append("    .balign 32")
+    t.append("catalogo:")
+    t.append('    .incbin "%s"' % (obj / "catalogo.bin").as_posix())
     for far, nombre, nf, nt, trio in niveles:
         for suf in ("fc", "ft", "tc", "td", "tl"):
             t.append("    .even")
