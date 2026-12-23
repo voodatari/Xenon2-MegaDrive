@@ -84,9 +84,19 @@ NOT_POINTER_PCS = {
 IMM_NOT_POINTER = set()
 # Constantes que son una diferencia entre dos direcciones: el residente pasa de su tabla de colores en $7012 a los
 # registros COLORxx sumando $DF816E (= $DFF180 - $7012) y vuelve restándolo. Se recalculan con la tabla movida.
-DIFF_CONSTANTS = {0xDF816E: (0xDFF180, 0x7012)}
+DIFF_CONSTANTS = {0xDF816E: (0xDFF180, 0x7012), 0xFFFF7900: (0x4B800, 0x53F00)}
 CUSTOM_LO = 0xDFF000
 HW_SIZE = 0x220              # registros del Amiga en RAM: $200 de chips propios + 2 x 16 de las CIA
+# Marcador: las líneas 192-199 de las dos pantallas. El juego las escribe con la CPU, a la vez y con lo mismo en las dos
+# (mover, AND, OR), y nada más las toca en el juego. En la consola no hay pantallas en memoria: las dos van al mismo búfer
+# de la RAM (8 líneas x 4 planos x 40 bytes) que el controlador lleva al plano window. La puntuación pasa de una
+# pantalla a la otra restando $8700 (adda.l #$FFFF7900): esa diferencia pasa a 0.
+HUD_RANGES = ((0x4B800, 0x4BD00), (0x53F00, 0x54400))
+HUD_SIZE = 0x500
+# Excepción: $95F4/$9618 guardan en $4FA las líneas del marcador de la pantalla 2 y las devuelven a las dos al quitar un
+# mensaje (menús, cambio de turno). Esos mensajes se dibujan con punteros a pantalla, que no van al búfer del marcador:
+# estas copias siguen siendo copias de pantalla (en la consola no pintan nada; el búfer del marcador no se toca).
+HUD_KEEP_SCREEN = {("game", 0x9600), ("game", 0x9624), ("game", 0x962A)}
 # Fin del nivel 5: su código marca como vacías las dos tablas de sucesos escribiendo $FFFF en su primera palabra
 # (move.w #$FFFF,abs.l). En la consola las tablas están en ROM: la instrucción pasa a cambiar la palabra baja del puntero
 # de la cabecera (en RAM) para que apunte al $FFFF que ya cierra esa misma tabla. (módulo, pc) -> desplazamiento en la
@@ -324,6 +334,10 @@ class Layout:
         if hw:
             self.hw_dst = cur
             cur += HW_SIZE
+        self.hud_dst = None
+        if hw:
+            self.hud_dst = cur
+            cur += HUD_SIZE
         self.free_lo = cur
         self.free_hi = self.map_dst
         if self.free_lo > self.free_hi:
@@ -360,6 +374,10 @@ class Layout:
         h = self.hw_value(v)
         if h is not None:
             return h
+        if self.hud_dst is not None:
+            for lo, hi in HUD_RANGES:
+                if lo <= v < hi:
+                    return self.hud_dst + (v - lo)
         if v < LOW_END:
             return SHADOW + v
         for (lo, hi), d in self.game_islands.items():
@@ -467,9 +485,10 @@ def relocate_image(name, img, fields, layout, ptr_locs, base_out):
         if f.cls == "imm":
             if f.val in DIFF_CONSTANTS:
                 target, base = DIFF_CONSTANTS[f.val]
-                t = layout.hw_value(target)
-                t = target if t is None else long_value(0, t)
-                put(f.pc + f.off, 4, (t - long_value(0, layout.map_value(base, "game"))) & 0xFFFFFFFF)
+                t, b = layout.map_value(target, "game"), layout.map_value(base, "game")
+                t = target if t is None else long_value(0, t)      # sin traducir: se queda donde está
+                b = base if b is None else long_value(0, b)
+                put(f.pc + f.off, 4, (t - b) & 0xFFFFFFFF)
                 stats["diferencia"] += 1
                 continue
             if f.op == "cmpi" and f.dst_kind == "dn":
@@ -478,6 +497,9 @@ def relocate_image(name, img, fields, layout, ptr_locs, base_out):
                 continue
             if (name, f.pc) in IMM_NOT_POINTER:
                 continue
+        if (name, f.pc) in HUD_KEEP_SCREEN and any(lo <= v24 < hi for lo, hi in HUD_RANGES):
+            stats["pantalla sin marcador"] += 1
+            continue
         nv = layout.map_value(v24, name, f)
         if nv is None:
             continue
@@ -806,7 +828,7 @@ def main():
         # Lo que necesita el controlador de la consola (md/port): copias iniciales, reglas de carga y direcciones.
         cons = {
             "inicio_pc": 0x400, "inicio_ssp": BLOCK_DST + (BLOCK_HI - BLOCK_LO),
-            "sombra": SHADOW, "hw": layout.hw_dst, "ram_lo": layout.free_lo, "ram_hi": layout.free_hi,
+            "sombra": SHADOW, "hw": layout.hw_dst, "marcador": layout.hud_dst, "ram_lo": layout.free_lo, "ram_hi": layout.free_hi,
             "mapa": [layout.map_dst, layout.map_end_dst], "cabecera": layout.hdr_dst, "rom_fin": rom_end,
             "rom_base": rom_base,
             "init": [[0x400, SHADOW + 0x400, LOW_END - 0x400]] +
