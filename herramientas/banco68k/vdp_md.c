@@ -15,9 +15,19 @@ static int vdp_code;           // CD3-CD0
 static int vdp_fill_pend;      // relleno por DMA esperando la palabra de datos
 static uint32_t vdp_dma_words; // palabras transferidas por DMA (estadística por fotograma)
 
+// --vigilar-vram LO HI: quién escribe en esa parte de la VRAM (las 40 primeras escrituras)
+static uint32_t vram_watch_lo = 1, vram_watch_hi = 0;
+static int vram_watch_n;
+
 static void vdp_put(uint16_t v) {
     switch (vdp_code & 0xF) {
-        case 1: vram[vdp_addr & 0xFFFE] = (uint8_t)(v >> 8); vram[(vdp_addr & 0xFFFE) | 1] = (uint8_t)v; break;
+        case 1:
+            if ((vdp_addr & 0xFFFE) >= vram_watch_lo && (vdp_addr & 0xFFFE) < vram_watch_hi && vram_watch_n < 40) {
+                ++vram_watch_n;
+                printf("vram %04X <- %04X pc=%06X frame %u dma=%d\n", vdp_addr & 0xFFFE, v, cur_ppc(), frame_no,
+                       (vdp_code & 0x20) != 0);
+            }
+            vram[vdp_addr & 0xFFFE] = (uint8_t)(v >> 8); vram[(vdp_addr & 0xFFFE) | 1] = (uint8_t)v; break;
         case 3: cram[(vdp_addr >> 1) & 63] = v & 0x0EEE; break;
         case 5: if (((vdp_addr >> 1) & 63) < 40) vsram[(vdp_addr >> 1) & 63] = v & 0x07FF; break;
         default: break;

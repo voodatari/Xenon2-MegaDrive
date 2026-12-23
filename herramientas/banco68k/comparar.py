@@ -4,7 +4,7 @@
 
 Ejecuta las dos versiones con el mismo guion, vuelca la "vista Amiga" de la memoria cada N frames y compara lo que el
 juego guarda en RAM: variables bajas, islas del residente, bloque de objetos, mapa de trabajo y las islas del módulo
-cargado. Un puntero cuenta como igual si, deshecha la reubicación, apunta al mismo sitio. No se comparan la pila
+cargado (sin las zonas que solo guardan píxeles: estrellas, copia del marcador). Un puntero cuenta como igual si, deshecha la reubicación, apunta al mismo sitio. No se comparan la pila
 (los huecos por debajo del puntero de pila dependen de en qué instrucción cae cada interrupción), el motor de sonido
 (se sustituirá), el búfer del sector 0 ni las pantallas.
 
@@ -30,6 +30,10 @@ STACK = (0x43400, 0x435FC)
 # Tabla de estrellas (48 x 6 bytes, $22DA y $8552): solo se dibuja. Con velocidad negativa (fin del nivel 1) el
 # original lee sus incrementos fuera de la tabla de $22B8, sobre el código de delante, que en la reubicación cambia.
 STARS = (0x42FDC, 0x430FC)
+# Copia de las líneas del marcador de la pantalla 2 ($95F4 guarda, $9618 devuelve a las dos pantallas): son píxeles.
+# En el Amiga mezclan el marcador con lo que pintan los mensajes de menú; en la consola los mensajes aún no se pintan.
+HUD_SAVE = (0x4FA, 0x9FA)
+PIXELS = (STARS, HUD_SAVE)
 SECTOR_BUFFER = (0x49600, 0x49800)   # búfer de la comprobación del disco: antes de la primera lectura tiene basura
 MOD_BASE = 0x54E00
 SHOP_SECTOR = 1476
@@ -85,9 +89,10 @@ class Mapa:
                 if sector == SHOP_SECTOR or not (lo <= wm < hi) or not (d <= wmd < d + (hi - lo)):
                     continue
                 lo = wm
-            if lo <= STARS[0] and hi >= STARS[1]:
-                r.append((lo, STARS[0]))
-                lo = STARS[1]
+            for p0, p1 in PIXELS:
+                if lo <= p0 and hi >= p1:
+                    r.append((lo, p0))
+                    lo = p1
             if lo < STACK[1] and hi > STACK[0]:
                 if lo < STACK[0]:
                     r.append((lo, STACK[0]))

@@ -494,6 +494,7 @@ static int drv_prev, drv_last;  // la instrucción anterior era del controlador;
 static int game_started;        // la primera imagen que cuenta empieza cuando el juego ejecuta su entrada ($400)
 static int consola_boot_done, boot_spill;
 static const char* vram_dump;   // --volcar-vram: VRAM, CRAM, VSRAM y registros del VDP al terminar
+static const char* ram_dump;    // --volcar-ram: los 64 KB de RAM de la consola ($FF0000-$FFFFFF) al terminar
 static int md_cyc_line = 488;   // --ciclos N: otros ciclos por línea (454 = los del Amiga, para comparar la lógica)
 static uint32_t drv_lo = 0x160000;   // código del controlador: sus lecturas no se comprueban (copias iniciales, cargas)
 static inline int drv_pc(void) {
@@ -1172,6 +1173,12 @@ int main(int argc, char** argv) {
             i += 2;
         }
         else if (!strcmp(argv[i], "--volcar-vram") && i + 1 < argc) vram_dump = argv[++i];
+        else if (!strcmp(argv[i], "--volcar-ram") && i + 1 < argc) ram_dump = argv[++i];
+        else if (!strcmp(argv[i], "--vigilar-vram") && i + 2 < argc) {
+            vram_watch_lo = (uint32_t)strtoul(argv[i + 1], NULL, 16);
+            vram_watch_hi = (uint32_t)strtoul(argv[i + 2], NULL, 16);
+            i += 2;
+        }
         else if (!strcmp(argv[i], "--ganchos") && i + 1 < argc) {
             FILE* g = fopen(argv[++i], "r");
             if (!g) { fprintf(stderr, "no puedo leer %s\n", argv[i]); return 1; }
@@ -1317,6 +1324,10 @@ int main(int argc, char** argv) {
             snprintf(path, sizeof path, "%s_%u.bin", vol_prefix, f);
             dump_view(path);
         }
+    }
+    if (ram_dump) {
+        FILE* rf = fopen(ram_dump, "wb");
+        if (rf) { fwrite(mem + 0xFF0000, 1, 0x10000, rf); fclose(rf); }
     }
     if (vram_dump) {
         FILE* vf = fopen(vram_dump, "wb");
