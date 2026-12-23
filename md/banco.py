@@ -42,6 +42,7 @@ def main():
     ap.add_argument("--frames", type=int, default=300)
     ap.add_argument("--print", nargs="*", default=["dbg_vblanks", "dbg_steps", "dbg_holds", "dbg_moves"])
     ap.add_argument("--trace-x0", type=int, default=0)
+    ap.add_argument("--brk", default="vblank", help="función en la que parar (cuenta las veces)")
     args = ap.parse_args()
 
     emu = subprocess.Popen([str(BLASTEM), "-r", args.region, args.rom, "-D"], cwd=str(BLASTEM.parent),
@@ -49,7 +50,7 @@ def main():
     try:
         # BlastEm abre el puerto 1234 y espera; no hay que conectar antes para comprobarlo (aceptaría esa conexión).
         time.sleep(2.0)
-        cmds = ["set pagination off", "set confirm off", "target remote :1234", "break vblank",
+        cmds = ["set pagination off", "set confirm off", "target remote :1234", "break " + args.brk,
                 "ignore 1 %d" % max(args.frames - 1, 0), "continue"]
         cmds += ["printf \"%s = %%d\\n\", %s" % (e, e) for e in args.print]
         for _ in range(args.trace_x0):
