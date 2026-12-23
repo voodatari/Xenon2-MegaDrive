@@ -14,6 +14,17 @@ static uint32_t vdp_addr;
 static int vdp_code;           // CD3-CD0
 static int vdp_fill_pend;      // relleno por DMA esperando la palabra de datos
 static uint32_t vdp_dma_words; // palabras transferidas por DMA (estadística por fotograma)
+// Ciclos de la CPU que se pierden con el VDP (los suma el bucle de la imagen): el DMA para la CPU (H40: unas 205
+// palabras... 102 palabras por línea en el vblank, 9 en la imagen) y, en la imagen, cada escritura de datos espera
+// su hueco (18 por línea).
+static int vdp_coste;
+static void vdp_cobrar(int c) {
+    vdp_coste += c;
+    if (perfil_drv && game_started) perfil_drv[(cur_ppc() & 0x3FFFFF) >> 1] += (uint32_t)c;
+}
+static inline void vdp_cobrar_dma(uint32_t palabras) {
+    vdp_cobrar((int)(palabras * (vdp_vblank ? 488u / 102u : 488u / 9u)));
+}
 
 // --vigilar-vram LO HI: quién escribe en esa parte de la VRAM (las 40 primeras escrituras)
 static uint32_t vram_watch_lo = 1, vram_watch_hi = 0;
@@ -51,6 +62,7 @@ static void vdp_dma(void) {
             vdp_put((uint16_t)(mem[a & 0xFFFFFF] << 8 | mem[(a + 1) & 0xFFFFFF]));
         }
         vdp_dma_words += n;
+        vdp_cobrar_dma(n);
     } else if (mode == 2) {
         vdp_fill_pend = 1;                      // relleno: espera la palabra de datos
     } else {                                    // copia VRAM -> VRAM (bytes)
@@ -92,8 +104,10 @@ static void vdp_data_write(uint16_t v) {
             vdp_addr = (vdp_addr + vdp_regs[15]) & 0xFFFF;
         }
         vdp_dma_words += n / 2;
+        vdp_cobrar_dma(n / 2);
         return;
     }
+    if (!vdp_vblank) vdp_cobrar(488 / 18 - 8);   // (8: lo que ya cuesta el move a la memoria)
     vdp_put(v);
 }
 

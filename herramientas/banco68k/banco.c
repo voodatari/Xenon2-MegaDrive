@@ -221,6 +221,7 @@ static void setclr(uint16_t* r, uint16_t v) {
 static FILE* blit_f;
 static uint16_t bltreg[0x80];  // $040-$07E por palabras
 static uint64_t steps;
+static uint32_t paso_hist[10], paso_ult_imagen;   // imágenes entre dos pasos de lógica
 static void blit_log(void) {
     uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC) & 0xFFFFFF;
     uint32_t sp = m68k_get_reg(NULL, M68K_REG_A7);
@@ -503,7 +504,13 @@ enum { MD_LINES = 313, MD_VBLANK_LINES = 73 };
 enum { GANCHO_MAX = 0x400000 };
 static uint8_t gancho_coste[GANCHO_MAX / 2];   // --ganchos: ciclos de la instrucción original en cada enganche
 static uint32_t md_vec4 = 0xFFFFFFFF, md_vec6 = 0xFFFFFFFF;   // manejadores de interrupción de la ROM
-static int drv_prev, drv_last;  // la instrucción anterior era del controlador; ciclos al empezarla
+// Tiempo del controlador por imagen (lo que el banco no le cobra al juego), para ver si cabe en la consola.
+static int64_t drv_frame, drv_max, drv_total;
+static uint32_t drv_max_frame, drv_frames, drv_largas;
+static int drv_prev, drv_last;
+static uint32_t drv_ultpc, *perfil_drv;   // --perfil-drv: ciclos del controlador por instrucción
+static const char* perfil_drv_fich;
+static int cobrar_drv;   // --cobrar-drv: el tiempo del controlador se le quita al juego (como en la consola)  // la instrucción anterior era del controlador; ciclos al empezarla
 static int game_started;        // la primera imagen que cuenta empieza cuando el juego ejecuta su entrada ($400)
 static int consola_boot_done, boot_spill;
 static const char* vram_dump;   // --volcar-vram: VRAM, CRAM, VSRAM y registros del VDP al terminar
@@ -544,7 +551,18 @@ static uint8_t md_io_read8(uint32_t a) {
     note_err('H', a);
     return 0;
 }
+// Puerto de depuración (solo lo usa el controlador compilado con DEPURAR): 8 bytes en $A1FF00-$A1FF07 = una línea
+// de --claves.
+static FILE* claves_f;
+static uint8_t claves_buf[8];
 static void md_io_write8(uint32_t a, uint8_t v) {
+    if (a >= 0xA1FF00 && a < 0xA1FF08) {
+        claves_buf[a & 7] = v;
+        if ((a & 7) == 7 && claves_f)
+            fprintf(claves_f, "%02X%02X%02X%02X %02X%02X%02X%02X\n", claves_buf[0], claves_buf[1], claves_buf[2],
+                    claves_buf[3], claves_buf[4], claves_buf[5], claves_buf[6], claves_buf[7]);
+        return;
+    }
     if (a == 0xA10003) { pad_th = v & 0x40; return; }
     if (a >= 0xA10000 && a < 0xA10020) return;
     if (a >= 0xA11100 && a < 0xA11202) return;
@@ -888,11 +906,13 @@ static void instr_hook(unsigned int pc) {
         if (!drv_prev && es_drv && (pc == md_vec6 || pc == md_vec4)) refund_line += 44;
         if (drv_prev) {
             refund_line += now - drv_last;
+            if (perfil_drv && drv_ultpc < 0x400000 && game_started) perfil_drv[drv_ultpc >> 1] += now - drv_last;
             // el controlador entra en la VBL o en el teclado del juego: lo que costaría la excepción en el Amiga
             if (!es_drv && (pc == amiga_vector(0x6C) || pc == amiga_vector(0x68))) refund_line -= 44;
         }
         drv_last = now;
         drv_prev = es_drv;
+        drv_ultpc = pc;
     }
     if (tlog && frame_no >= tlog_f0 && frame_no <= tlog_f1) fprintf(tlog, "%u %d %06X\n", frame_no, tlog_line(), pc);
     for (int i = 0; i < ntrace; ++i)
@@ -910,6 +930,11 @@ static void instr_hook(unsigned int pc) {
             dump_view(path);
         }
         ++steps;
+        if (game_started) {
+            uint32_t d = frame_no - paso_ult_imagen;
+            ++paso_hist[d < 9 ? d : 9];
+            paso_ult_imagen = frame_no;
+        }
     }
     if (md_mode && trampolin[pc >> 1]) refund_line += trampolin[pc >> 1];
 }
@@ -1064,11 +1089,21 @@ static void run_frame_md(void) {
             int n = m68k_execute(budget - line_used);
             if (consola_boot_done && !game_started) boot_spill = n - drv_last;   // ya hecho de la primera imagen
             if (drv_prev) refund_line += n - drv_last;   // la instrucción con la que acabó el tramo
-            line_used += n - refund_line;
+            line_used += n - (cobrar_drv ? 0 : refund_line);
+            if (cobrar_drv) line_used += vdp_coste;
+            drv_frame += refund_line + vdp_coste;
+            vdp_coste = 0;
         }
         refund_line = 0;
         cpu_debt = line_used - budget;
     }
+    if (game_started) {
+        drv_total += drv_frame;
+        if (drv_frame > drv_max) { drv_max = drv_frame; drv_max_frame = frame_no; }
+        if (drv_frame > 20000) ++drv_largas;
+        ++drv_frames;
+    }
+    drv_frame = 0;
     ++frame_no;
 }
 
@@ -1208,6 +1243,12 @@ int main(int argc, char** argv) {
         }
         else if (!strcmp(argv[i], "--volcar-vram") && i + 1 < argc) vram_dump = argv[++i];
         else if (!strcmp(argv[i], "--volcar-ram") && i + 1 < argc) ram_dump = argv[++i];
+        else if (!strcmp(argv[i], "--cobrar-drv")) cobrar_drv = 1;
+        else if (!strcmp(argv[i], "--claves") && i + 1 < argc) claves_f = fopen(argv[++i], "w");
+        else if (!strcmp(argv[i], "--perfil-drv") && i + 1 < argc) {
+            perfil_drv_fich = argv[++i];
+            perfil_drv = calloc(0x200000, 4);
+        }
         else if (!strcmp(argv[i], "--vigilar-vram") && i + 2 < argc) {
             vram_watch_lo = (uint32_t)strtoul(argv[i + 1], NULL, 16);
             vram_watch_hi = (uint32_t)strtoul(argv[i + 2], NULL, 16);
@@ -1373,6 +1414,21 @@ int main(int argc, char** argv) {
             fclose(vf);
         }
     }
+    if (perfil_drv) {
+        FILE* pf = fopen(perfil_drv_fich, "w");
+        if (pf) {
+            for (uint32_t k = 0; k < 0x200000; ++k)
+                if (perfil_drv[k]) fprintf(pf, "%06X %u\n", k * 2, perfil_drv[k]);
+            fclose(pf);
+        }
+    }
+    printf("imágenes por paso:");
+    for (int k = 0; k < 10; ++k)
+        if (paso_hist[k]) printf(" %d%s:%u", k, k == 9 ? "+" : "", paso_hist[k]);
+    printf("\n");
+    if (consola && drv_frames)
+        printf("controlador: ciclos por imagen máx %lld (imagen %u), media %lld, imágenes de más de 20000: %u\n",
+               (long long)drv_max, drv_max_frame, (long long)(drv_total / drv_frames), drv_largas);
     printf("frames %u, pasos de lógica %llu, cargas %u, errores de acceso %llu (%d distintos), hw desconocido L%llu E%llu\n",
            total_frames, (unsigned long long)steps, loads_done, (unsigned long long)total_errs, nerrs,
            (unsigned long long)unk_hw_reads, (unsigned long long)unk_hw_writes);
