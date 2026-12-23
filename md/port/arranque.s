@@ -49,7 +49,7 @@ cabecera:
 | ---------------------------------------------------------------------------------------------------------------
 | Arranque: TMSS, Z80 parado, RAM a cero, valores iniciales del juego, VDP, y salto a la entrada del juego ($400).
 
-    .section .text.arranque,"ax"
+    .section .text
 _start:
     move.w  #0x2700,%sr
     move.b  0xA10001,%d0            | versión del hardware: si no es 0 hay TMSS

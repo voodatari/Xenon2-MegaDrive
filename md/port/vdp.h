@@ -19,12 +19,17 @@
 #define CMD_CRAM_DMA(a) VDP_CMD(0x23, a)
 #define CMD_VSRAM_DMA(a) VDP_CMD(0x25, a)
 
-// Distribución de la VRAM (64 KB): patrones desde 0; planos de 64x32 celdas.
+// Distribución de la VRAM (64 KB), planos de 64x32 celdas:
+//   $0000-$BBFF patrones (1504 celdas); $BC00-$BEFF filas 24-29 de la ventana (marcador y borde: la ventana empieza
+//   en $B000 pero sus filas 0-23 nunca se muestran y ahí van patrones); $C000 plano A; $D000 sprites (640 B);
+//   $D280-$D3FF libre; $D400 scroll horizontal (pantalla entera: 4 bytes); $D404-$DFFF libre; $E000 plano B;
+//   $F000-$FFFF libre (patrones de sprites).
+#define VRAM_PATRONES_FIN 0xBC00
 #define VRAM_WINDOW 0xB000
 #define VRAM_PLANE_A 0xC000
+#define VRAM_SPRITES 0xD000
+#define VRAM_HSCROLL 0xD400
 #define VRAM_PLANE_B 0xE000
-#define VRAM_SPRITES 0xF800
-#define VRAM_HSCROLL 0xFC00
 
 static inline void vdp_reg(unsigned r, unsigned v) { VDP_CTRL = (uint16_t)(0x8000u | (r << 8) | (v & 0xFFu)); }
 

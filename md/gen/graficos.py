@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Gráficos del juego en el formato del VDP de la Mega Drive (se ejecuta en el PC del jugador, desde sus discos).
+
+- Capa lejana de cada nivel ([$54E00] del módulo): imagen fija de 320x192 a 2 planos intercalados (80 B por línea)
+  que el juego copia en bucle. Sale como celdas de 8x8 sin repetir (se aprovechan los volteos H/V del VDP) y una
+  tabla de 40x24 entradas de plano.
+
+Formato de una celda del VDP: 8 filas de 4 bytes, dos píxeles por byte (el de la izquierda en el nibble alto).
+Entrada de plano: bit 15 prioridad, 14-13 paleta, 12 volteo V, 11 volteo H, 10-0 número de celda.
+"""
+
+MODULE_BASE = 0x54E00
+FAR_W, FAR_H = 320, 192
+
+
+def be32(b, o):
+    return int.from_bytes(b[o:o + 4], "big")
+
+
+def cell_bytes(px):
+    """px: 8 filas de 8 índices (0-15) -> 32 bytes del VDP."""
+    out = bytearray()
+    for row in px:
+        for x in range(0, 8, 2):
+            out.append((row[x] << 4) | row[x + 1])
+    return bytes(out)
+
+
+def flips(px):
+    """Las cuatro variantes (sin volteo, H, V, HV) con sus bits de entrada de plano."""
+    h = tuple(r[::-1] for r in px)
+    return [(px, 0), (h, 0x0800), (px[::-1], 0x1000), (h[::-1], 0x1800)]
+
+
+class Celdas:
+    """Conjunto de celdas sin repetir. La celda 0 es la vacía (transparente)."""
+
+    def __init__(self):
+        self.lista = [tuple(tuple(0 for _ in range(8)) for _ in range(8))]
+        self.indice = {self.lista[0]: (0, 0)}
+
+    def entrada(self, px):
+        px = tuple(tuple(r) for r in px)
+        if px in self.indice:
+            n, f = self.indice[px]
+            return n | f
+        n = len(self.lista)
+        self.lista.append(px)
+        for v, f in flips(px):
+            self.indice.setdefault(v, (n, f))
+        return n
+
+    def datos(self):
+        return b"".join(cell_bytes(c) for c in self.lista)
+
+
+def capa_lejana(mod, lo=None):
+    """mod: imagen del módulo (empieza en $54E00), o cualquier memoria con lo = desplazamiento de la imagen.
+    Devuelve (celdas, tabla de 40x24 palabras)."""
+    if lo is None:
+        lo = (be32(mod, 0) & 0xFFFFFF) - MODULE_BASE
+    cel = Celdas()
+    tabla = []
+    for cy in range(FAR_H // 8):
+        for cx in range(FAR_W // 8):
+            px = []
+            for y in range(8):
+                o = lo + (cy * 8 + y) * 80 + cx
+                b0, b1 = mod[o], mod[o + 40]
+                px.append([((b0 >> (7 - x)) & 1) | (((b1 >> (7 - x)) & 1) << 1) for x in range(8)])
+            tabla.append(cel.entrada(px))
+    return cel, tabla
+
+
+# ---- tiles de 16x16 del mapa ------------------------------------------------------------------------------------
+# Un número de tile del mapa n da la dirección banco + 16 * (n & $7FFF) ([$54E08] del módulo; $18B6 hace lsl.l #4 en
+# $1916/$1960): positivo = tile opaco (16 filas x 4 planos intercalados, 128 B), negativo = tile con máscara
+# (16 filas x (máscara + 4 planos), 160 B).
+#
+# El color 0 opaco (todo el tile opaco; en los de máscara, máscara 1 con color 0) no puede ser el índice 0 del VDP
+# (transparente): esa celda usa una línea de paleta que repite la 0 salvo un índice que vale COLOR00.
+TRANSP, NEGRO = 16, 17
+
+
+def celdas_px(px, w, h):
+    return [[fila[cx:cx + 8] for fila in px[cy:cy + 8]] for cy in range(0, h, 8) for cx in range(0, w, 8)]
+
+
+def mejor_trio(celdas):
+    """Índices (1-15) que las líneas de paleta 1-3 cambian por COLOR00: los tres que menos celdas con negro opaco
+    usan a la vez."""
+    import itertools
+    usos = [frozenset(p for r in c for p in r if p < 16) for c in celdas if any(p == NEGRO for r in c for p in r)]
+    mejor = min(itertools.combinations(range(1, 16), 3), key=lambda t: sum(1 for u in usos if all(z in u for z in t)))
+    return mejor
+
+
+def tile_px(mem, base, mascara):
+    """16x16 índices (0-15), TRANSP o NEGRO. base: dirección del tile en mem."""
+    px = []
+    for y in range(16):
+        if mascara:
+            w = [int.from_bytes(mem[base + (y * 5 + k) * 2:base + (y * 5 + k) * 2 + 2], "big") for k in range(5)]
+            m, planos = w[0], w[1:]
+        else:
+            planos = [int.from_bytes(mem[base + (y * 4 + p) * 2:base + (y * 4 + p) * 2 + 2], "big") for p in range(4)]
+            m = 0xFFFF
+        fila = []
+        for x in range(16):
+            bit = 15 - x
+            if not (m >> bit) & 1:
+                fila.append(TRANSP)
+            else:
+                c = sum(((planos[p] >> bit) & 1) << p for p in range(4))
+                fila.append(c if c else NEGRO)
+        px.append(fila)
+    return px
+
+
+def celda_vdp(px8, trio):
+    """8x8 con TRANSP/NEGRO -> (8x8 índices del VDP, línea de paleta, píxeles con el color equivocado).
+    La línea k (1-3) es la paleta con el índice trio[k-1] cambiado por COLOR00."""
+    linea, z, mal = 0, 0, 0
+    if any(p == NEGRO for r in px8 for p in r):
+        cuenta = {k: sum(1 for r in px8 for p in r if p == trio[k - 1]) for k in (1, 2, 3)}
+        linea = min(cuenta, key=lambda k: cuenta[k])
+        mal = cuenta[linea]
+        z = trio[linea - 1]
+    out = tuple(tuple(0 if p == TRANSP else (z if p == NEGRO else p) for p in r) for r in px8)
+    return out, linea, mal
+
+
+class TilesNivel:
+    """Tiles del mapa de un nivel: celdas sin repetir y, por tile, sus 4 entradas de plano (arriba izq., arriba der.,
+    abajo izq., abajo der.; número de celda desde 1, volteos y línea de paleta)."""
+
+    def __init__(self, mem, banco, tids):
+        self.tids = sorted(set(t for t in tids if t))
+        self.px = {t: tile_px(mem, banco + 16 * (t & 0x7FFF), t < 0) for t in self.tids}
+        self.trio = mejor_trio([c for t in self.tids for c in celdas_px(self.px[t], 16, 16)])
+        self.cel = Celdas()
+        self.entradas = {}
+        self.mal = 0
+        for t in self.tids:
+            e = []
+            for c8 in celdas_px(self.px[t], 16, 16):
+                c, linea, mal = celda_vdp(c8, self.trio)
+                self.mal += mal
+                n = self.cel.entrada(c)
+                e.append(n | (linea << 13) if n else 0)
+            self.entradas[t] = e
+
+    def tabla(self):
+        """Tabla directa: 16384 palabras (opacos por tid, con máscara en 8192 + (tid & $1FFF)) con el número de
+        orden del tile + 1 (0 = no está), y la lista de entradas (4 palabras por tile)."""
+        directa = [0] * 16384
+        for i, tid in enumerate(self.tids):
+            directa[(tid & 0x1FFF) + (8192 if tid < 0 else 0)] = i + 1
+        lista = [v for tid in self.tids for v in self.entradas[tid]]
+        return directa, lista
+
+
+def tiles_mapa(mem, banco, mapa, palabras=6000):
+    tids = [int.from_bytes(mem[mapa + 2 * i:mapa + 2 * i + 2], "big", signed=True) for i in range(palabras)]
+    return TilesNivel(mem, banco, tids)

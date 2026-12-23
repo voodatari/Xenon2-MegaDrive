@@ -24,6 +24,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 DEFAULT_SGDK = Path(os.environ.get("X2MD_SGDK", ROOT.parent / "deps-md" / "sgdk"))
 PORT = HERE / "port"
+sys.path.insert(0, str(HERE / "gen"))
+import graficos  # noqa: E402
 
 CFLAGS = ["-m68000", "-O2", "-g", "-fomit-frame-pointer", "-ffreestanding", "-fno-builtin", "-nostdlib",
           "-Wall", "-Wextra", "-std=gnu11", "-ffunction-sections", "-fdata-sections"]
@@ -46,6 +48,15 @@ PARCHES = [
     ("level3", 0x5636A, bytes.fromhex("4A51"), bytes.fromhex("4E41")),
     ("level3", 0x5638C, bytes.fromhex("4A713000"), bytes.fromhex("4E424E71")),
 ]
+
+# Enganches en las rutinas de dibujo (md/port/enganches.s): (módulo, dirección, bytes que tiene que haber,
+# trampolín, ciclos de la instrucción original). 4 bytes -> jsr abs.w; 6 bytes -> jsr abs.l.
+GANCHOS = [
+    ("game", 0x17D6, ("2079", "CAB", 0), "eng_marco", 20),     # movea.l [cabecera+0].l,a0
+    ("game", 0x205E, bytes.fromhex("20388406"), "eng_cambio", 16),   # move.l $406.w,d0
+]
+# Coste para el banco de las instrucciones cambiadas por TRAP (move.w d8(pc,d5.w),d5; tst.w (a1); tst.w 0(a1,d3.w))
+COSTE_TRAP = {0x22EE: 14, 0x5636A: 8, 0x5638C: 14}
 
 ENV = dict(os.environ)
 
@@ -144,6 +155,44 @@ def main():
     t.append("    .even")
     t.append("disco0:")
     t.append('    .incbin "%s"' % (obj / "disco0.bin").as_posix())
+    # Gráficos de cada nivel (capa lejana y tiles del mapa). La clave es la dirección de la capa lejana que el juego
+    # tendrá en su cabecera +0 (plantilla de la carga); el mapa (+4) y el banco de tiles (+8), igual.
+    t.append("    .even")
+    t.append("    .globl niveles")
+    niveles = []
+    for sec, entradas in sorted(cons["cargas"].items(), key=lambda kv: int(kv[0])):
+        h = entradas[0][0]
+        far, mapa, banco = (int.from_bytes(juego[h + o:h + o + 4], "big") & 0xFFFFFF for o in (0, 4, 8))
+        if far < 0x400 or far + 192 * 80 > len(juego) or far in [n[0] for n in niveles]:
+            continue
+        try:
+            cel, tabla = graficos.capa_lejana(juego, far)
+            til = graficos.tiles_mapa(juego, banco, mapa)
+        except IndexError:
+            continue
+        nombre = "nivel_%d" % int(sec)
+        directa, lista = til.tabla()
+        datos = {"fc": cel.datos()[32:], "ft": tabla, "tc": til.cel.datos()[32:], "td": directa, "tl": lista}
+        for k, v in datos.items():
+            (obj / ("%s_%s.bin" % (nombre, k))).write_bytes(v if isinstance(v, bytes) else
+                                                           b"".join(x.to_bytes(2, "big") for x in v))
+        niveles.append((far, nombre, len(cel.lista) - 1, len(til.cel.lista) - 1, til.trio))
+        print("nivel (sector %s): capa lejana %d celdas, tiles %d (%d celdas), píxeles de color equivocado %d" % (
+            sec, len(cel.lista) - 1, len(til.tids), len(til.cel.lista) - 1, til.mal))
+    t.append("niveles:")
+    for far, nombre, nf, nt, trio in niveles:
+        t.append("    .long 0x%X, %s_fc" % (far, nombre))
+        t.append("    .word %d" % nf)
+        t.append("    .long %s_ft, %s_tc" % (nombre, nombre))
+        t.append("    .word %d" % nt)
+        t.append("    .long %s_td, %s_tl" % (nombre, nombre))
+        t.append("    .byte %d, %d, %d, 0" % trio)
+    t.append("    .long 0")
+    for far, nombre, nf, nt, trio in niveles:
+        for suf in ("fc", "ft", "tc", "td", "tl"):
+            t.append("    .even")
+            t.append("%s_%s:" % (nombre, suf))
+            t.append('    .incbin "%s"' % (obj / ("%s_%s.bin" % (nombre, suf))).as_posix())
     (obj / "tablas.s").write_text("\n".join(t) + "\n", encoding="ascii")
 
     objs = []
@@ -178,13 +227,28 @@ def main():
     # Parches
     jmp = bytes([0x4E, 0xF9]) + sym["cargador"].to_bytes(4, "big")
     parches = [("game", 0x921A, bytes(juego[0x921A:0x9220]), jmp)] + PARCHES
+    ganchos = []
+    for mod, amiga, antes, tramp, coste in GANCHOS:
+        dest = sym[tramp]
+        assert dest < 0x8000, "trampolín fuera del alcance de jsr abs.w"
+        n = len(antes) if isinstance(antes, bytes) else 6
+        nuevo = (bytes.fromhex("4EB8") + dest.to_bytes(2, "big")) if n == 4 else \
+                (bytes.fromhex("4EB9") + dest.to_bytes(4, "big"))
+        parches.append((mod, amiga, antes, nuevo))
+        ganchos.append((amiga if mod == "game" else cons["rom_base"][mod] + amiga - 0x54E00, coste))
+    for amiga, coste in COSTE_TRAP.items():
+        ganchos.append((amiga if amiga < 0x54E00 else cons["rom_base"]["level3"] + amiga - 0x54E00, coste))
+    (out / "ganchos.txt").write_text("".join("%X %d\n" % g for g in sorted(ganchos)), encoding="ascii")
     for mod, amiga, antes, nuevo in parches:
-        if isinstance(antes, tuple):        # bytes con un registro del Amiga ya llevado a la sombra (HW + desplazamiento)
+        if isinstance(antes, tuple):        # bytes con una dirección reubicada: HW + desplazamiento, CAB = cabecera
             b = b""
             k = 0
             while k < len(antes):
                 if antes[k] == "HW":
                     b += (0xFF000000 | cons["hw"] + antes[k + 1]).to_bytes(4, "big")   # la reubicación lo deja así
+                    k += 2
+                elif antes[k] == "CAB":
+                    b += (0xFF000000 | cons["cabecera"] + antes[k + 1]).to_bytes(4, "big")
                     k += 2
                 else:
                     b += bytes.fromhex(antes[k])

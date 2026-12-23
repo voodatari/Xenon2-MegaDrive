@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "juego.h"
 #include "vdp.h"
+#include "escena.h"
 
 #define HW8(o) (*(volatile uint8_t*)(HW_BASE + (o)))
 #define HW16(o) (*(volatile uint16_t*)(HW_BASE + (o)))
@@ -103,19 +104,13 @@ int imagen_tecla(void) {
 }
 
 // Paleta: COLOR00-15 del Amiga ($0RGB, 4 bits) -> CRAM (3 bits por componente).
-static uint16_t cram[64];
 static void subir_paleta(void) {
-    volatile uint16_t* c = (volatile uint16_t*)(HW_BASE + COLOR00);
-    for (int i = 0; i < 16; ++i) {
-        uint16_t a = c[i];
-        uint16_t r = (a >> 9) & 7, g = (a >> 5) & 7, b = (a >> 1) & 7;
-        cram[i] = (uint16_t)((b << 9) | (g << 5) | (r << 1));
-    }
-    vdp_dma(CMD_CRAM_DMA(0), cram, 16);
+    escena_paleta((volatile uint16_t*)(HW_BASE + COLOR00));
 }
 
 void imagen_vdp(void) {
     HW16(INTREQ) = INTREQ_VISTO;   // lo que el juego escriba en INTREQ a partir de aquí es posterior a esta VBL
+    escena_presentar();
     subir_paleta();
 }
 
