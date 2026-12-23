@@ -85,6 +85,8 @@ IMM_NOT_POINTER = set()
 # Constantes que son una diferencia entre dos direcciones: el residente pasa de su tabla de colores en $7012 a los
 # registros COLORxx sumando $DF816E (= $DFF180 - $7012) y vuelve restándolo. Se recalculan con la tabla movida.
 DIFF_CONSTANTS = {0xDF816E: (0xDFF180, 0x7012)}
+CUSTOM_LO = 0xDFF000
+HW_SIZE = 0x220              # registros del Amiga en RAM: $200 de chips propios + 2 x 16 de las CIA
 # Fin del nivel 5: su código marca como vacías las dos tablas de sucesos escribiendo $FFFF en su primera palabra
 # (move.w #$FFFF,abs.l). En la consola las tablas están en ROM: la instrucción pasa a cambiar la palabra baja del puntero
 # de la cabecera (en RAM) para que apunte al $FFFF que ya cierra esa misma tabla. (módulo, pc) -> desplazamiento en la
@@ -280,7 +282,8 @@ def collect_fields(img, mod, trusted):
 class Layout:
     """Reparto de la RAM y traducción de direcciones del Amiga."""
 
-    def __init__(self, game_islands, mod_islands, mod_rom_base, mod_end, game_code=frozenset(), mod_code=None):
+    def __init__(self, game_islands, mod_islands, mod_rom_base, mod_end, game_code=frozenset(), mod_code=None,
+                 hw=False):
         self.report = []
         self.game_code = game_code
         self.mod_code = mod_code or {}
@@ -291,10 +294,11 @@ class Layout:
         for lo, hi in game_islands:
             self.game_islands[(lo, hi)] = cur
             cur = (cur + (hi - lo) + 1) & ~1
-        self.map_dst = cur
-        cur += MAP_SIZE
-        self.map_end_dst = cur
-        cur = (cur + 1) & ~1
+        # El mapa de trabajo acaba justo en el final de la RAM: el bus de la Mega Drive tiene 24 bits y lo que se lee
+        # pasado $FFFFFF es $000000, la ROM, donde está el código residente en las mismas direcciones que en el Amiga.
+        # Así las lecturas que se salen del mapa (nivel 3, $5636A) leen lo mismo que en el Amiga (espejo de 512 KB).
+        self.map_dst = 0x1000000 - MAP_SIZE
+        self.map_end_dst = 0x1000000
         self.hdr_dst = cur
         cur += HDR_LEN
         self.thunk_dst = cur
@@ -312,8 +316,17 @@ class Layout:
             self.mod_islands[name] = m
             biggest = max(biggest, c - cur)
         cur += biggest
-        self.free_lo = (cur + 1) & ~1
-        if self.free_lo > 0x1000000:
+        cur = (cur + 1) & ~1
+        # Registros del hardware del Amiga en RAM (solo la ROM de la consola): $DFF000-$DFF1FF en orden, y los 16
+        # registros de cada CIA (CIA-A en los impares $BFExxx, CIA-B en los pares $BFDxxx) compactados detrás.
+        self.hw = hw
+        self.hw_dst = None
+        if hw:
+            self.hw_dst = cur
+            cur += HW_SIZE
+        self.free_lo = cur
+        self.free_hi = self.map_dst
+        if self.free_lo > self.free_hi:
             raise SystemExit("la RAM alta no alcanza")
         self.mod_rom_base = mod_rom_base
         self.mod_end = mod_end
@@ -330,8 +343,23 @@ class Layout:
             r.append((MOD_BASE, MOD_BASE + HDR_LEN, self.hdr_dst))
         return r
 
+    def hw_value(self, v):
+        """Registro del hardware del Amiga -> su sitio en la RAM (None si no es un registro o no hay zona)."""
+        if not self.hw:
+            return None
+        if CUSTOM_LO <= v < CUSTOM_LO + 0x200:
+            return self.hw_dst + (v - CUSTOM_LO)
+        if 0xBFE001 <= v <= 0xBFEF01 and (v & 0xFF) == 0x01:
+            return self.hw_dst + 0x200 + ((v >> 8) & 15)
+        if 0xBFD000 <= v <= 0xBFDF00 and (v & 0xFF) == 0x00:
+            return self.hw_dst + 0x210 + ((v >> 8) & 15)
+        return None
+
     def map_value(self, v, ctx, field=None):
         """Dirección nueva de la dirección del Amiga v (24 bits) vista desde la imagen ctx; None = sin cambio."""
+        h = self.hw_value(v)
+        if h is not None:
+            return h
         if v < LOW_END:
             return SHADOW + v
         for (lo, hi), d in self.game_islands.items():
@@ -397,6 +425,8 @@ def imm_may_be_pointer(f):
 def long_value(old, nv):
     """Valor de 32 bits del puntero reubicado. La ventana alta se escribe $FFFF8xxx, igual que la deja un abs.w
     ($8xxx.w con extensión de signo), para que las comparaciones de punteros de 32 bits sigan dando lo mismo."""
+    if nv == 0x1000000:          # final del mapa de trabajo = final de la RAM: el 68000 solo ve 24 bits
+        return 0x01000000
     hi = old & 0xFF000000
     if hi == 0 and nv >= SHADOW:
         hi = 0xFF000000
@@ -437,7 +467,9 @@ def relocate_image(name, img, fields, layout, ptr_locs, base_out):
         if f.cls == "imm":
             if f.val in DIFF_CONSTANTS:
                 target, base = DIFF_CONSTANTS[f.val]
-                put(f.pc + f.off, 4, (target - long_value(0, layout.map_value(base, "game"))) & 0xFFFFFFFF)
+                t = layout.hw_value(target)
+                t = target if t is None else long_value(0, t)
+                put(f.pc + f.off, 4, (t - long_value(0, layout.map_value(base, "game"))) & 0xFFFFFFFF)
                 stats["diferencia"] += 1
                 continue
             if f.op == "cmpi" and f.dst_kind == "dn":
@@ -475,6 +507,10 @@ def main():
     ap.add_argument("--assets", required=True)
     ap.add_argument("--accesos", required=True, help="carpeta con los .acc / .acc.mN del banco (modo amiga)")
     ap.add_argument("--out", default=str(ROOT / "out" / "md"))
+    ap.add_argument("--consola", action="store_true",
+                    help="registros del hardware del Amiga a RAM (ROM para la consola, con el controlador)")
+    ap.add_argument("--original", action="store_true",
+                    help="en el banco, las instrucciones que leen código como dato leen la imagen original")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -594,7 +630,7 @@ def main():
         cur = (cur + len(imgs[n].data) + ROM_ALIGN - 1) & ~(ROM_ALIGN - 1)
     templates_at = cur
     layout = Layout(game_islands, mod_islands, rom_base, mod_end, frozenset(trusted["game"]),
-                    {n: frozenset(trusted[n]) for n in names[1:]})
+                    {n: frozenset(trusted[n]) for n in names[1:]}, hw=args.consola)
 
     rom = bytearray(templates_at + 0x2000)
     lines = ["# mapa para banco.exe --modo md, generado por md/gen/reubicar.py"]
@@ -700,6 +736,7 @@ def main():
     lines.append("pantalla %X %X" % SCREENS)     # solo en el banco: en la consola no hay pantallas en memoria
     lines.append("escribir %X %X" % (BLOCK_DST, BLOCK_DST + (BLOCK_HI - BLOCK_LO)))
     lines.append("escribir %X %X" % (SHADOW, layout.free_lo))
+    lines.append("escribir %X %X" % (layout.map_dst, 0x1000000))
     # valores iniciales: ventana baja e islas desde la imagen reubicada; el bloque alto desde la imagen hasta $40000
     lines.append("init 400 %X %X" % (SHADOW + 0x400, LOW_END - 0x400))
     for (lo, hi), d in layout.game_islands.items():
@@ -728,8 +765,9 @@ def main():
         elif m in sector_mod:
             n = sector_mod[m]
             orig_pcs.add((rom_base[n] + pc - MOD_BASE, pc in map_readers))
-    for pc, is_map in sorted(orig_pcs):
-        lines.append("original %X%s" % (pc, " mapa" if is_map else ""))
+    if args.original:
+        for pc, is_map in sorted(orig_pcs):
+            lines.append("original %X%s" % (pc, " mapa" if is_map else ""))
     # cargas: sector 0 al búfer; cada módulo: cabecera, trampolines e islas
     lines.append("carga 0 disco")
     for n in names[1:]:

@@ -217,8 +217,138 @@ static void setclr(uint16_t* r, uint16_t v) {
     else *r &= ~v;
 }
 
+// Registro de blits (--blits FICHERO): una línea por escritura en BLTSIZE con los registros del blitter.
+static FILE* blit_f;
+static uint16_t bltreg[0x80];  // $040-$07E por palabras
+static uint64_t steps;
+static void blit_log(void) {
+    uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC) & 0xFFFFFF;
+    uint32_t sp = m68k_get_reg(NULL, M68K_REG_A7);
+    uint32_t ret = 0;
+    if (sp + 4 <= MEMSZ) ret = (uint32_t)(mem[sp] << 24 | mem[sp + 1] << 16 | mem[sp + 2] << 8 | mem[sp + 3]) & 0xFFFFFF;
+#define BR(o) bltreg[((o) - 0x40) / 2]
+#define BP(o) ((uint32_t)(BR(o) << 16 | BR((o) + 2)) & 0xFFFFFF)
+    fprintf(blit_f, "%u %llu %06X %06X c0=%04X c1=%04X a=%06X b=%06X c=%06X d=%06X am=%d bm=%d cm=%d dm=%d fw=%04X lw=%04X ad=%04X sz=%04X\n",
+            frame_no, (unsigned long long)steps, pc, ret, BR(0x40), BR(0x42), BP(0x50), BP(0x4C), BP(0x48), BP(0x54),
+            (int16_t)BR(0x64), (int16_t)BR(0x62), (int16_t)BR(0x60), (int16_t)BR(0x66), BR(0x44), BR(0x46), BR(0x74), BR(0x58));
+#undef BR
+#undef BP
+}
+
+// Blitter emulado (--capturar): solo hace falta para las imágenes de referencia; la lógica no lee lo que dibuja.
+static int blit_on;
+static uint16_t colors[32], bplmod[2];
+static uint32_t cop1lc;
+static uint64_t blit_fill_warn;
+static inline uint32_t chip(uint32_t a) { return md_mode ? (a & 0xFFFFFE) : (a & 0x7FFFE); }
+static inline uint16_t mrd16(uint32_t a) { a = chip(a); return (uint16_t)(mem[a] << 8 | mem[a + 1]); }
+static inline void mwr16(uint32_t a, uint16_t v) { a = chip(a); mem[a] = (uint8_t)(v >> 8); mem[a + 1] = (uint8_t)v; }
+static void blit_run(void) {
+#define BR(o) bltreg[((o) - 0x40) / 2]
+    uint16_t con0 = BR(0x40), con1 = BR(0x42), sz = BR(0x58);
+    if (con1 & 1) return;               // modo línea: el juego no lo usa
+    if (con1 & 0x18) ++blit_fill_warn;  // relleno: no emulado
+    int h = sz >> 6, w = sz & 63;
+    if (!h) h = 1024;
+    if (!w) w = 64;
+    int ash = con0 >> 12, bsh = con1 >> 12, desc = (con1 >> 1) & 1;
+    uint32_t pa = (uint32_t)(BR(0x50) << 16 | BR(0x52)), pb = (uint32_t)(BR(0x4C) << 16 | BR(0x4E));
+    uint32_t pc = (uint32_t)(BR(0x48) << 16 | BR(0x4A)), pd = (uint32_t)(BR(0x54) << 16 | BR(0x56));
+    int16_t ma = (int16_t)BR(0x64), mb = (int16_t)BR(0x62), mc = (int16_t)BR(0x60), md = (int16_t)BR(0x66);
+    uint16_t fwm = BR(0x44), lwm = BR(0x46), adat = BR(0x74), bdat = BR(0x72), cdat = BR(0x70);
+    int step = desc ? -2 : 2;
+    uint8_t mt = (uint8_t)con0;
+    uint16_t olda = 0, oldb = 0;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            uint16_t a = (con0 & 0x800) ? mrd16(pa) : adat;
+            if (con0 & 0x800) pa += step;
+            uint16_t b = bdat;
+            if (con0 & 0x400) { b = mrd16(pb); pb += step; }
+            uint16_t c = cdat;
+            if (con0 & 0x200) { c = mrd16(pc); pc += step; }
+            uint16_t am = a;
+            if (x == 0) am &= fwm;
+            if (x == w - 1) am &= lwm;
+            uint16_t as, bs;
+            if (!desc) {
+                as = (uint16_t)((((uint32_t)olda << 16) | am) >> ash);
+                bs = (uint16_t)((((uint32_t)oldb << 16) | b) >> bsh);
+            } else {
+                as = (uint16_t)((((uint32_t)am << 16) | olda) >> (16 - ash));
+                bs = (uint16_t)((((uint32_t)b << 16) | oldb) >> (16 - bsh));
+            }
+            olda = am;
+            oldb = b;
+            uint16_t d = 0;
+            for (int i = 0; i < 8; ++i)
+                if (mt & (1 << i)) d |= (uint16_t)((i & 4 ? as : ~as) & (i & 2 ? bs : ~bs) & (i & 1 ? c : ~c));
+            if (con0 & 0x100) { mwr16(pd, d); pd += step; }
+        }
+        if (con0 & 0x800) pa += desc ? -ma : ma;
+        if (con0 & 0x400) pb += desc ? -mb : mb;
+        if (con0 & 0x200) pc += desc ? -mc : mc;
+        if (con0 & 0x100) pd += desc ? -md : md;
+    }
+    BR(0x50) = (uint16_t)(pa >> 16); BR(0x52) = (uint16_t)pa;
+    BR(0x4C) = (uint16_t)(pb >> 16); BR(0x4E) = (uint16_t)pb;
+    BR(0x48) = (uint16_t)(pc >> 16); BR(0x4A) = (uint16_t)pc;
+    BR(0x54) = (uint16_t)(pd >> 16); BR(0x56) = (uint16_t)pd;
+#undef BR
+}
+
+// Imagen que muestra el Amiga: la lista del copper activa da los punteros de plano; 4 planos, 320x200.
+static void capture_ppm(const char* path) {
+    uint32_t bpl[4] = {0}, cl = cop1lc & 0x7FFFE;
+    uint16_t col[32];
+    memcpy(col, colors, sizeof col);
+    for (int i = 0; i < 400 && cl < 0x7FFFC; ++i, cl += 4) {
+        uint16_t r = mrd16(cl), v = mrd16(cl + 2);
+        if (r == 0xFFFF && v == 0xFFFE) break;
+        if (r & 1) continue;  // WAIT/SKIP
+        r &= 0x1FE;
+        if (r >= 0xE0 && r < 0xF0) {
+            int p = (r - 0xE0) / 4;
+            if (r & 2) bpl[p] = (bpl[p] & 0xFFFF0000u) | v;
+            else bpl[p] = (bpl[p] & 0xFFFFu) | ((uint32_t)v << 16);
+        } else if (r >= 0x180 && r < 0x1C0) col[(r - 0x180) / 2] = v;
+        else if (r == 0x108) bplmod[0] = v;
+        else if (r == 0x10A) bplmod[1] = v;
+    }
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    fprintf(f, "P6\n320 200\n255\n");
+    static uint8_t row[320 * 3];
+    for (int y = 0; y < 200; ++y) {
+        for (int x = 0; x < 320; ++x) {
+            int ci = 0;
+            for (int p = 0; p < 4; ++p) {
+                int mod = (int16_t)bplmod[p & 1];
+                uint32_t a = (bpl[p] + (uint32_t)(y * (40 + mod)) + (uint32_t)(x >> 3)) & 0x7FFFF;
+                if (mem[a] & (0x80 >> (x & 7))) ci |= 1 << p;
+            }
+            uint16_t c = col[ci];
+            row[x * 3] = (uint8_t)(((c >> 8) & 15) * 17);
+            row[x * 3 + 1] = (uint8_t)(((c >> 4) & 15) * 17);
+            row[x * 3 + 2] = (uint8_t)((c & 15) * 17);
+        }
+        fwrite(row, 1, sizeof row, f);
+    }
+    fclose(f);
+}
+
 static void custom_write(uint32_t off, uint16_t v) {
     off &= 0x1FE;
+    if (off >= 0x40 && off < 0x80) {
+        bltreg[(off - 0x40) / 2] = v;
+        if (off == 0x58 && blit_f) blit_log();
+        if (off == 0x58 && blit_on) blit_run();
+    }
+    if (off >= 0x180 && off < 0x1C0) colors[(off - 0x180) / 2] = v;
+    if (off == 0x080) cop1lc = (cop1lc & 0xFFFF) | ((uint32_t)v << 16);
+    if (off == 0x082) cop1lc = (cop1lc & 0xFFFF0000u) | v;
+    if (off == 0x108) bplmod[0] = v;
+    if (off == 0x10A) bplmod[1] = v;
     switch (off) {
         case DMACON: setclr(&dmacon, v); dmacon &= 0x07FF; break;
         case INTENA: setclr(&intena, v); intena &= 0x7FFF; update_irq(); break;
@@ -328,6 +458,22 @@ static uint8_t amiga_view(uint32_t a) {
     return mem[a];
 }
 
+// Inventario de accesos al hardware (--hw FICHERO): instrucción, registro, lectura/escritura, tamaño.
+typedef struct { uint32_t pc, reg; int sector; char kind; uint8_t size; uint32_t n; } HwUse;
+static HwUse hwu[4096];
+static int nhwu;
+static int hw_on;
+static uint32_t cur_sector_loaded;
+static void hw_note(uint32_t a, char kind, int size) {
+    if (!hw_on) return;
+    uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC) & 0xFFFFFF;
+    int sec = pc >= 0x54E00 && pc < 0x80000 ? (int)cur_sector_loaded : -1;
+    a &= 0xFFFFFF;
+    for (int i = 0; i < nhwu; ++i)
+        if (hwu[i].pc == pc && hwu[i].reg == a && hwu[i].kind == kind && hwu[i].sector == sec) { ++hwu[i].n; return; }
+    if (nhwu < 4096) hwu[nhwu++] = (HwUse){pc, a, sec, kind, (uint8_t)size, 1};
+}
+
 static uint8_t rd8(uint32_t a0) {
     uint32_t a = map_addr(a0);
     // lectura que depende del espejo de los 512 KB de chip (un puntero que se pasa de $80000): rango "M"
@@ -348,6 +494,7 @@ static uint8_t rd8(uint32_t a0) {
     if (acc_on && !md_mode && a >= 0x400 && a < 0x80000) { pcr_note(a, 'R'); code_read_note(a); }
     return mem[a];
 hw:
+    hw_note(a, 'R', 1);
     if ((a & 0xFF0000) == 0xBF0000) return cia_read(a);
     {
         uint16_t w = custom_read(a);
@@ -374,6 +521,7 @@ static void wr8(uint32_t a0, uint8_t v) {
     mem[a] = v;
     return;
 hw:
+    hw_note(a, 'W', 1);
     if ((a & 0xFF0000) == 0xBF0000) cia_write(a, v);
     else custom_write(a, (uint16_t)((v << 8) | v));
 }
@@ -381,7 +529,7 @@ hw:
 unsigned int m68k_read_memory_8(unsigned int a) { return rd8(a); }
 unsigned int m68k_read_memory_16(unsigned int a) {
     uint32_t m = map_addr(a);
-    if ((m & 0xFFF000) == 0xDFF000) return custom_read(m);
+    if ((m & 0xFFF000) == 0xDFF000) { hw_note(m, 'R', 2); return custom_read(m); }
     return (rd8(a) << 8) | rd8(a + 1);
 }
 static void ptr_check(uint32_t a, uint32_t v) {
@@ -406,7 +554,7 @@ unsigned int m68k_read_memory_32(unsigned int a) {
 void m68k_write_memory_8(unsigned int a, unsigned int v) { wr8(a, (uint8_t)v); }
 void m68k_write_memory_16(unsigned int a, unsigned int v) {
     uint32_t m = map_addr(a);
-    if ((m & 0xFFF000) == 0xDFF000) { custom_write(m, (uint16_t)v); return; }
+    if ((m & 0xFFF000) == 0xDFF000) { hw_note(m, 'W', 2); custom_write(m, (uint16_t)v); return; }
     wr8(a, (uint8_t)(v >> 8));
     wr8(a + 1, (uint8_t)v);
 }
@@ -485,7 +633,6 @@ static int ncargas;
 
 static uint8_t* disc2;
 static size_t disc2_len;
-static uint64_t steps;
 static uint32_t loads_done;
 
 static void do_rts(void) {
@@ -510,6 +657,7 @@ static void disk_load(void) {
         do_rts();
         return;
     }
+    if (dest == MOD_BASE) cur_sector_loaded = sector;
     if (!md_mode) {
         if (dest == MOD_BASE && acc_on) {
             cur_mod = -1;
@@ -825,6 +973,11 @@ int main(int argc, char** argv) {
     const char* vol_file[64];
     int nvol = 0;
     uint32_t vol_every = 0;
+    const char* hw_file = NULL;
+    uint32_t cap_frame[256], cap_every = 0;
+    const char* cap_file[256];
+    const char* cap_prefix = NULL;
+    int ncap = 0;
     const char* vol_prefix = NULL;
     int64_t frames_arg = -1;
     for (int i = 1; i < argc; ++i) {
@@ -844,6 +997,26 @@ int main(int argc, char** argv) {
             watch_lo = (uint32_t)strtoul(argv[i + 1], NULL, 16);
             watch_hi = (uint32_t)strtoul(argv[i + 2], NULL, 16);
             i += 2;
+        }
+        else if (!strcmp(argv[i], "--blits") && i + 1 < argc) blit_f = fopen(argv[++i], "w");
+        else if (!strcmp(argv[i], "--hw") && i + 1 < argc) { hw_file = argv[++i]; hw_on = 1; }
+        else if (!strcmp(argv[i], "--capturar") && i + 1 < argc && ncap < 256) {
+            char* sp = argv[++i];
+            char* colon = strchr(sp, ':');
+            if (!colon) continue;
+            *colon = 0;
+            cap_frame[ncap] = (uint32_t)atoi(sp);
+            cap_file[ncap++] = colon + 1;
+            blit_on = 1;
+        }
+        else if (!strcmp(argv[i], "--capturar-cada") && i + 1 < argc) {
+            char* sp = argv[++i];
+            char* colon = strchr(sp, ':');
+            if (!colon) continue;
+            *colon = 0;
+            cap_every = (uint32_t)atoi(sp);
+            cap_prefix = colon + 1;
+            blit_on = 1;
         }
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames_arg = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--volcar-pasos") && i + 1 < argc) {
@@ -925,6 +1098,13 @@ int main(int argc, char** argv) {
                     m68k_get_reg(NULL, M68K_REG_PC), peek_game(0xE04, 2));
         for (int i = 0; i < nvol; ++i)
             if (vol_frame[i] == f) dump_view(vol_file[i]);
+        for (int i = 0; i < ncap; ++i)
+            if (cap_frame[i] == f) capture_ppm(cap_file[i]);
+        if (cap_every && f > 0 && f % cap_every == 0) {
+            char path[1100];
+            snprintf(path, sizeof path, "%s_%05u.ppm", cap_prefix, f);
+            capture_ppm(path);
+        }
         if (vol_every && f > 0 && f % vol_every == 0) {
             char path[1100];
             snprintf(path, sizeof path, "%s_%u.bin", vol_prefix, f);
@@ -946,6 +1126,14 @@ int main(int argc, char** argv) {
         printf("  vigilar %c pc=%06X %06X-%06X veces=%u frames %u-%u\n", watches[i].kind, watches[i].pc, watches[i].lo,
                watches[i].hi, watches[i].n, watches[i].f0, watches[i].f1);
     if (reg_f) fclose(reg_f);
+    if (hw_file) {
+        FILE* hf = fopen(hw_file, "w");
+        if (hf) {
+            for (int i = 0; i < nhwu; ++i)
+                fprintf(hf, "%c %06X %d %06X %u %u\n", hwu[i].kind, hwu[i].pc, hwu[i].sector, hwu[i].reg, hwu[i].size, hwu[i].n);
+            fclose(hf);
+        }
+    }
     if (accesos) {
         FILE* f = fopen(accesos, "wb");
         if (f) { fwrite(acc, 1, sizeof acc, f); fclose(f); }
