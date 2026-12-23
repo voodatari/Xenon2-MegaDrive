@@ -1,0 +1,934 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Banco de lógica de Xenon 2: el código 68000 del juego corriendo en el núcleo Musashi con un Amiga mínimo
+// (VBL, posición del haz, mando, teclado por la CIA-A, blitter siempre libre) y el cargador de disco sustituido.
+//
+// Dos modos:
+//   amiga  la imagen original game_0400.bin en $400, los módulos de nivel donde los carga el juego ($54E00).
+//   md     una imagen reubicada con la distribución de memoria de la Mega Drive: ROM de solo lectura en
+//          $000000-$3FFFFF, RAM en $FF0000-$FFFFFF. Toda escritura en ROM, toda lectura de una zona "envenenada"
+//          (memoria que el juego usaba como RAM y que se ha movido) y todo acceso fuera de mapa se registra.
+// El hardware del Amiga se sigue atendiendo en $DFFxxx/$BFxxxx en los dos modos: el banco compara la lógica,
+// no el vídeo ni el sonido.
+//
+// Uso: banco --modo amiga|md --assets DIR [--rom FICHERO] [--mapa FICHERO] [--guion FICHERO] [--frames N]
+//            [--registrar-pcs F0 F1 FICHERO]  (frame, línea*1000+ciclo, pc de cada instrucción)
+//            [--volcar FRAME:FICHERO]... [--volcar-cada N:PREFIJO] [--volcar-pasos K:PREFIJO] [--registro FICHERO] [--accesos FICHERO]
+//            [--vigilar LO HI]
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "m68k.h"
+
+enum { MEMSZ = 0x1000000 };
+static uint8_t mem[MEMSZ];
+static uint8_t flags[MEMSZ]; // modo md: F_R lectura válida, F_W escritura válida
+enum { F_R = 1, F_W = 2, F_S = 4 }; // F_S: pantalla del Amiga (permitida en el banco, se apunta quién la toca)
+static int md_mode;
+// Mapa de accesos de la vista Amiga (modo amiga): bit 0 escrito, 1 leído como dato, 2 leído relativo al PC,
+// 3 ejecutado (palabras de instrucción), 4 cargado del disco.
+static uint8_t acc[0x80000];
+enum { A_W = 1, A_R = 2, A_P = 4, A_X = 8, A_L = 16, A_PTR = 32, A_I = 64 }; // A_I: aquí empezó una instrucción ejecutada
+// A_PTR: una lectura larga empezó aquí, devolvió el valor original de la imagen y parece una dirección ($400-$80000).
+static uint8_t orig[0x80000]; // contenido de la imagen tal como se cargó (juego y último módulo)
+static uint32_t ptr_pc[0x80000];            // instrucción que leyó el puntero (vista Amiga, residente)
+static uint32_t* mod_ptr_pc[8];             // lo mismo por módulo
+static int acc_on;
+// El mismo mapa para la zona de módulos ($54E00-$7FFFF), uno por módulo (sector de inicio en el disco 2).
+enum { MOD_BASE = 0x54E00, MOD_LEN = 0x80000 - 0x54E00, MAX_MODS = 8 };
+static uint32_t mod_sector[MAX_MODS];
+static uint8_t* mod_acc[MAX_MODS];
+static int nmods, cur_mod = -1;
+static inline void acc_mark(uint32_t a, uint8_t bit) {
+    acc[a] |= bit;
+    if (cur_mod >= 0 && a >= MOD_BASE) mod_acc[cur_mod][a - MOD_BASE] |= bit;
+}
+// Rangos de datos por instrucción (modo amiga, con --accesos): para cada (módulo activo, pc, lectura/escritura) la
+// primera y la última dirección tocadas. Sirve para ampliar las islas de variables a las tablas enteras.
+typedef struct { uint32_t key_pc; int16_t mod; char kind; uint32_t lo, hi; } PcRange;
+enum { PCR_SIZE = 1 << 16 };
+static PcRange pcr[PCR_SIZE];
+static int npcr;
+static void pcr_note(uint32_t a, char kind) {
+    uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC) & 0xFFFFFF;
+    int16_t mod = (int16_t)(a >= MOD_BASE ? cur_mod : -1);
+    uint32_t h = (pc * 2654435761u ^ (uint32_t)(mod + 1) * 40503u ^ (uint32_t)kind) & (PCR_SIZE - 1);
+    for (;;) {
+        PcRange* e = &pcr[h];
+        if (!e->kind) {
+            if (npcr >= PCR_SIZE - 16) return;
+            *e = (PcRange){pc, mod, kind, a, a};
+            ++npcr;
+            return;
+        }
+        if (e->key_pc == pc && e->mod == mod && e->kind == kind) {
+            if (a < e->lo) e->lo = a;
+            if (a > e->hi) e->hi = a;
+            return;
+        }
+        h = (h + 1) & (PCR_SIZE - 1);
+    }
+}
+// Lectura como dato de un byte que ya se ha ejecutado como instrucción (tablas que se salen por delante y leen código):
+// esos bytes tienen que seguir siendo los originales aunque la instrucción se reubique. Rango "C" por instrucción.
+static void code_read_note(uint32_t a) {
+    if (a < 0x400 || a >= 0x80000) return;
+    int x = (a >= MOD_BASE && cur_mod >= 0) ? (mod_acc[cur_mod][a - MOD_BASE] & A_X) : (acc[a] & A_X);
+    if (x) pcr_note(a, 'C');
+}
+// Vigilancia: qué instrucciones leen/escriben en [watch_lo, watch_hi) (dirección de la vista Amiga).
+typedef struct { uint32_t pc, lo, hi, n; char kind; uint32_t f0, f1; } Watch;
+static uint32_t frame_no;
+static Watch watches[4096];
+static int nwatch;
+static uint32_t watch_lo = 1, watch_hi = 0;
+static void watch_note(uint32_t a, char kind) {
+    uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC);
+    for (int i = 0; i < nwatch; ++i)
+        if (watches[i].pc == pc && watches[i].kind == kind) {
+            if (a < watches[i].lo) watches[i].lo = a;
+            if (a > watches[i].hi) watches[i].hi = a;
+            ++watches[i].n;
+            watches[i].f1 = frame_no;
+            return;
+        }
+    if (nwatch < 4096) watches[nwatch++] = (Watch){pc, a, a, 1, kind, frame_no, frame_no};
+}
+
+// --------------------------------------------------------------------------------------------------------------
+// Errores de acceso (modo md) y avisos
+
+typedef struct {
+    uint32_t pc, addr;
+    char kind;
+    uint32_t count, first_frame;
+} AccErr;
+enum { MAX_ERR = 8192 };
+static AccErr errs[MAX_ERR];
+static int nerrs;
+static uint64_t total_errs;
+
+static uint32_t cur_ppc(void) { return m68k_get_reg(NULL, M68K_REG_PPC); }
+
+typedef struct { uint32_t pc, lo, hi, n; char kind; } ScrAcc;
+static ScrAcc scr[4096];
+static int nscr;
+static void note_screen(char kind, uint32_t addr) {
+    uint32_t pc = cur_ppc();
+    for (int i = 0; i < nscr; ++i)
+        if (scr[i].pc == pc && scr[i].kind == kind) {
+            if (addr < scr[i].lo) scr[i].lo = addr;
+            if (addr > scr[i].hi) scr[i].hi = addr;
+            ++scr[i].n;
+            return;
+        }
+    if (nscr < 4096) scr[nscr++] = (ScrAcc){pc, addr, addr, 1, kind};
+}
+
+static uint64_t max_errs = 200000;
+static void note_err(char kind, uint32_t addr) {
+    uint32_t pc = cur_ppc();
+    ++total_errs;
+    if (total_errs > max_errs) { m68k_end_timeslice(); return; }
+    for (int i = 0; i < nerrs; ++i)
+        if (errs[i].pc == pc && errs[i].addr == addr && errs[i].kind == kind) {
+            ++errs[i].count;
+            return;
+        }
+    if (nerrs < MAX_ERR)
+        errs[nerrs++] = (AccErr){pc, addr, kind, 1, frame_no};
+}
+
+// --------------------------------------------------------------------------------------------------------------
+// Amiga mínimo
+
+enum {
+    DMACONR = 0x002, VPOSR = 0x004, VHPOSR = 0x006, JOY0DAT = 0x00A, JOY1DAT = 0x00C, CLXDAT = 0x00E,
+    ADKCONR = 0x010, POTGOR = 0x016, SERDATR = 0x018, INTENAR = 0x01C, INTREQR = 0x01E,
+    DMACON = 0x096, INTENA = 0x09A, INTREQ = 0x09C, ADKCON = 0x09E
+};
+enum { LINES = 313, CYC_LINE = 454 }; // PAL: 227 ciclos de color por línea = 454 ciclos de CPU
+
+static uint16_t intena, intreq, dmacon, adkcon, joy1dat;
+static int fire1;
+static int cur_line;
+static int line_used;      // ciclos efectivos ya hechos en la línea antes de la llamada actual a m68k_execute
+static int refund_line;    // ciclos devueltos (trampolines del modo md) dentro de la llamada actual
+static uint64_t unk_hw_reads, unk_hw_writes;
+
+// CIA-A: solo lo que usa el juego (puerto A, SDR del teclado, ICR, CRA).
+static uint8_t cia_icr_data, cia_icr_mask, cia_sdr, cia_cra;
+static int kb_wait_hs, kb_hs_seen, kb_wait_lines, kb_cooldown;
+static uint8_t key_queue[64];
+static int kq_head, kq_tail;
+
+static void update_irq(void) {
+    int level = 0;
+    if (intena & 0x4000) {
+        uint16_t p = intena & intreq & 0x3FFF;
+        if (p & 0x2000) level = 6;
+        else if (p & 0x1800) level = 5;
+        else if (p & 0x0780) level = 4;
+        else if (p & 0x0070) level = 3;
+        else if (p & 0x0008) level = 2;
+        else if (p & 0x0007) level = 1;
+    }
+    m68k_set_irq(level);
+}
+
+static void sync_cia_irq(void) {
+    if (cia_icr_data & cia_icr_mask & 0x1F) {
+        intreq |= 0x0008;
+        update_irq();
+    }
+}
+
+static int beam_line(int* h) {
+    int c = line_used + m68k_cycles_run() - refund_line;
+    int hp = c / 2;
+    if (hp > 226) hp = 226;
+    *h = hp;
+    return cur_line;
+}
+
+static uint16_t custom_read(uint32_t off) {
+    off &= 0x1FE;
+    int h, l;
+    switch (off) {
+        case DMACONR: return dmacon & ~0x6000; // BBUSY y BZERO a 0: el blitter siempre ha terminado
+        case VPOSR: l = beam_line(&h); return (uint16_t)(0x8000 | ((l >> 8) & 1));
+        case VHPOSR: l = beam_line(&h); return (uint16_t)(((l & 0xFF) << 8) | (h & 0xFF));
+        case JOY0DAT: return 0;
+        case JOY1DAT: return joy1dat;
+        case CLXDAT: return 0x8000;
+        case ADKCONR: return adkcon;
+        case POTGOR: return 0xFF00;
+        case SERDATR: return 0x3000;
+        case INTENAR: return intena;
+        case INTREQR: return intreq;
+        default: ++unk_hw_reads; return 0;
+    }
+}
+
+static void setclr(uint16_t* r, uint16_t v) {
+    if (v & 0x8000) *r |= v & 0x7FFF;
+    else *r &= ~v;
+}
+
+static void custom_write(uint32_t off, uint16_t v) {
+    off &= 0x1FE;
+    switch (off) {
+        case DMACON: setclr(&dmacon, v); dmacon &= 0x07FF; break;
+        case INTENA: setclr(&intena, v); intena &= 0x7FFF; update_irq(); break;
+        case INTREQ: setclr(&intreq, v); intreq &= 0x7FFF; sync_cia_irq(); update_irq(); break;
+        case ADKCON: setclr(&adkcon, v); adkcon &= 0x7FFF; break;
+        default: break; // vídeo, copper, blitter, audio: sin efecto en la lógica
+    }
+}
+
+static uint8_t cia_read(uint32_t addr) {
+    int r = (addr >> 8) & 15;
+    if ((addr & 1) && !(addr & 0x1000)) { // CIA-A
+        switch (r) {
+            case 0: return (uint8_t)(0x7F | (fire1 ? 0 : 0x80)) & ~0x01; // PRA: botón del puerto 2 en el bit 7
+            case 12: return cia_sdr;
+            case 13: {
+                uint8_t v = cia_icr_data;
+                if (v & cia_icr_mask & 0x1F) v |= 0x80;
+                cia_icr_data = 0;
+                return v;
+            }
+            case 14: return cia_cra;
+            default: ++unk_hw_reads; return 0xFF;
+        }
+    }
+    if (!(addr & 1) && !(addr & 0x2000)) { // CIA-B
+        if (r == 13) return 0;
+        ++unk_hw_reads;
+        return 0xFF;
+    }
+    ++unk_hw_reads;
+    return 0xFF;
+}
+
+static void cia_write(uint32_t addr, uint8_t v) {
+    int r = (addr >> 8) & 15;
+    if ((addr & 1) && !(addr & 0x1000)) {
+        if (r == 13) {
+            if (v & 0x80) cia_icr_mask |= v & 0x1F;
+            else cia_icr_mask &= ~v;
+            sync_cia_irq();
+        } else if (r == 14) {
+            int before = cia_cra & 0x40;
+            cia_cra = v;
+            if (before && !(v & 0x40) && kb_wait_hs) kb_hs_seen = 1; // acuse del teclado: SPMODE alto y luego bajo
+        }
+    }
+}
+
+static void key_event(uint8_t code, int released) {
+    int next = (kq_tail + 1) & 63;
+    if (next == kq_head) return;
+    key_queue[kq_tail] = (uint8_t)((code & 0x7F) | (released ? 0x80 : 0));
+    kq_tail = next;
+}
+
+static void keyboard_step(void) {
+    if (kb_cooldown > 0) { --kb_cooldown; return; }
+    if (kb_wait_hs) {
+        if (kb_hs_seen || ++kb_wait_lines > LINES * 10) { kb_wait_hs = 0; kb_hs_seen = 0; kb_cooldown = 2; }
+        return;
+    }
+    if (kq_head == kq_tail) return;
+    uint8_t code = key_queue[kq_head];
+    kq_head = (kq_head + 1) & 63;
+    cia_sdr = (uint8_t)~((code << 1) | (code >> 7));
+    cia_icr_data |= 0x08;
+    kb_wait_hs = 1;
+    kb_wait_lines = 0;
+    sync_cia_irq();
+}
+
+// --------------------------------------------------------------------------------------------------------------
+// Bus
+
+static inline int is_hw(uint32_t a) { return (a & 0xFFF000) == 0xDFF000 || (a & 0xFF0000) == 0xBF0000; }
+
+static inline uint32_t map_addr(uint32_t a) {
+    a &= 0xFFFFFF;
+    if (!md_mode && a < 0x200000) return a & 0x7FFFF; // 512 KB de chip con sus espejos
+    return a;
+}
+
+static uint8_t rd8(uint32_t a0) {
+    uint32_t a = map_addr(a0);
+    if (md_mode && a < 0x400) a += 0xFF8000; // vectores de excepción: los que el juego escribió en la RAM sombra
+    if (md_mode && !(flags[a] & F_R)) {
+        if (is_hw(a)) goto hw;
+        note_err('R', a);
+    } else if (md_mode && (flags[a] & F_S)) {
+        note_screen('R', a);
+    } else if (!md_mode && a >= 0x80000) {
+        if (is_hw(a)) goto hw;
+        note_err('R', a);
+    }
+    if (acc_on && !md_mode) acc_mark(a, A_R);
+    if (a >= watch_lo && a < watch_hi) watch_note(a, 'R');
+    if (acc_on && !md_mode && a >= 0x400 && a < 0x80000) { pcr_note(a, 'R'); code_read_note(a); }
+    return mem[a];
+hw:
+    if ((a & 0xFF0000) == 0xBF0000) return cia_read(a);
+    {
+        uint16_t w = custom_read(a);
+        return (a & 1) ? (uint8_t)w : (uint8_t)(w >> 8);
+    }
+}
+
+static void wr8(uint32_t a0, uint8_t v) {
+    uint32_t a = map_addr(a0);
+    if (md_mode && !(flags[a] & F_W)) {
+        if (is_hw(a)) goto hw;
+        note_err('W', a);
+        return; // la ROM no cambia
+    } else if (md_mode && (flags[a] & F_S)) {
+        note_screen('W', a);
+    } else if (!md_mode && a >= 0x80000) {
+        if (is_hw(a)) goto hw;
+        note_err('W', a);
+        return;
+    }
+    if (acc_on && !md_mode) acc_mark(a, A_W);
+    if (a >= watch_lo && a < watch_hi) watch_note(a, 'W');
+    if (acc_on && !md_mode && a >= 0x400 && a < 0x80000) pcr_note(a, 'W');
+    mem[a] = v;
+    return;
+hw:
+    if ((a & 0xFF0000) == 0xBF0000) cia_write(a, v);
+    else custom_write(a, (uint16_t)((v << 8) | v));
+}
+
+unsigned int m68k_read_memory_8(unsigned int a) { return rd8(a); }
+unsigned int m68k_read_memory_16(unsigned int a) {
+    uint32_t m = map_addr(a);
+    if ((m & 0xFFF000) == 0xDFF000) return custom_read(m);
+    return (rd8(a) << 8) | rd8(a + 1);
+}
+static void ptr_check(uint32_t a, uint32_t v) {
+    if (!acc_on || md_mode) return;
+    uint32_t m = map_addr(a);
+    if (m + 3 >= 0x80000) return;
+    uint32_t t = v & 0xFFFFFF;
+    if (t < 0x400 || t > 0x80000) return;
+    uint32_t o = ((uint32_t)orig[m] << 24) | (orig[m + 1] << 16) | (orig[m + 2] << 8) | orig[m + 3];
+    if (o == v) {
+        acc_mark(m, A_PTR);
+        uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC);
+        if (m >= MOD_BASE && cur_mod >= 0) mod_ptr_pc[cur_mod][m - MOD_BASE] = pc;
+        else ptr_pc[m] = pc;
+    }
+}
+unsigned int m68k_read_memory_32(unsigned int a) {
+    uint32_t v = (m68k_read_memory_16(a) << 16) | m68k_read_memory_16(a + 2);
+    ptr_check(a, v);
+    return v;
+}
+void m68k_write_memory_8(unsigned int a, unsigned int v) { wr8(a, (uint8_t)v); }
+void m68k_write_memory_16(unsigned int a, unsigned int v) {
+    uint32_t m = map_addr(a);
+    if ((m & 0xFFF000) == 0xDFF000) { custom_write(m, (uint16_t)v); return; }
+    wr8(a, (uint8_t)(v >> 8));
+    wr8(a + 1, (uint8_t)v);
+}
+void m68k_write_memory_32(unsigned int a, unsigned int v) {
+    m68k_write_memory_16(a, v >> 16);
+    m68k_write_memory_16(a + 2, v & 0xFFFF);
+}
+static uint8_t rd_prog8(uint32_t a0, uint8_t bit) {
+    uint32_t a = map_addr(a0);
+    if (md_mode ? !(flags[a] & F_R) : a >= 0x80000) note_err(bit == A_X ? 'X' : 'P', a);
+    else if (acc_on && !md_mode) {
+        if (bit == A_P) code_read_note(a);
+        acc_mark(a, bit);
+    }
+    return mem[a];
+}
+unsigned int m68k_read_immediate_16(unsigned int a) { return (rd_prog8(a, A_X) << 8) | rd_prog8(a + 1, A_X); }
+unsigned int m68k_read_immediate_32(unsigned int a) {
+    return (m68k_read_immediate_16(a) << 16) | m68k_read_immediate_16(a + 2);
+}
+unsigned int m68k_read_pcrelative_8(unsigned int a) { return rd_prog8(a, A_P); }
+unsigned int m68k_read_pcrelative_16(unsigned int a) { return (rd_prog8(a, A_P) << 8) | rd_prog8(a + 1, A_P); }
+unsigned int m68k_read_pcrelative_32(unsigned int a) {
+    uint32_t v = (m68k_read_pcrelative_16(a) << 16) | m68k_read_pcrelative_16(a + 2);
+    ptr_check(a, v);
+    return v;
+}
+unsigned int m68k_read_disassembler_8(unsigned int a) { return mem[map_addr(a)]; }
+unsigned int m68k_read_disassembler_16(unsigned int a) { return (mem[map_addr(a)] << 8) | mem[map_addr(a + 1)]; }
+unsigned int m68k_read_disassembler_32(unsigned int a) {
+    return (m68k_read_disassembler_16(a) << 16) | m68k_read_disassembler_16(a + 2);
+}
+
+// Acceso directo sin registro (cargas, guiones, volcados).
+static uint32_t peek(uint32_t a, int size) {
+    uint32_t v = 0;
+    for (int i = 0; i < size; ++i) v = (v << 8) | mem[map_addr(a + i)];
+    return v;
+}
+static void poke(uint32_t a, uint32_t v, int size) {
+    for (int i = size - 1; i >= 0; --i, v >>= 8) mem[map_addr(a + i)] = (uint8_t)v;
+}
+
+// --------------------------------------------------------------------------------------------------------------
+// Mapa de traducción (direcciones del Amiga -> direcciones de la imagen md) y trampolines
+
+typedef struct { uint32_t lo, hi, dst; } Tramo;
+static Tramo tramos[4096];
+static int ntramos;
+static uint8_t trampolin[MEMSZ / 2]; // ciclos a devolver al ejecutar en esta dirección (palabra)
+static uint32_t loader_pc = 0x921A, main_loop_pc = 0x78CE;
+
+// Tramos del módulo cargado (órdenes "carga SECTOR vista LO HI DST"): se cambian en cada carga de módulo y se miran
+// después de los fijos.
+static Tramo vistas[512];
+static int nvistas;
+
+static int traducir(uint32_t a, uint32_t* out) {
+    if (!md_mode) { *out = a; return 1; }
+    for (int i = 0; i < ntramos; ++i)
+        if (a >= tramos[i].lo && a < tramos[i].hi) { *out = tramos[i].dst + (a - tramos[i].lo); return 1; }
+    for (int i = 0; i < nvistas; ++i)
+        if (a >= vistas[i].lo && a < vistas[i].hi) { *out = vistas[i].dst + (a - vistas[i].lo); return 1; }
+    return 0;
+}
+
+// Cargas de disco en modo md: el fichero de mapa dice qué hacer con cada sector de inicio.
+//   bloque SRC DST LEN  copiar LEN bytes de la imagen (ROM) a la RAM
+//   vista LO HI DST     desde esta carga, las direcciones del Amiga [LO,HI) se ven en DST (volcados y guiones)
+//   disco               copiar los sectores pedidos a a0 (que debe ser RAM)
+//   nada
+typedef struct { uint32_t sector; char accion[16]; uint32_t a, b, c; } Carga;
+static Carga cargas[512];
+static int ncargas;
+
+static uint8_t* disc2;
+static size_t disc2_len;
+static uint64_t steps;
+static uint32_t loads_done;
+
+static void do_rts(void) {
+    uint32_t sp = m68k_get_reg(NULL, M68K_REG_A7);
+    uint32_t ret = peek(sp, 4);
+    m68k_set_reg(M68K_REG_A7, sp + 4);
+    m68k_set_reg(M68K_REG_PC, ret & 0xFFFFFF);
+}
+
+static FILE* reg_f;
+
+static void disk_load(void) {
+    uint32_t dest = m68k_get_reg(NULL, M68K_REG_A0) & 0xFFFFFF;
+    uint32_t sector = m68k_get_reg(NULL, M68K_REG_D0) & 0xFFFF;
+    uint32_t count = m68k_get_reg(NULL, M68K_REG_D1) & 0xFFFF;
+    uint32_t sr = m68k_get_reg(NULL, M68K_REG_SR);
+    ++loads_done;
+    if (reg_f) fprintf(reg_f, "carga frame=%u sector=%u n=%u destino=%06X\n", frame_no, sector, count, dest);
+    if (count == 0 || (size_t)(sector + count) * 512 > disc2_len) {
+        m68k_set_reg(M68K_REG_D0, 0xFFFFFFFF);
+        m68k_set_reg(M68K_REG_SR, (sr & ~0x1F) | 0x08);
+        do_rts();
+        return;
+    }
+    if (!md_mode) {
+        if (dest == MOD_BASE && acc_on) {
+            cur_mod = -1;
+            for (int i = 0; i < nmods; ++i)
+                if (mod_sector[i] == sector) cur_mod = i;
+            if (cur_mod < 0 && nmods < MAX_MODS) {
+                cur_mod = nmods++;
+                mod_sector[cur_mod] = sector;
+                mod_acc[cur_mod] = (uint8_t*)calloc(MOD_LEN, 1);
+                mod_ptr_pc[cur_mod] = (uint32_t*)calloc(MOD_LEN, 4);
+            }
+        }
+        for (uint32_t i = 0; i < count * 512; ++i) {
+            mem[map_addr(dest + i)] = disc2[sector * 512 + i];
+            if (map_addr(dest + i) < 0x80000) orig[map_addr(dest + i)] = disc2[sector * 512 + i];
+            if (acc_on) acc_mark(map_addr(dest + i), A_L);
+        }
+        uint32_t last_track = (sector + count - 1) / 11;
+        for (uint32_t i = 0; i < 11 * 512; ++i) mem[map_addr(0x44000 + i)] = disc2[last_track * 11 * 512 + i];
+    } else {
+        int hecho = 0;
+        for (int i = 0; i < ncargas; ++i)
+            if (cargas[i].sector == sector && !strcmp(cargas[i].accion, "vista")) nvistas = 0;
+        for (int i = 0; i < ncargas; ++i) {
+            if (cargas[i].sector != sector) continue;
+            if (!strcmp(cargas[i].accion, "vista")) {
+                if (nvistas < 512) vistas[nvistas++] = (Tramo){cargas[i].a, cargas[i].b, cargas[i].c};
+            } else if (!strcmp(cargas[i].accion, "bloque")) {
+                for (uint32_t k = 0; k < cargas[i].c; ++k) mem[cargas[i].b + k] = mem[cargas[i].a + k];
+            } else if (!strcmp(cargas[i].accion, "disco")) {
+                for (uint32_t k = 0; k < count * 512; ++k) {
+                    if (!(flags[(dest + k) & 0xFFFFFF] & F_W)) { note_err('L', dest + k); break; }
+                    mem[(dest + k) & 0xFFFFFF] = disc2[sector * 512 + k];
+                }
+            }
+            hecho = 1;
+        }
+        if (!hecho) {
+            fprintf(stderr, "md: carga sin regla sector=%u n=%u destino=%06X (frame %u)\n", sector, count, dest, frame_no);
+            note_err('L', dest);
+        }
+    }
+    m68k_set_reg(M68K_REG_A0, dest + count * 512);
+    m68k_set_reg(M68K_REG_D0, 0);
+    m68k_set_reg(M68K_REG_SR, (sr & ~0x1F) | 0x04);
+    do_rts();
+}
+
+static uint32_t dump_every;
+static const char* dump_prefix;
+static void dump_view(const char* path);
+static uint32_t trace_pc[16], trace_left[16];
+static int ntrace;
+static void trace_regs(uint32_t pc) {
+    printf("traza f=%u pc=%06X sr=%04X", frame_no, pc, m68k_get_reg(NULL, M68K_REG_SR));
+    for (int r = 0; r < 8; ++r) printf(" d%d=%08X", r, m68k_get_reg(NULL, (m68k_register_t)(M68K_REG_D0 + r)));
+    for (int r = 0; r < 8; ++r) printf(" a%d=%08X", r, m68k_get_reg(NULL, (m68k_register_t)(M68K_REG_A0 + r)));
+    uint32_t sp = m68k_get_reg(NULL, M68K_REG_A7);
+    printf(" pila=%08X %08X\n", peek(sp, 4), peek(sp + 4, 4));
+}
+static FILE* tlog;
+static uint32_t tlog_f0, tlog_f1;
+static int tlog_line(void);
+static void instr_hook(unsigned int pc) {
+    pc &= 0xFFFFFF;
+    if (tlog && frame_no >= tlog_f0 && frame_no <= tlog_f1) fprintf(tlog, "%u %d %06X\n", frame_no, tlog_line(), pc);
+    for (int i = 0; i < ntrace; ++i)
+        if (trace_pc[i] == pc && trace_left[i]) { --trace_left[i]; trace_regs(pc); }
+    if (acc_on && !md_mode && map_addr(pc) < 0x80000) acc_mark(map_addr(pc), A_I);
+    if (pc == loader_pc) { disk_load(); return; }
+    if (pc == main_loop_pc) {
+        if (dump_every && steps % dump_every == 0) {
+            char path[1100];
+            snprintf(path, sizeof path, "%s_%05llu.bin", dump_prefix, (unsigned long long)steps);
+            dump_view(path);
+        }
+        ++steps;
+    }
+    if (md_mode && trampolin[pc >> 1]) refund_line += trampolin[pc >> 1];
+}
+
+// --------------------------------------------------------------------------------------------------------------
+// Guion de entrada (formato de tests/replays del port de PC)
+
+typedef struct { uint32_t start, dur; char type; uint8_t dirs; uint32_t a, b, v; int size; } Ev;
+static Ev evs[20000];
+static int nevs;
+static uint32_t total_frames = 3000;
+
+static int parse_size(const char* s, uint32_t* v) {
+    const char* dot = strchr(s, '.');
+    *v = (uint32_t)strtoul(s[0] == '$' ? s + 1 : s, NULL, 16);
+    if (!dot) return 2;
+    return dot[1] == 'b' ? 1 : dot[1] == 'l' ? 4 : 2;
+}
+
+static void load_script(const char* path) {
+    FILE* f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "no puedo abrir %s\n", path); exit(1); }
+    char line[512];
+    uint32_t prev = 0;
+    while (fgets(line, sizeof line, f)) {
+        char* h = strchr(line, '#');
+        if (h) *h = 0;
+        char* tok[16];
+        int n = 0;
+        for (char* t = strtok(line, " \t\r\n"); t && n < 16; t = strtok(NULL, " \t\r\n")) tok[n++] = t;
+        if (!n) continue;
+        if (!strcmp(tok[0], "frames")) { total_frames = (uint32_t)atoi(tok[1]); continue; }
+        uint32_t fr = tok[0][0] == '+' ? prev + (uint32_t)atoi(tok[0] + 1) : (uint32_t)atoi(tok[0]);
+        prev = fr;
+        uint32_t every = 0, until = 0;
+        for (int i = 0; i + 3 < n; ++i)
+            if (!strcmp(tok[i], "every") && !strcmp(tok[i + 2], "until")) {
+                every = (uint32_t)atoi(tok[i + 1]);
+                until = (uint32_t)atoi(tok[i + 3]);
+                n = i;
+                break;
+            }
+        Ev e = {0};
+        e.start = fr;
+        if (!strcmp(tok[1], "fire")) { e.type = 'j'; e.dirs = 16; e.dur = n > 2 ? (uint32_t)atoi(tok[2]) : 3; }
+        else if (!strcmp(tok[1], "joy")) {
+            e.type = 'j';
+            for (const char* c = tok[2]; *c; ++c)
+                e.dirs |= *c == 'U' ? 1 : *c == 'D' ? 2 : *c == 'L' ? 4 : *c == 'R' ? 8 : *c == 'F' ? 16 : 0;
+            e.dur = n > 3 ? (uint32_t)atoi(tok[3]) : 1;
+        } else if (!strcmp(tok[1], "key")) { e.type = 'k'; e.a = (uint32_t)strtoul(tok[2], NULL, 16); e.dur = 1; }
+        else if (!strcmp(tok[1], "poke")) {
+            e.type = 'p';
+            e.a = (uint32_t)strtoul(tok[2][0] == '$' ? tok[2] + 1 : tok[2], NULL, 16);
+            e.size = parse_size(tok[3], &e.v);
+            e.dur = n > 4 ? (uint32_t)atoi(tok[4]) : 1;
+        } else if (!strcmp(tok[1], "pokeobj")) {
+            e.type = 'o';
+            e.a = (uint32_t)strtoul(tok[2][0] == '$' ? tok[2] + 1 : tok[2], NULL, 16);
+            e.b = (uint32_t)strtoul(tok[3][0] == '$' ? tok[3] + 1 : tok[3], NULL, 16);
+            e.size = parse_size(tok[4], &e.v);
+            e.dur = n > 5 ? (uint32_t)atoi(tok[5]) : 1;
+        } else { fprintf(stderr, "linea de guion desconocida: %s\n", tok[1]); continue; }
+        if (every) {
+            for (uint32_t s = fr; s <= until && nevs < 20000; s += every) { e.start = s; evs[nevs++] = e; }
+        } else if (nevs < 20000) evs[nevs++] = e;
+    }
+    fclose(f);
+}
+
+static void poke_game(uint32_t a, uint32_t v, int size) {
+    uint32_t t;
+    if (!traducir(a, &t)) { fprintf(stderr, "poke a %06X sin traducción\n", a); return; }
+    poke(t, v, size);
+}
+
+static uint32_t peek_game(uint32_t a, int size) {
+    uint32_t t;
+    if (!traducir(a, &t)) return 0;
+    return peek(t, size);
+}
+
+static void apply_frame_input(uint32_t f) {
+    uint8_t dirs = 0;
+    for (int i = 0; i < nevs; ++i) {
+        Ev* e = &evs[i];
+        if (e->type == 'k') {
+            if (f == e->start) key_event((uint8_t)e->a, 0);
+            if (f == e->start + 2) key_event((uint8_t)e->a, 1);
+            continue;
+        }
+        if (f < e->start || f >= e->start + e->dur) continue;
+        if (e->type == 'j') dirs |= e->dirs;
+        else if (e->type == 'p') poke_game(e->a, e->v, e->size);
+        else if (e->type == 'o') {
+            // la lista de objetos golpeables: cabeza $B4C, siguiente en +$12, tipo 0 = fin
+            uint32_t o = peek_game(0xB4C, 4) & 0xFFFFFF;
+            // el puntero a los gráficos que se busca, tal como queda en la imagen en curso (en modo md, reubicado)
+            uint32_t want = e->a;
+            if (md_mode && !traducir(e->a, &want)) want = e->a;
+            for (int guard = 0; o && guard < 200; ++guard) {
+                uint32_t t = o;   // los punteros ya son de la imagen en curso
+                if (peek(t, 2) == 0) break;
+                if ((peek(t + 0xA, 4) & 0xFFFFFF) == want) poke(t + e->b, e->v, e->size);
+                o = peek(t + 0x12, 4) & 0xFFFFFF;
+            }
+        }
+    }
+    int up = dirs & 1, down = (dirs >> 1) & 1, left = (dirs >> 2) & 1, right = (dirs >> 3) & 1;
+    uint16_t v = 0;
+    if (right) v |= 0x0002;
+    if (left) v |= 0x0200;
+    if (right != down) v |= 0x0001;
+    if (left != up) v |= 0x0100;
+    joy1dat = v;
+    fire1 = (dirs >> 4) & 1;
+}
+
+// --------------------------------------------------------------------------------------------------------------
+// Ejecución
+
+static int cpu_debt;
+
+static int tlog_line(void) { return cur_line * 1000 + line_used + m68k_cycles_run(); }
+static void run_frame(void) {
+    for (cur_line = 0; cur_line < LINES; ++cur_line) {
+        if (cur_line == 0) { intreq |= 0x0020; update_irq(); }
+        keyboard_step();
+        int budget = CYC_LINE - cpu_debt;
+        line_used = 0;
+        while (line_used < budget) {
+            refund_line = 0;
+            int n = m68k_execute(budget - line_used);
+            line_used += n - refund_line;
+        }
+        refund_line = 0;
+        cpu_debt = line_used - budget;
+    }
+    ++frame_no;
+}
+
+// Volcado de la vista "Amiga": 512 KB con lo que el juego ve en cada dirección original (traducida en modo md).
+static void dump_view(const char* path) {
+    FILE* f = fopen(path, "wb");
+    if (!f) { fprintf(stderr, "no puedo escribir %s\n", path); return; }
+    static uint8_t buf[0x80000];
+    for (uint32_t a = 0; a < 0x80000; ++a) {
+        uint32_t t;
+        buf[a] = traducir(a, &t) ? mem[t] : 0xEE;
+    }
+    fwrite(buf, 1, sizeof buf, f);
+    fclose(f);
+}
+
+static uint8_t* read_all(const char* path, size_t* len) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t* p = (uint8_t*)malloc((size_t)n + 1);
+    if (fread(p, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(p); return NULL; }
+    fclose(f);
+    *len = (size_t)n;
+    return p;
+}
+
+// Fichero de mapa del modo md, una orden por línea:
+//   leer LO HI        rango legible (ROM)
+//   escribir LO HI    rango legible y escribible (RAM)
+//   veneno LO HI      rango ilegible (memoria del Amiga movida a otro sitio)
+//   tramo LO HI DST   traducción de direcciones del Amiga [LO,HI) -> DST (pokes y volcados)
+//   trampolin PC CICLOS
+//   carga SECTOR ACCION [A B C]   (ver Carga)
+//   init SRC DST LEN   copiar al arrancar (ROM -> RAM)
+//   cero LO HI
+//   inicio PC SSP
+static uint32_t start_pc = 0x400, start_ssp = 0x435FC;
+
+static void load_map(const char* path) {
+    FILE* f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "no puedo abrir %s\n", path); exit(1); }
+    char line[256], w[32], acc[32];
+    unsigned long a, b, c;
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#') continue;
+        if (sscanf(line, "%31s", w) != 1) continue;
+        if (!strcmp(w, "leer") && sscanf(line, "%*s %lx %lx", &a, &b) == 2) {
+            for (unsigned long i = a; i < b; ++i) flags[i] = F_R;
+        } else if (!strcmp(w, "escribir") && sscanf(line, "%*s %lx %lx", &a, &b) == 2) {
+            for (unsigned long i = a; i < b; ++i) flags[i] = F_R | F_W;
+        } else if (!strcmp(w, "pantalla") && sscanf(line, "%*s %lx %lx", &a, &b) == 2) {
+            for (unsigned long i = a; i < b; ++i) flags[i] = F_R | F_W | F_S;
+        } else if (!strcmp(w, "veneno") && sscanf(line, "%*s %lx %lx", &a, &b) == 2) {
+            for (unsigned long i = a; i < b; ++i) flags[i] = 0;
+        } else if (!strcmp(w, "tramo") && sscanf(line, "%*s %lx %lx %lx", &a, &b, &c) == 3) {
+            if (ntramos < 4096) tramos[ntramos++] = (Tramo){(uint32_t)a, (uint32_t)b, (uint32_t)c};
+        } else if (!strcmp(w, "trampolin") && sscanf(line, "%*s %lx %lu", &a, &b) == 2) {
+            trampolin[a >> 1] = (uint8_t)b;
+        } else if (!strcmp(w, "carga") && sscanf(line, "%*s %lu %31s", &a, acc) == 2) {
+            if (ncargas < 512) {
+                Carga* cg = &cargas[ncargas++];
+                memset(cg, 0, sizeof *cg);
+                cg->sector = (uint32_t)a;
+                snprintf(cg->accion, sizeof cg->accion, "%s", acc);
+                unsigned long x = 0, y = 0, z = 0;
+                if (sscanf(line, "%*s %*s %*s %lx %lx %lx", &x, &y, &z) == 3) { cg->a = (uint32_t)x; cg->b = (uint32_t)y; cg->c = (uint32_t)z; }
+            }
+        } else if (!strcmp(w, "init") && sscanf(line, "%*s %lx %lx %lx", &a, &b, &c) == 3) {
+            for (unsigned long k = 0; k < c; ++k) mem[b + k] = mem[a + k];
+        } else if (!strcmp(w, "cero") && sscanf(line, "%*s %lx %lx", &a, &b) == 2) {
+            for (unsigned long k = a; k < b; ++k) mem[k] = 0;
+        } else if (!strcmp(w, "inicio") && sscanf(line, "%*s %lx %lx", &a, &b) == 2) {
+            start_pc = (uint32_t)a;
+            start_ssp = (uint32_t)b;
+        }
+    }
+    fclose(f);
+}
+
+int main(int argc, char** argv) {
+    const char *assets = NULL, *rom = NULL, *mapa = NULL, *guion = NULL, *registro = NULL, *accesos = NULL;
+    uint32_t vol_frame[64];
+    const char* vol_file[64];
+    int nvol = 0;
+    uint32_t vol_every = 0;
+    const char* vol_prefix = NULL;
+    int64_t frames_arg = -1;
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--modo") && i + 1 < argc) md_mode = !strcmp(argv[++i], "md");
+        else if (!strcmp(argv[i], "--assets") && i + 1 < argc) assets = argv[++i];
+        else if (!strcmp(argv[i], "--rom") && i + 1 < argc) rom = argv[++i];
+        else if (!strcmp(argv[i], "--mapa") && i + 1 < argc) mapa = argv[++i];
+        else if (!strcmp(argv[i], "--guion") && i + 1 < argc) guion = argv[++i];
+        else if (!strcmp(argv[i], "--registro") && i + 1 < argc) registro = argv[++i];
+        else if (!strcmp(argv[i], "--accesos") && i + 1 < argc) { accesos = argv[++i]; acc_on = 1; }
+        else if (!strcmp(argv[i], "--traza") && i + 2 < argc && ntrace < 16) {
+            trace_pc[ntrace] = (uint32_t)strtoul(argv[i + 1], NULL, 16);
+            trace_left[ntrace++] = (uint32_t)atoi(argv[i + 2]);
+            i += 2;
+        }
+        else if (!strcmp(argv[i], "--vigilar") && i + 2 < argc) {
+            watch_lo = (uint32_t)strtoul(argv[i + 1], NULL, 16);
+            watch_hi = (uint32_t)strtoul(argv[i + 2], NULL, 16);
+            i += 2;
+        }
+        else if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames_arg = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--volcar-pasos") && i + 1 < argc) {
+            char* sp = argv[++i];
+            char* colon = strchr(sp, ':');
+            if (!colon) continue;
+            *colon = 0;
+            dump_every = (uint32_t)atoi(sp);
+            dump_prefix = colon + 1;
+        }
+        else if (!strcmp(argv[i], "--registrar-pcs") && i + 3 < argc) {
+            tlog_f0 = (uint32_t)atoi(argv[++i]);
+            tlog_f1 = (uint32_t)atoi(argv[++i]);
+            tlog = fopen(argv[++i], "w");
+        }
+        else if (!strcmp(argv[i], "--volcar-cada") && i + 1 < argc) {
+            char* sp = argv[++i];
+            char* colon = strchr(sp, ':');
+            if (!colon) continue;
+            *colon = 0;
+            vol_every = (uint32_t)atoi(sp);
+            vol_prefix = colon + 1;
+        }
+        else if (!strcmp(argv[i], "--volcar") && i + 1 < argc && nvol < 64) {
+            char* s = argv[++i];
+            char* colon = strchr(s, ':');
+            if (!colon) continue;
+            *colon = 0;
+            vol_frame[nvol] = (uint32_t)atoi(s);
+            vol_file[nvol++] = colon + 1;
+        } else { fprintf(stderr, "argumento desconocido: %s\n", argv[i]); return 2; }
+    }
+    if (!assets) { fprintf(stderr, "falta --assets\n"); return 2; }
+    char path[1024];
+    snprintf(path, sizeof path, "%s/disc2.bin", assets);
+    disc2 = read_all(path, &disc2_len);
+    if (!disc2) { fprintf(stderr, "no puedo leer %s\n", path); return 1; }
+    if (!md_mode) {
+        size_t n;
+        snprintf(path, sizeof path, "%s/game_0400.bin", assets);
+        uint8_t* g = read_all(path, &n);
+        if (!g || n != 0x3FC00) { fprintf(stderr, "no puedo leer %s (o no mide $3FC00)\n", path); return 1; }
+        memcpy(mem + 0x400, g, n);
+        memcpy(orig + 0x400, g, n);
+        free(g);
+    } else {
+        if (!rom || !mapa) { fprintf(stderr, "el modo md necesita --rom y --mapa\n"); return 2; }
+        size_t n;
+        uint8_t* r = read_all(rom, &n);
+        if (!r || n > 0x400000) { fprintf(stderr, "no puedo leer %s (o pasa de 4 MB)\n", rom); return 1; }
+        memcpy(mem, r, n);
+        free(r);
+        load_map(mapa);
+    }
+    if (registro) reg_f = fopen(registro, "w");
+    if (guion) load_script(guion);
+    if (frames_arg >= 0) total_frames = (uint32_t)frames_arg;
+
+    m68k_init();
+    m68k_set_cpu_type(M68K_CPU_TYPE_68000);
+    m68k_set_instr_hook_callback(instr_hook);
+    m68k_pulse_reset();
+    m68k_set_reg(M68K_REG_SR, 0x2700);
+    m68k_set_reg(M68K_REG_A7, start_ssp);
+    m68k_set_reg(M68K_REG_SP, start_ssp);
+    m68k_set_reg(M68K_REG_PC, start_pc);
+    total_errs = 0; nerrs = 0; // las lecturas del reinicio (vectores en 0-7) no cuentan
+
+    for (uint32_t f = 0; f < total_frames; ++f) {
+        if (total_errs > max_errs) { printf("parado en el frame %u: demasiados errores\n", f); total_frames = f; break; }
+        apply_frame_input(f);
+        run_frame();
+        if (reg_f)
+            fprintf(reg_f, "f %u pasos %llu pc %06X nivel %u\n", f, (unsigned long long)steps,
+                    m68k_get_reg(NULL, M68K_REG_PC), peek_game(0xE04, 2));
+        for (int i = 0; i < nvol; ++i)
+            if (vol_frame[i] == f) dump_view(vol_file[i]);
+        if (vol_every && f > 0 && f % vol_every == 0) {
+            char path[1100];
+            snprintf(path, sizeof path, "%s_%u.bin", vol_prefix, f);
+            dump_view(path);
+        }
+    }
+    printf("frames %u, pasos de lógica %llu, cargas %u, errores de acceso %llu (%d distintos), hw desconocido L%llu E%llu\n",
+           total_frames, (unsigned long long)steps, loads_done, (unsigned long long)total_errs, nerrs,
+           (unsigned long long)unk_hw_reads, (unsigned long long)unk_hw_writes);
+    for (int i = 0; i < nerrs && i < 200; ++i)
+        printf("  %c pc=%06X dir=%06X veces=%u desde frame %u\n", errs[i].kind, errs[i].pc, errs[i].addr, errs[i].count,
+               errs[i].first_frame);
+    if (nscr) {
+        printf("accesos a las pantallas del Amiga (%d instrucciones):\n", nscr);
+        for (int i = 0; i < nscr; ++i)
+            printf("  pantalla %c pc=%06X %06X-%06X veces=%u\n", scr[i].kind, scr[i].pc, scr[i].lo, scr[i].hi, scr[i].n);
+    }
+    for (int i = 0; i < nwatch; ++i)
+        printf("  vigilar %c pc=%06X %06X-%06X veces=%u frames %u-%u\n", watches[i].kind, watches[i].pc, watches[i].lo,
+               watches[i].hi, watches[i].n, watches[i].f0, watches[i].f1);
+    if (reg_f) fclose(reg_f);
+    if (accesos) {
+        FILE* f = fopen(accesos, "wb");
+        if (f) { fwrite(acc, 1, sizeof acc, f); fclose(f); }
+        {
+            char pr[1100];
+            snprintf(pr, sizeof pr, "%s.rangos", accesos);
+            FILE* fr = fopen(pr, "w");
+            if (fr) {
+                for (int i = 0; i < PCR_SIZE; ++i)
+                    if (pcr[i].kind)
+                        fprintf(fr, "%d %06X %c %06X %06X\n", pcr[i].mod < 0 ? -1 : (int)mod_sector[pcr[i].mod], pcr[i].key_pc,
+                                pcr[i].kind, pcr[i].lo, pcr[i].hi);
+                fclose(fr);
+            }
+        }
+        {
+            char pp[1100];
+            snprintf(pp, sizeof pp, "%s.pc", accesos);
+            f = fopen(pp, "wb");
+            if (f) { fwrite(ptr_pc, 4, 0x80000, f); fclose(f); }
+        }
+        for (int i = 0; i < nmods; ++i) {
+            char mp[1100];
+            snprintf(mp, sizeof mp, "%s.m%u", accesos, mod_sector[i]);
+            f = fopen(mp, "wb");
+            if (f) { fwrite(mod_acc[i], 1, MOD_LEN, f); fclose(f); }
+            snprintf(mp, sizeof mp, "%s.m%u.pc", accesos, mod_sector[i]);
+            f = fopen(mp, "wb");
+            if (f) { fwrite(mod_ptr_pc[i], 4, MOD_LEN, f); fclose(f); }
+        }
+    }
+    return 0;
+}
