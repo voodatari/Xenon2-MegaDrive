@@ -6,7 +6,7 @@ El código residente se queda en $400 (ROM). Lo que el juego usa como RAM se mue
 
   - Amiga $0000-$0E0C (vectores y variables)            -> $FF8000 + dirección (se llega con abs.w: $8xxx.w)
   - islas de variables sueltas del residente             -> huecos de la ventana $FF8000-$FFFFFF (abs.w)
-  - Amiga $3BCAC-$435FC (copia del mapa, objetos, pila)  -> $FF0000
+  - Amiga $3BCAC-$435FC (copia del mapa, objetos, pila)  -> $FF00AC (mismo byte bajo)
   - mapa de trabajo (lo que el módulo copia a $80000-n)  -> un bloque en la ventana alta
   - cabecera del módulo (+0..+$3F, con +4 escribible)    -> copia en RAM; los saltos del residente a la cabecera
                                                             van a trampolines `jmp` en RAM que se rellenan al cargar
@@ -39,7 +39,9 @@ import recomp  # noqa: E402
 SHADOW = 0xFF8000            # ventana alta de la RAM: la alcanza abs.w ($8000-$FFFF con extensión de signo)
 LOW_END = 0xE0C              # Amiga $0-$E0C entera a SHADOW + dirección
 BLOCK_LO, BLOCK_HI = 0x3BCAC, 0x435FC
-BLOCK_DST = 0xFF0000
+# El byte bajo de cada dirección del bloque se conserva: el juego usa a veces la dirección de un objeto como número
+# (nivel 2, $561BC: add.w a0,d0 para elegir un desplazamiento al azar).
+BLOCK_DST = 0xFF0000 | (BLOCK_LO & 0xFF)
 MAP_SIZE = 12360             # el mayor mapa de trabajo (nivel 2: $7CFB8-$80000)
 MAP_END_AMIGA = 0x80000
 MOD_BASE, MOD_END = 0x54E00, 0x80000
@@ -76,6 +78,7 @@ NOT_POINTER_PCS = {
     ("level1", 0x566C4), ("level2", 0x5707A), ("level3", 0x5700A), ("level4", 0x572F4),
     ("level5", 0x57606),  # copia del mapa del nivel a lo alto de la memoria
     ("level2", 0x56B3E), ("level3", 0x56B6A), ("level4", 0x570D6),  # números de tile ($8805880F...)
+    ("level1", 0x55456),  # pareja de tiles $0000,$8821 que se pinta en el mapa
 }
 # Inmediatos que caen en una zona movida pero son números (revisados a mano).
 IMM_NOT_POINTER = set()
@@ -134,6 +137,18 @@ def load_access_maps(d):
         elif len(parts) >= 4 and parts[-1] == "pc" and parts[-3] == "acc" and parts[-2].startswith("m"):
             merge_pc(mods_pc[int(parts[-2][1:])], f.read_bytes())
     return game, mods, game_pc, mods_pc
+
+
+def load_code_reads(d):
+    """[(sector o -1, pc, lo, hi, tipo)] de las instrucciones que leen código como dato (rangos "C" del banco) o que
+    se pasan de $80000 y leen el espejo de la memoria de chip (rangos "M")."""
+    out = set()
+    for f in Path(d).glob("*.acc.rangos"):
+        for line in f.read_text(encoding="ascii").splitlines():
+            m, pc, k, lo, hi = line.split()
+            if k in ("C", "M"):
+                out.add((int(m), int(pc, 16), int(lo, 16), int(hi, 16), k))
+    return sorted(out)
 
 
 def load_pc_ranges(d):
@@ -698,6 +713,23 @@ def main():
     lines.append("tramo %X %X %X" % (MOD_BASE, MOD_BASE + HDR_LEN, layout.hdr_dst))
     for i, slot in enumerate(layout.thunk_slots):
         lines.append("trampolin %X %d" % (layout.thunk_dst + 6 * i, JMP_CYCLES))
+    # Instrucciones del residente que leen código como dato (fallos del original: tablas que se salen). En el banco
+    # leen la memoria del Amiga original; en la consola hay que reescribirlas (ver el informe).
+    code_reads = load_code_reads(args.accesos)
+    map_readers = {pc for m, rs in pc_ranges.items() for pc, k, lo, hi in rs
+                   if k == "R" and lo < MAP_END_AMIGA and hi >= MAP_END_AMIGA - MAP_SIZE}
+    sector_mod = {v: k for k, v in MODULE_SECTOR.items()}
+    orig_pcs = set()
+    for m, pc, lo, hi, k in code_reads:
+        if k == "M" and pc not in map_readers:
+            continue      # p. ej. el fondo lejano leyendo gráficos pasado $80000: solo dibujo, sin efecto en la lógica
+        if pc < 0x40000:
+            orig_pcs.add((pc, pc in map_readers))
+        elif m in sector_mod:
+            n = sector_mod[m]
+            orig_pcs.add((rom_base[n] + pc - MOD_BASE, pc in map_readers))
+    for pc, is_map in sorted(orig_pcs):
+        lines.append("original %X%s" % (pc, " mapa" if is_map else ""))
     # cargas: sector 0 al búfer; cada módulo: cabecera, trampolines e islas
     lines.append("carga 0 disco")
     for n in names[1:]:
@@ -726,6 +758,10 @@ def main():
                                                     for (lo, hi), d in layout.game_islands.items()))
     for n in names[1:]:
         rep.append("islas de %s: %s" % (n, " ".join("$%06X-$%06X" % r for r in mod_islands[n])))
+    rep += ["", "Instrucciones que leen código como dato (pc: rango leído; en la consola hay que tratarlas aparte):"]
+    rep += ["  %s $%06X: %s $%06X-$%06X" % ("residente" if pc < 0x40000 else "módulo (sector %d)" % m if m >= 0 else
+                                            "módulo", pc, "código" if k == "C" else "espejo", lo, hi)
+            for m, pc, lo, hi, k in code_reads]
     rep += [""] + report + [""] + sorted(set(layout.report)) + ["", "Punteros en datos por instrucción lectora:"] + ptr_report
     (out / "informe_reubicacion.txt").write_text("\n".join(rep) + "\n", encoding="utf-8", newline="\n")
     print("\n".join(rep[:6 + len(names)]))

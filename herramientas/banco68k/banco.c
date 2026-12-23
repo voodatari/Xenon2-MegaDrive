@@ -52,7 +52,8 @@ static PcRange pcr[PCR_SIZE];
 static int npcr;
 static void pcr_note(uint32_t a, char kind) {
     uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC) & 0xFFFFFF;
-    int16_t mod = (int16_t)(a >= MOD_BASE ? cur_mod : -1);
+    // R/W: el módulo de la dirección tocada; C y M: el módulo de la instrucción que lee
+    int16_t mod = (int16_t)((kind == 'C' || kind == 'M' ? pc : a) >= MOD_BASE ? cur_mod : -1);
     uint32_t h = (pc * 2654435761u ^ (uint32_t)(mod + 1) * 40503u ^ (uint32_t)kind) & (PCR_SIZE - 1);
     for (;;) {
         PcRange* e = &pcr[h];
@@ -301,8 +302,37 @@ static inline uint32_t map_addr(uint32_t a) {
     return a;
 }
 
+// Modo md: instrucciones cuyas lecturas de datos ven la memoria del Amiga original (orden "original PC" del mapa).
+// Son las que leen código como dato por un fallo del juego (la tabla de velocidades de las estrellas, $22EE): el código
+// reubicado ya no tiene esos bytes. Solo el banco hace esto; en la consola esas rutinas se reescriben.
+static uint32_t orig_pcs[64];
+static uint8_t orig_map[64];   // 1: la instrucción recorre el mapa de trabajo y puede pasarse de su final
+static int norig_pcs, cur_orig;
+static int traducir(uint32_t a, uint32_t* out);
+static int is_orig_pc(void) {
+    uint32_t pc = m68k_get_reg(NULL, M68K_REG_PPC) & 0xFFFFFF;
+    for (int i = 0; i < norig_pcs; ++i)
+        if (orig_pcs[i] == pc) { cur_orig = i; return 1; }
+    return 0;
+}
+static uint32_t map_md, map_lo_amiga;   // el tramo del mapa de trabajo (el que acaba en $80000): RAM y Amiga
+static uint8_t amiga_view(uint32_t a) {
+    uint32_t t;
+    a &= 0xFFFFFF;
+    // pasado el final del mapa, el Amiga sigue por $80000 = $00000 (espejo de los 512 KB de chip)
+    // una instrucción que recorre el mapa: la dirección del Amiga es la del mapa más el mismo desplazamiento, con los
+    // 512 KB de chip repetidos (pasado $80000 se vuelve a $00000; antes del mapa, el final del módulo)
+    if (orig_map[cur_orig] && map_md) a = (map_lo_amiga + ((a - map_md) & 0xFFFFFF)) & 0x7FFFF;
+    if (a < 0x80000 && traducir(a, &t) && t >= 0xFF0000) return mem[t];   // lo que está en la RAM: valor vivo
+    if (a < 0x80000) return orig[a];                                         // lo demás: los bytes originales
+    return mem[a];
+}
+
 static uint8_t rd8(uint32_t a0) {
     uint32_t a = map_addr(a0);
+    // lectura que depende del espejo de los 512 KB de chip (un puntero que se pasa de $80000): rango "M"
+    if (acc_on && !md_mode && (a0 & 0xFFFFFF) >= 0x80000 && (a0 & 0xFFFFFF) < 0x200000) pcr_note(a, 'M');
+    if (md_mode && norig_pcs && a >= 0x400 && is_orig_pc()) return amiga_view(a);   // (no los vectores)
     if (md_mode && a < 0x400) a += 0xFF8000; // vectores de excepción: los que el juego escribió en la RAM sombra
     if (md_mode && !(flags[a] & F_R)) {
         if (is_hw(a)) goto hw;
@@ -386,6 +416,7 @@ void m68k_write_memory_32(unsigned int a, unsigned int v) {
 }
 static uint8_t rd_prog8(uint32_t a0, uint8_t bit) {
     uint32_t a = map_addr(a0);
+    if (md_mode && bit == A_P && norig_pcs && is_orig_pc()) return amiga_view(a);
     if (md_mode ? !(flags[a] & F_R) : a >= 0x80000) note_err(bit == A_X ? 'X' : 'P', a);
     else if (acc_on && !md_mode) {
         if (bit == A_P) code_read_note(a);
@@ -501,7 +532,11 @@ static void disk_load(void) {
     } else {
         int hecho = 0;
         for (int i = 0; i < ncargas; ++i)
-            if (cargas[i].sector == sector && !strcmp(cargas[i].accion, "vista")) nvistas = 0;
+            if (cargas[i].sector == sector && !strcmp(cargas[i].accion, "vista")) {
+                nvistas = 0;
+                for (uint32_t k = 0; k < count * 512 && MOD_BASE + k < 0x80000; ++k) orig[MOD_BASE + k] = disc2[sector * 512 + k];
+                break;
+            }
         for (int i = 0; i < ncargas; ++i) {
             if (cargas[i].sector != sector) continue;
             if (!strcmp(cargas[i].accion, "vista")) {
@@ -679,7 +714,7 @@ static void apply_frame_input(uint32_t f) {
 
 static int cpu_debt;
 
-static int tlog_line(void) { return cur_line * 1000 + line_used + m68k_cycles_run(); }
+static int tlog_line(void) { return cur_line * 1000 + line_used + m68k_cycles_run() - refund_line; }
 static void run_frame(void) {
     for (cur_line = 0; cur_line < LINES; ++cur_line) {
         if (cur_line == 0) { intreq |= 0x0020; update_irq(); }
@@ -728,6 +763,8 @@ static uint8_t* read_all(const char* path, size_t* len) {
 //   escribir LO HI    rango legible y escribible (RAM)
 //   veneno LO HI      rango ilegible (memoria del Amiga movida a otro sitio)
 //   tramo LO HI DST   traducción de direcciones del Amiga [LO,HI) -> DST (pokes y volcados)
+//   original PC [mapa]  las lecturas de datos de esa instrucción ven la memoria del Amiga original ("mapa": recorre
+//                     el mapa de trabajo y lo que hay pasado su final es, en el Amiga, $00000 y siguientes)
 //   trampolin PC CICLOS
 //   carga SECTOR ACCION [A B C]   (ver Carga)
 //   init SRC DST LEN   copiar al arrancar (ROM -> RAM)
@@ -753,6 +790,12 @@ static void load_map(const char* path) {
             for (unsigned long i = a; i < b; ++i) flags[i] = 0;
         } else if (!strcmp(w, "tramo") && sscanf(line, "%*s %lx %lx %lx", &a, &b, &c) == 3) {
             if (ntramos < 4096) tramos[ntramos++] = (Tramo){(uint32_t)a, (uint32_t)b, (uint32_t)c};
+            if (b == 0x80000) { map_md = (uint32_t)c; map_lo_amiga = (uint32_t)a; }
+        } else if (!strcmp(w, "original") && sscanf(line, "%*s %lx", &a) == 1) {
+            if (norig_pcs < 64) {
+                orig_map[norig_pcs] = strstr(line, "mapa") != NULL;
+                orig_pcs[norig_pcs++] = (uint32_t)a;
+            }
         } else if (!strcmp(w, "trampolin") && sscanf(line, "%*s %lx %lu", &a, &b) == 2) {
             trampolin[a >> 1] = (uint8_t)b;
         } else if (!strcmp(w, "carga") && sscanf(line, "%*s %lu %31s", &a, acc) == 2) {
@@ -854,6 +897,10 @@ int main(int argc, char** argv) {
         memcpy(mem, r, n);
         free(r);
         load_map(mapa);
+        snprintf(path, sizeof path, "%s/game_0400.bin", assets);
+        uint8_t* g = read_all(path, &n);
+        if (g && n == 0x3FC00) memcpy(orig + 0x400, g, n);
+        free(g);
     }
     if (registro) reg_f = fopen(registro, "w");
     if (guion) load_script(guion);
