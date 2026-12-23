@@ -16,8 +16,6 @@ eng_cambio: jmp     eng_cambio_c        | $205E move.l $406,d0: cambio de pantal
 eng_espera: jmp     eng_espera_c        | $202E move.l #$7800,d7: el paso está dibujado, empieza la espera
 eng_panel:  jmp     eng_panel_c         | $6C16 lea $19A9E,a2: fondo del marcador tras borrar las pantallas
     .globl  eng_grafico, eng_grafico_destello, eng_bob_detras
-eng_grafico: jmp    eng_grafico_c       | $129A bsr $107E: dibuja el gráfico a0 en d0, d1
-eng_grafico_destello: jmp eng_grafico_destello_c  | $137C lo mismo, en blanco
 eng_bob_detras: jmp eng_bob_detras_c    | $1438 move.w $20(a0),d0: el objeto a0, detrás del decorado
     .globl  eng_marcador_energia, eng_marcador_iconos, eng_marcador_cifra, eng_marcador_inicio
 eng_marcador_energia: jmp eng_marcador_energia_c  | $16C6 sf $A6B
@@ -28,12 +26,53 @@ eng_marcador_inicio: jmp eng_marcador_inicio_c    | $668C tst.w $428
 eng_tiles:  jmp     eng_tiles_c         | $E8A jmp $18B6: bloque de tiles de un objeto (a1 tiles, d0-d3)
 eng_tiles_destello: jmp eng_tiles_destello_c  | $E96 jmp $1BD0: lo mismo, en blanco
     .globl  eng_objeto, eng_copia_mapa
-eng_objeto: jmp     eng_objeto_c        | $3672 movea.l 6(a0),a1: el bucle de dibujo llama al objeto a0
 eng_copia_mapa: jmp eng_copia_mapa_c    | $6F9A lea $3BCAC,a1: copia del mapa para el segundo jugador
     .globl  eng_curva
 eng_curva:  jmp     eng_curva_c         | $9762 lea $98F6,a2: bucle del movimiento en curva de los objetos
     .globl  eng_colision
 eng_colision: jmp   eng_colision_c      | $30F6 movem.w $36(a1),d4-d7: un punto contra las cajas de la lista $B4C
+
+| Los enganches que más se llaman tienen aquí su código (sin el jmp del trampolín).
+| Objeto que dibuja (para seguir sus gráficos de un paso al siguiente al interpolar).
+eng_objeto:                             | $3672 movea.l 6(a0),a1: el bucle de dibujo llama al objeto a0
+    move.l  %a0,objeto_actual
+    movea.l 6(%a0),%a1
+    rts
+.ifdef EXACTO
+eng_grafico: jmp    eng_grafico_c       | $129A bsr $107E: dibuja el gráfico a0 en d0, d1
+eng_grafico_destello: jmp eng_grafico_destello_c  | $137C lo mismo, en blanco
+.else
+| $129A bsr $107E (dibuja el gráfico a0 en d0, d1): se apunta en la escena (como bob_registrar) y no se dibuja; $137C
+| lo mismo, en blanco (tipo 1). Gráficos en direcciones impares: nada (el $107E del juego tampoco los dibuja).
+eng_grafico_destello:
+    move.l  %a0,%d3
+    andi.l  #0xFFFFFF,%d3
+    btst    #0,%d3
+    bne.s   9f
+    ori.l   #0x01000000,%d3
+    bra.s   1f
+eng_grafico:
+    move.l  %a0,%d3
+    andi.l  #0xFFFFFF,%d3
+    btst    #0,%d3
+    bne.s   9f
+1:  movea.l bob_libre,%a0
+    cmpa.l  bob_fin,%a0
+    bcc.s   8f
+    move.l  %d3,(%a0)+
+    move.w  %d0,(%a0)+
+    move.w  %d1,(%a0)+
+    move.w  objeto_actual+2,(%a0)+
+    addq.l  #2,%a0
+    move.l  %a0,bob_libre
+9:  addq.l  #4,%sp                      | sin la vuelta tras el bsr
+    rts
+8:  move.w  %d1,%d2                     | llena o sin zona: bob_registrar
+    move.w  %d0,%d1
+    move.l  %d3,%d0
+    jsr     bob_registrar
+    bra.s   9b
+.endif
 
     .section .text
 | $17D6 copia el fondo lejano y redibuja el mapa visible con el blitter: en la consola eso lo hacen los planos (la
@@ -151,6 +190,7 @@ bob_apuntar:
 | Registro (Bob en escena.c): +0 gráfico, +4 x, +6 y, +8 objeto_actual+2 (objetos_lista lo cambia por id y ord).
     .set    E_BOBS, 0
     .set    E_N, 18
+    .globl  bob_registrar
 bob_registrar:
     movea.l bob_libre,%a0
     cmpa.l  bob_fin,%a0
@@ -367,11 +407,6 @@ eng_tiles_apuntar:
     move.l  (%sp)+,(%sp)                | quita el modo: la vuelta queda donde estaba
     rts
 
-| Objeto que dibuja (para seguir sus gráficos de un paso al siguiente al interpolar).
-eng_objeto_c:
-    move.l  %a0,objeto_actual
-    movea.l 6(%a0),%a1
-    rts
 
 | Copia del mapa (a0) para el segundo jugador: el juego la hace igual; antes, el controlador suelta ese sitio (con un
 | jugador nadie la lee después y es la zona de las escenas).
