@@ -30,7 +30,6 @@ import graficos  # noqa: E402
 CFLAGS = ["-m68000", "-O2", "-g", "-fomit-frame-pointer", "-ffreestanding", "-fno-builtin", "-nostdlib",
           "-Wall", "-Wextra", "-std=gnu11", "-ffunction-sections", "-fdata-sections"]
 CONTROLADOR_ROM_ALIGN = 0x10000
-ZONA_LIBRE_MIN = 2 * 13 * 40    # escena.c: foto doble de las 13 filas visibles del mapa
 ORIGINAL = (0x400, 0x9660)      # bytes originales del residente (para los TRAP que leen código como dato)
 SECTOR0 = 1                     # sectores del disco 2 que el juego lee tal cual (comprobación del disco)
 
@@ -56,8 +55,10 @@ GANCHOS = [
     ("game", 0x17D6, ("2079", "CAB", 0), "eng_marco", 20),     # movea.l [cabecera+0].l,a0
     ("game", 0x205E, bytes.fromhex("20388406"), "eng_cambio", 16),   # move.l $406.w,d0
     ("game", 0x6C16, bytes.fromhex("45f900019a9e"), "eng_panel", 12),  # lea $19A9E,a2: fondo del marcador
-    ("game", 0x128E, bytes.fromhex("30280020"), "eng_bob", 12),        # move.w $20(a0),d0: objeto normal
-    ("game", 0x1370, bytes.fromhex("30280020"), "eng_bob_destello", 12),   # objeto en blanco (tocado)
+    # bsr $107E de las rutinas de bobs, tras cargar d0 = x, d1 = y, a0 = gráfico: $128E (objeto) cae en $129A, y $E90
+    # salta ahí con un gráfico suelto; lo mismo en blanco ($1370 -> $137C, $F14)
+    ("game", 0x129A, bytes.fromhex("6100fde2"), "eng_grafico", 18),
+    ("game", 0x137C, bytes.fromhex("6100fd00"), "eng_grafico_destello", 18),
     ("game", 0x1438, bytes.fromhex("30280020"), "eng_bob_detras", 12),     # objeto detrás del decorado
     # entradas de las rutinas que escriben el marcador (el Amiga lo escribe en las dos pantallas: se ve enseguida)
     ("game", 0x16BE, bytes.fromhex("4a388a6b"), "eng_marcador_energia", 12),   # tst.b $A6B.w
@@ -139,12 +140,10 @@ def main():
     mapa_ram = cons["mapa"][0]
     mapa_size = cons["mapa"][1] - cons["mapa"][0]
     # Zona libre: lo que queda de la zona de islas de los módulos detrás de las de los niveles 1-5 (la tienda la ocupa
-    # entera). El controlador la usa solo mientras hay un nivel cargado (escena_carga).
+    # entera). El controlador la usa solo mientras hay un nivel cargado (escena.c comprueba que le cabe).
     niveles_sec = (11, 250, 514, 799, 1154)
     zona_libre = max(d + n for sec in niveles_sec for _, d, n in cons["cargas"][str(sec)] if d >= cons["cabecera"])
     zona_libre = (zona_libre + 1) & ~1
-    if cons["hw"] - zona_libre < ZONA_LIBRE_MIN:
-        raise SystemExit("zona libre de %d bytes (hacen falta %d)" % (cons["hw"] - zona_libre, ZONA_LIBRE_MIN))
     consts = {
         "ZONA_LIBRE": zona_libre, "ZONA_LIBRE_FIN": cons["hw"],
         "HW_BASE": cons["hw"], "SOMBRA": cons["sombra"], "JUEGO_PC": cons["inicio_pc"], "JUEGO_SSP": cons["inicio_ssp"],

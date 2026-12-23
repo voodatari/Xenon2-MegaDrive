@@ -13,10 +13,10 @@
 eng_marco:  jmp     eng_marco_c         | $17D6 movea.l [cabecera+0],a0: empieza el dibujo de un paso
 eng_cambio: jmp     eng_cambio_c        | $205E move.l $406,d0: cambio de pantallas (tras la espera del haz)
 eng_panel:  jmp     eng_panel_c         | $6C16 lea $19A9E,a2: fondo del marcador tras borrar las pantallas
-    .globl  eng_bob, eng_bob_destello, eng_bob_detras
-eng_bob:    jmp     eng_bob_c           | $128E move.w $20(a0),d0: dibuja el objeto a0
-eng_bob_destello: jmp eng_bob_destello_c  | $1370 lo mismo, en blanco
-eng_bob_detras: jmp eng_bob_detras_c    | $1438 lo mismo, detrás del decorado
+    .globl  eng_grafico, eng_grafico_destello, eng_bob_detras
+eng_grafico: jmp    eng_grafico_c       | $129A bsr $107E: dibuja el gráfico a0 en d0, d1
+eng_grafico_destello: jmp eng_grafico_destello_c  | $137C lo mismo, en blanco
+eng_bob_detras: jmp eng_bob_detras_c    | $1438 move.w $20(a0),d0: el objeto a0, detrás del decorado
     .globl  eng_marcador_energia, eng_marcador_iconos, eng_marcador_puntos, eng_marcador_inicio
 eng_marcador_energia: jmp eng_marcador_energia_c  | $16BE tst.b $A6B
 eng_marcador_iconos: jmp eng_marcador_iconos_c    | $176E move.w $CCA,d0
@@ -49,19 +49,26 @@ eng_panel_c:
     lea     0x19A9E,%a2
     rts
 
-| Objetos: se apuntan (objeto, modo) y la rutina del juego sigue igual (su blitter no existe en la consola).
-eng_bob_c:
+| Gráficos y objetos: se apuntan y la rutina del juego sigue igual (su blitter no existe en la consola).
+eng_grafico_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
-    moveq   #0,%d0
+    pea     0.w
     bra.s   1f
-eng_bob_destello_c:
+eng_grafico_destello_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
-    moveq   #1,%d0
-    bra.s   1f
+    pea     1.w
+1:  move.l  %d1,-(%sp)
+    move.l  %d0,-(%sp)
+    move.l  %a0,-(%sp)
+    jsr     escena_grafico
+    lea     16(%sp),%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    jmp     0x107E                      | el bsr que se quitó (vuelve a la instrucción siguiente)
+
 eng_bob_detras_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
     moveq   #2,%d0
-1:  move.l  %d0,-(%sp)
+    move.l  %d0,-(%sp)
     move.l  %a0,-(%sp)
     jsr     escena_bob
     addq.l  #8,%sp
