@@ -1,0 +1,25 @@
+# Nunca datos del juego: discos, imagenes extraidas, ROMs generadas, volcados, partidas.
+*.adf
+*.adz
+*.dms
+*.ipf
+*.lha
+*.lzh
+*.zip
+*.bin
+*.md.rom
+*.gen
+*.smd
+*.rom
+*.sav
+*.wav
+*.mp3
+*.png
+*.webp
+originals/
+datos/
+generated/
+out/
+build/
+medicion/salida/
+__pycache__/
