@@ -2,7 +2,11 @@
 #pragma once
 #include <stdint.h>
 
+void escena_carga(uint32_t sector);
 void escena_empezar(void);
 void escena_lista(void);
+void escena_bob(uint32_t objeto, uint32_t modo);
+void escena_tiles(uint32_t tiles, int32_t d0, int32_t d1, int32_t d2, int32_t d3, uint32_t modo);
 void escena_presentar(void);
+void escena_cada_imagen(void);
 void escena_paleta(const volatile uint16_t* color);

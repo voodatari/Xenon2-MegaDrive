@@ -166,6 +166,13 @@ int_linea:
     .globl  cargador
 cargador:
     movem.l %d1-%d4/%a1-%a3,-(%sp)
+    movem.l %d0-%d1/%a0,-(%sp)
+    moveq   #0,%d2
+    move.w  %d0,%d2
+    move.l  %d2,-(%sp)
+    jsr     escena_carga            | antes de copiar: la zona libre deja de valer si llega la tienda
+    addq.l  #4,%sp
+    movem.l (%sp)+,%d0-%d1/%a0
     lea     tabla_cargas,%a1
 1:  move.w  (%a1)+,%d2              | sector (-1 = fin)
     bmi.s   9f
@@ -288,5 +295,5 @@ pila_juego_guardada: .space 4
 exc_numero:  .space 2
 exc_pila:    .space 4
 exc_regs:    .space 60
-pila_controlador: .space 768
+pila_controlador: .space 384             | medido: 253 bytes como mucho
 pila_controlador_fin:

@@ -30,19 +30,48 @@ typedef struct {
 } Nivel;
 extern const Nivel niveles[];
 
+// Objeto dibujado en el paso: gráfico | tipo << 24 y esquina de arriba a la izquierda. Tipo: bits 0-1 modo (0 normal,
+// 1 destello, 2 detrás); bit 2 bloque de tiles (gráfico = sus números de tile; filas - 1 en los bits 3-7 del tipo y
+// columnas - 1 en los 4 bits bajos de x, que va en la rejilla de 16).
+#define BOBS_MAX 48
 typedef struct {
+    uint32_t gfx;
+    int16_t x, y;
+} Bob;
+
+typedef struct {
+    Bob bobs[BOBS_MAX];
+    uint8_t nbobs;
     uint32_t lejana_img;       // 0 = sin capa lejana en este paso
     uint16_t lejana_fila;      // [$436]: fila de la imagen que va arriba de la pantalla (0-191)
     uint32_t mapa;             // dirección del mapa de trabajo (cabecera +4); 0 = este paso no dibuja el mapa
     uint16_t mapa_desp;        // [$CCE]: bytes desde el principio del mapa hasta la fila de arriba (40 por fila)
     uint16_t mapa_fino;        // [$CD6]: píxeles que la fila de arriba sube por encima de la pantalla (0-15)
+    uint16_t foto_gen;         // generación de la zona libre con que se tomó la foto del mapa (0 = sin foto)
 } Escena;
 
 static Escena escenas[2];
 static Escena* construyendo = &escenas[0];
 static Escena* volatile lista = 0;       // última escena terminada (la toma la interrupción de imagen)
 
-uint16_t dbg_escenas, dbg_presentadas, dbg_tiles_desconocidos;
+uint16_t dbg_escenas, dbg_presentadas, dbg_tiles_desconocidos, dbg_bobs_perdidos, dbg_sprites_perdidos,
+    dbg_conversiones, dbg_negro_fallido, dbg_bloques_raros;
+
+// Foto del mapa: el juego cambia el mapa de trabajo (tiles animados) después de dibujarlo en $17D6 y antes de que la
+// interrupción presente el paso; para no ir un paso por delante, en $17D6 se copian las 13 filas visibles. La copia va
+// en la zona libre (detrás de las islas de los niveles 1-5), que solo vale con un nivel cargado: cada carga cambia de
+// generación y una escena con foto de otra generación lee el mapa en directo.
+#define FOTO_FILAS 13
+typedef uint16_t Foto[FOTO_FILAS * 20];
+#define FOTOS ((Foto*)ZONA_LIBRE)
+static uint16_t foto_gen = 1;
+static uint8_t zona_libre_ok;
+
+void escena_carga(uint32_t sector) {
+    ++foto_gen;
+    if (!foto_gen) foto_gen = 1;
+    zona_libre_ok = (sector == 11 || sector == 250 || sector == 514 || sector == 799 || sector == 1154);
+}
 
 void escena_empezar(void) {
     Escena* e = construyendo;
@@ -51,13 +80,59 @@ void escena_empezar(void) {
     e->mapa = (*(volatile uint8_t*)(SOMBRA + 0xD85)) ? 0 : (CAB32(4) & 0xFFFFFF);
     e->mapa_desp = VAR16(0xCCE);
     e->mapa_fino = VAR16(0xCD6);
+    e->foto_gen = 0;
+    if (e->mapa && zona_libre_ok) {
+        uint16_t m0 = (uint16_t)(e->mapa_desp / 40);
+        int filas = m0 >= 300 ? 0 : (300 - m0 < FOTO_FILAS ? 300 - m0 : FOTO_FILAS);
+        const volatile uint32_t* src = (const volatile uint32_t*)(e->mapa + m0 * 40);
+        uint32_t* dst = (uint32_t*)FOTOS[e - escenas];
+        for (int i = 0; i < filas * 10; ++i) dst[i] = src[i];
+        e->foto_gen = foto_gen;
+    }
+}
+
+// Las 20 palabras de la fila m del mapa tal como estaban al dibujar el paso (0 = fuera de la foto).
+static const volatile uint16_t* mapa_fila(const Escena* e, uint16_t m) {
+    if (e->foto_gen != foto_gen || !zona_libre_ok)
+        return (const volatile uint16_t*)e->mapa + m * 20;
+    uint16_t r = (uint16_t)(m - e->mapa_desp / 40);
+    return r < FOTO_FILAS ? FOTOS[e - escenas] + r * 20 : 0;
 }
 
 void escena_lista(void) {
     Escena* e = construyendo;
     construyendo = (e == &escenas[0]) ? &escenas[1] : &escenas[0];
+    construyendo->nbobs = 0;
     lista = e;
     ++dbg_escenas;
+}
+
+// Gancho de los bloques de tiles de los objetos ($E8A/$E96): a1 tiles, d0 + 1 columnas, d1 + 1 filas, d2 y, d3 x / 2.
+void escena_tiles(uint32_t tiles, int32_t d0, int32_t d1, int32_t d2, int32_t d3, uint32_t modo) {
+    Escena* e = construyendo;
+    int cols = (int16_t)d0 + 1, filas = (int16_t)d1 + 1, x = 2 * (uint16_t)d3;
+    if (cols < 1 || filas < 1) return;
+    if (cols > 16 || filas > 32 || (x & 15)) { ++dbg_bloques_raros; return; }
+    if (e->nbobs >= BOBS_MAX) { ++dbg_bobs_perdidos; return; }
+    Bob* b = &e->bobs[e->nbobs++];
+    b->gfx = (tiles & 0xFFFFFF) | (uint32_t)(modo | 4 | (filas - 1) << 3) << 24;
+    b->x = (int16_t)(x | (cols - 1));
+    b->y = (int16_t)d2;
+}
+
+// Gancho de las rutinas de dibujo de objetos (a0 = registro del objeto: +$16 gráfico, +$20 x, +$24 y).
+// Gráfico: +0 punto de anclaje x, +2 y, +4 ancho visible (1-32), +6 alto - 1, +8 filas de 4 planos y la máscara.
+void escena_bob(uint32_t objeto, uint32_t modo) {
+    Escena* e = construyendo;
+    if (e->nbobs >= BOBS_MAX) { ++dbg_bobs_perdidos; return; }
+    const volatile uint8_t* o = (const volatile uint8_t*)(objeto & 0xFFFFFF);
+    uint32_t g = *(const volatile uint32_t*)(o + 0x16) & 0xFFFFFF;
+    if (g & 1) return;
+    const volatile int16_t* h = (const volatile int16_t*)g;
+    Bob* b = &e->bobs[e->nbobs++];
+    b->gfx = g | modo << 24;
+    b->x = (int16_t)(*(const volatile int16_t*)(o + 0x20) - h[0]);
+    b->y = (int16_t)(*(const volatile int16_t*)(o + 0x24) - h[1]);
 }
 
 // ---- nivel: patrones en la VRAM --------------------------------------------------------------------------------
@@ -83,10 +158,17 @@ static void dma_vram(uint16_t vram, const void* src, uint32_t palabras) {
     }
 }
 
+static void marcador_nivel(void);
+static void objetos_nivel(uint16_t libre);
+static int tile_hueco(int16_t tid, uint16_t* e);
+static uint16_t mapa_dinamicas;                 // filas del plano A (por su hueco 0-15) con tiles de la caché
+
 static void nivel_cargar(const Nivel* n) {
     nivel = n;
     for (int i = 0; i < 32; ++i) lejana_fila_en[i] = 0xFF;
     for (int i = 0; i < 16; ++i) mapa_fila_en[i] = 0;
+    mapa_dinamicas = 0;
+    marcador_nivel();
     if (!n) return;
     dma_vram(LEJANA_CELDA * 32, n->lej_celdas, (uint32_t)n->lej_n * 16);
     tiles_celda = (uint16_t)(LEJANA_CELDA + n->lej_n);
@@ -96,6 +178,7 @@ static void nivel_cargar(const Nivel* n) {
         tiles_celda = 0;                        // no caben (nivel 4): pendiente de la caché de tiles
     VDP_CTRL32 = CMD_VRAM_W(VRAM_PLANE_A);      // plano A vacío
     for (int i = 0; i < 64 * 32; ++i) VDP_DATA = 0;
+    objetos_nivel(tiles_celda ? (uint16_t)(tiles_celda + n->til_n) : (uint16_t)(LEJANA_CELDA + n->lej_n));
 }
 
 static void nivel_elegir(uint32_t lejana) {
@@ -139,6 +222,7 @@ static void lejana_presentar(const Escena* e) {
 // vertical del plano es 16 * (fila de arriba) + [$CD6]: al avanzar solo se escribe la fila que entra.
 
 static void mapa_escribir_fila(int slot, const volatile uint16_t* w, uint16_t m, uint16_t suma) {
+    int dinamica = 0;
     for (int mitad = 0; mitad < 2; ++mitad) {
         VDP_CTRL32 = CMD_VRAM_W(VRAM_PLANE_A + (slot * 2 + mitad) * 128);
         for (int x = 0; x < 20; ++x) {
@@ -151,8 +235,19 @@ static void mapa_escribir_fila(int slot, const volatile uint16_t* w, uint16_t m,
                     const uint16_t* l = nivel->til_lista + (i - 1) * 4 + mitad * 2;
                     e0 = l[0] ? (uint16_t)(l[0] + tiles_celda - 1) : 0;
                     e1 = l[1] ? (uint16_t)(l[1] + tiles_celda - 1) : 0;
-                } else if (!mitad) {
-                    ++dbg_tiles_desconocidos;
+                } else {
+                    // tile que no está en el mapa inicial (el juego lo escribe al animar): de la caché de patrones
+                    uint16_t e[4];
+                    int ok = tile_hueco(tid, e);
+                    // (si lo ha subido, el VDP apunta a sus patrones: vuelve a este sitio del plano A)
+                    VDP_CTRL32 = CMD_VRAM_W(VRAM_PLANE_A + (slot * 2 + mitad) * 128 + x * 4);
+                    if (ok) {
+                        e0 = e[mitad];
+                        e1 = e[2 + mitad];
+                        dinamica = 1;
+                    } else if (!mitad) {
+                        ++dbg_tiles_desconocidos;
+                    }
                 }
             }
             VDP_DATA = e0;
@@ -161,16 +256,36 @@ static void mapa_escribir_fila(int slot, const volatile uint16_t* w, uint16_t m,
     }
     mapa_fila_en[slot] = (uint16_t)(m + 1);
     mapa_suma_en[slot] = suma;
+    if (dinamica) mapa_dinamicas |= (uint16_t)(1u << slot);
+    else mapa_dinamicas &= (uint16_t)~(1u << slot);
+}
+
+// Los tiles de la caché que están en el plano A se marcan en cada presentación (así su hueco no se reutiliza); si
+// alguno ya no estaba (el índice lo perdió y se ha vuelto a subir en otro hueco), su fila se reescribe.
+static void mapa_marcar_dinamicas(const Escena* e) {
+    for (int slot = 0; slot < 16; ++slot) {
+        if (!(mapa_dinamicas & (1u << slot)) || !mapa_fila_en[slot]) continue;
+        const volatile int16_t* w = (const volatile int16_t*)mapa_fila(e, (uint16_t)(mapa_fila_en[slot] - 1));
+        if (!w) { mapa_fila_en[slot] = 0; continue; }     // fila que ya no se ve: se reescribirá si vuelve
+        for (int x = 0; x < 20; ++x) {
+            int16_t tid = w[x];
+            if (!tid || nivel->til_directa[(tid & 0x1FFF) + (tid < 0 ? 8192 : 0)]) continue;
+            uint16_t ent[4];
+            uint16_t antes = dbg_conversiones;
+            tile_hueco(tid, ent);
+            if (dbg_conversiones != antes) { mapa_fila_en[slot] = 0; break; }
+        }
+    }
 }
 
 static void mapa_presentar(const Escena* e) {
     if (!e->mapa) return;                       // sin mapa en este paso: el plano A se queda (TODO: vaciarlo)
+    mapa_marcar_dinamicas(e);
     uint16_t m0 = (uint16_t)(e->mapa_desp / 40);
-    const volatile uint16_t* base = (const volatile uint16_t*)e->mapa;
-    for (int r = 0; r < 13; ++r) {
+    for (int r = 0; r < FOTO_FILAS; ++r) {
         uint16_t m = (uint16_t)(m0 + r);
         if (m >= 300) break;
-        const volatile uint16_t* w = base + m * 20;
+        const volatile uint16_t* w = mapa_fila(e, m);
         uint16_t suma = 0;
         for (int x = 0; x < 20; ++x) suma = (uint16_t)((suma << 1 | suma >> 15) + w[x]);
         int slot = m & 15;
@@ -178,6 +293,313 @@ static void mapa_presentar(const Escena* e) {
     }
     VDP_CTRL32 = CMD_VSRAM_W(0);
     VDP_DATA = (uint16_t)((m0 * 16 + e->mapa_fino) & 255);
+}
+
+// ---- marcador: plano window -----------------------------------------------------------------------------------
+// La reubicación lleva las líneas 192-199 de las dos pantallas del Amiga a un búfer de la RAM (MARCADOR_RAM: 8 líneas
+// de 4 planos de 40 bytes). Se convierte a 40 celdas del VDP en la fila 24 de la ventana (prioridad alta), solo los
+// grupos de 4 celdas cuya suma ha cambiado. El color 0 del marcador es opaco: cada celda usa la línea de paleta 1-3
+// cuyo índice cambiado por COLOR00 no aparece en ella. Filas 25-29 (borde de abajo): una celda opaca de COLOR00.
+
+#define MARCADOR_CELDA 1460                     // 40 celdas + 1 de borde, debajo de VRAM_PATRONES_FIN
+#define BORDE_CELDA (MARCADOR_CELDA + 40)
+#define FILA_MARCADOR 24
+
+// Byte de un plano del Amiga (bit 7 = píxel de la izquierda) -> bit 0 de cada nibble de una fila de celda del VDP.
+#define PN(b, i) ((uint32_t)(((b) >> (i)) & 1) << ((i) * 4))
+#define PT(b) (PN(b, 0) | PN(b, 1) | PN(b, 2) | PN(b, 3) | PN(b, 4) | PN(b, 5) | PN(b, 6) | PN(b, 7))
+#define PT4(b) PT(b), PT(b + 1), PT(b + 2), PT(b + 3)
+#define PT16(b) PT4(b), PT4(b + 4), PT4(b + 8), PT4(b + 12)
+#define PT64(b) PT16(b), PT16(b + 16), PT16(b + 32), PT16(b + 48)
+static const uint32_t plano_a_nibbles[256] = {PT64(0), PT64(64), PT64(128), PT64(192)};
+
+static uint32_t marcador_suma[10];
+static uint8_t marcador_valido;
+volatile uint8_t marcador_sucio;                // lo ponen los enganches de las rutinas del marcador
+static uint16_t marcador_fila[40];
+
+// Nibbles que valen t (0-15): bit 0 de cada uno puesto.
+static inline uint32_t nibbles_iguales(uint32_t fila, uint32_t t) {
+    uint32_t x = fila ^ (t * 0x11111111u);
+    return ~(x | x >> 1 | x >> 2 | x >> 3) & 0x11111111u;
+}
+
+static void marcador_celda(int c) {
+    const volatile uint8_t* m = (const volatile uint8_t*)MARCADOR_RAM + c;
+    uint32_t f[8];
+    for (int l = 0; l < 8; ++l, m += 160)
+        f[l] = plano_a_nibbles[m[0]] | plano_a_nibbles[m[40]] << 1 | plano_a_nibbles[m[80]] << 2 |
+               plano_a_nibbles[m[120]] << 3;
+    int linea = 0;
+    if (nivel)
+        for (int k = 1; k < 4 && !linea; ++k) {
+            uint32_t t = nivel->trio[k - 1], hay = 0;
+            for (int l = 0; l < 8; ++l) hay |= nibbles_iguales(f[l], t);
+            if (!hay) {
+                linea = k;
+                for (int l = 0; l < 8; ++l) f[l] |= nibbles_iguales(f[l], 0) * t;
+            }
+        }
+    VDP_CTRL32 = CMD_VRAM_W((MARCADOR_CELDA + c) * 32);
+    for (int l = 0; l < 8; ++l) VDP_DATA32 = f[l];
+    marcador_fila[c] = (uint16_t)(0x8000 | linea << 13 | (MARCADOR_CELDA + c));
+}
+
+static void marcador_presentar(void) {
+    int cambio = 0;
+    for (int g = 0; g < 10; ++g) {
+        const volatile uint32_t* p = (const volatile uint32_t*)(MARCADOR_RAM + g * 4);
+        uint32_t s = 0;
+        for (int r = 0; r < 32; ++r, p += 10) s = (s << 1 | s >> 31) ^ *p;
+        if (marcador_valido && s == marcador_suma[g]) continue;
+        marcador_suma[g] = s;
+        cambio = 1;
+        for (int c = g * 4; c < g * 4 + 4; ++c) marcador_celda(c);
+    }
+    marcador_valido = 1;
+    if (!cambio) return;
+    VDP_CTRL32 = CMD_VRAM_W(VRAM_WINDOW + FILA_MARCADOR * 128);
+    for (int c = 0; c < 40; ++c) VDP_DATA = marcador_fila[c];
+}
+
+// Al cambiar de nivel (cambia el trío de la paleta): celda de borde y filas 25-29 de la ventana, y el marcador entero.
+static void marcador_nivel(void) {
+    uint16_t e = 0;
+    if (nivel) {
+        uint32_t t = nivel->trio[0] * 0x11111111u;
+        VDP_CTRL32 = CMD_VRAM_W(BORDE_CELDA * 32);
+        for (int l = 0; l < 8; ++l) VDP_DATA32 = t;
+        e = 0x8000 | 1 << 13 | BORDE_CELDA;
+    }
+    for (int q = FILA_MARCADOR + 1; q < 30; ++q) {
+        VDP_CTRL32 = CMD_VRAM_W(VRAM_WINDOW + q * 128);
+        for (int c = 0; c < 40; ++c) VDP_DATA = e;
+    }
+    marcador_valido = 0;
+}
+
+// ---- objetos: sprites del VDP ---------------------------------------------------------------------------------
+// Cada objeto es una o varias bandas de hasta 32 líneas; cada banda, un sprite del VDP (hasta 4x4 celdas) con
+// prioridad baja: encima de los dos planos y debajo del marcador. Los bloques de tiles de los objetos dan un sprite de
+// 2x2 celdas por tile. Los patrones se convierten la primera vez que hacen falta a una caché en la VRAM de huecos de 4
+// celdas (hasta 16x16) y de 16; un índice por dispersión da el hueco de cada (gráfico, banda, modo). Un hueco usado en
+// esta presentación o en la anterior no se reutiliza (la anterior puede seguir en pantalla mientras se sube la nueva).
+// Modo 1 (destello): la silueta en el color 15.
+
+#define GRANDES_MAX 16
+#define PEQUENOS_MAX 80
+#define HUECOS (GRANDES_MAX + PEQUENOS_MAX)     // grandes: 0..GRANDES_MAX-1; pequeños: GRANDES_MAX..
+#define LINEA_FIN 192                           // el juego no dibuja de aquí abajo (y el marcador lo taparía)
+static uint32_t hueco_clave[HUECOS];
+static uint16_t hueco_celda[HUECOS];
+static uint8_t hueco_paso[HUECOS];
+static uint8_t hueco_linea[HUECOS];
+static uint8_t n_grandes, n_pequenos, turno_grande, turno_pequeno;
+static uint8_t indice[256];                     // dispersión de la clave -> hueco + 1 (dos posiciones: h y h ^ 128)
+static uint8_t paso;
+
+static void objetos_nivel(uint16_t libre) {
+    // Zonas libres de la VRAM: $F000-$FFFF, $D420-$DFFF y tras los patrones del nivel hasta el marcador.
+    uint16_t zona_ini[3] = {0xF000 / 32, 0xD420 / 32, libre};
+    uint16_t zona_fin[3] = {0x10000 / 32, 0xE000 / 32, MARCADOR_CELDA};
+    uint16_t total = 0;
+    for (int z = 0; z < 3; ++z)
+        if (zona_fin[z] > zona_ini[z]) total = (uint16_t)(total + zona_fin[z] - zona_ini[z]);
+    uint16_t quiero = (uint16_t)(total / 32);
+    if (quiero > GRANDES_MAX) quiero = GRANDES_MAX;
+    n_grandes = n_pequenos = 0;
+    for (int z = 0; z < 3; ++z)
+        while (n_grandes < quiero && zona_ini[z] + 16 <= zona_fin[z]) {
+            hueco_celda[n_grandes++] = zona_ini[z];
+            zona_ini[z] = (uint16_t)(zona_ini[z] + 16);
+        }
+    for (int z = 0; z < 3; ++z)
+        while (n_pequenos < PEQUENOS_MAX && zona_ini[z] + 4 <= zona_fin[z]) {
+            hueco_celda[GRANDES_MAX + n_pequenos++] = zona_ini[z];
+            zona_ini[z] = (uint16_t)(zona_ini[z] + 4);
+        }
+    for (int i = 0; i < HUECOS; ++i) { hueco_clave[i] = 0; hueco_paso[i] = (uint8_t)(paso - 100); }
+    for (int i = 0; i < 256; ++i) indice[i] = 0;
+    turno_grande = turno_pequeno = 0;
+}
+
+static int hueco_libre(int grande) {
+    int n = grande ? n_grandes : n_pequenos, base = grande ? 0 : GRANDES_MAX;
+    uint8_t* turno = grande ? &turno_grande : &turno_pequeno;
+    for (int k = 0; k < n; ++k) {
+        int j = base + *turno;
+        if (++*turno >= n) *turno = 0;
+        if ((uint8_t)(paso - hueco_paso[j]) >= 2) return j;
+    }
+    return -1;
+}
+
+// Dónde están los píxeles: fila y en d + y * fila; plano p en + po + p * ps; máscara en + mo (mo < 0: opaco).
+typedef struct {
+    const volatile uint8_t* d;
+    int16_t fila, po, ps, mo;
+} Fuente;
+
+// 8 píxeles (columna de bytes c, fila y): color de 4 bits por píxel con la máscara aplicada, y la máscara (bit 0 de
+// cada nibble).
+static inline uint32_t fuente_fila(const Fuente* f, int y, int c, uint32_t* mascara) {
+    const volatile uint8_t* r = f->d + y * f->fila + c;
+    uint32_t m = f->mo < 0 ? 0x11111111u : plano_a_nibbles[r[f->mo]];
+    const volatile uint8_t* q = r + f->po;
+    *mascara = m;
+    return (plano_a_nibbles[q[0]] | plano_a_nibbles[q[f->ps]] << 1 | plano_a_nibbles[q[2 * f->ps]] << 2 |
+            plano_a_nibbles[q[3 * f->ps]] << 3) & (m * 15);
+}
+
+// Sube los patrones de una banda (columna a columna, como los lee el VDP) y devuelve su línea de paleta.
+static uint8_t banda_subir(const Fuente* f, int modo, int y0, int y1, int ancho_c, int alto_c, uint16_t celda) {
+    uint8_t linea = 0;
+    uint32_t t = 0;
+    if (modo != 1 && nivel) {
+        uint32_t ceros = 0, hay[3] = {0, 0, 0};
+        for (int y = y0; y < y1; ++y)
+            for (int c = 0; c < ancho_c; ++c) {
+                uint32_t m, v = fuente_fila(f, y, c, &m);
+                ceros |= nibbles_iguales(v, 0) & m;
+                for (int k = 0; k < 3; ++k) hay[k] |= nibbles_iguales(v, nivel->trio[k]) & m;
+            }
+        if (ceros) {
+            for (int k = 3; k >= 1; --k)
+                if (!hay[k - 1]) linea = (uint8_t)k;
+            if (!linea) ++dbg_negro_fallido;
+            else t = nivel->trio[linea - 1];
+        }
+    }
+    VDP_CTRL32 = CMD_VRAM_W(celda * 32);
+    for (int c = 0; c < ancho_c; ++c)
+        for (int r = 0; r < alto_c; ++r)
+            for (int i = 0; i < 8; ++i) {
+                int y = y0 + r * 8 + i;
+                uint32_t v = 0;
+                if (y < y1) {
+                    uint32_t m;
+                    v = fuente_fila(f, y, c, &m);
+                    if (modo == 1) v = m * 15;
+                    else if (t) v |= (nibbles_iguales(v, 0) & m) * t;
+                }
+                VDP_DATA32 = v;
+            }
+    ++dbg_conversiones;
+    return linea;
+}
+
+static inline uint8_t clave_dispersion(uint32_t k) {
+    return (uint8_t)((k >> 1) ^ (k >> 8) ^ (k >> 15) ^ (k >> 23));
+}
+
+// Hueco con los patrones de la clave (los sube si no están); -1 si no queda sitio.
+static int hueco_de(uint32_t k, const Fuente* f, int modo, int y0, int y1, int ancho_c, int alto_c) {
+    uint8_t h = clave_dispersion(k);
+    for (int w = 0; w < 2; ++w, h ^= 128) {
+        int s = indice[h];
+        if (s && hueco_clave[s - 1] == k) { hueco_paso[s - 1] = paso; return s - 1; }
+    }
+    int j = hueco_libre(ancho_c * alto_c > 4);
+    if (j < 0) return -1;
+    int s = indice[h];                          // h = la primera posición otra vez
+    if (s && hueco_clave[s - 1] != 0 && (uint8_t)(paso - hueco_paso[s - 1]) < 2) h ^= 128;
+    indice[h] = (uint8_t)(j + 1);
+    hueco_clave[j] = k;
+    hueco_paso[j] = paso;
+    hueco_linea[j] = banda_subir(f, modo, y0, y1, ancho_c, alto_c, hueco_celda[j]);
+    return j;
+}
+
+// Tabla de sprites: la entrada anterior se escribe cuando se sabe su enlace (subir patrones mueve la dirección del
+// VDP: se fija antes de cada entrada).
+static int sat_n;
+static uint16_t sat_y, sat_t, sat_a, sat_x;
+
+static void sat_poner(int sy, int sx, int ancho_c, int alto_c, int j) {
+    if (sat_n >= 80) { ++dbg_sprites_perdidos; return; }
+    if (sat_n) {
+        VDP_CTRL32 = CMD_VRAM_W(VRAM_SPRITES + (sat_n - 1) * 8);
+        VDP_DATA = sat_y; VDP_DATA = (uint16_t)(sat_t | sat_n); VDP_DATA = sat_a; VDP_DATA = sat_x;
+    }
+    sat_y = (uint16_t)(128 + sy);
+    sat_t = (uint16_t)(((ancho_c - 1) << 2 | (alto_c - 1)) << 8);
+    sat_a = (uint16_t)(hueco_linea[j] << 13 | hueco_celda[j]);
+    sat_x = (uint16_t)(128 + sx);
+    ++sat_n;
+}
+
+static void bob_presentar(const Bob* b) {
+    uint32_t g = b->gfx & 0xFFFFFF;
+    int modo = (int)(b->gfx >> 24) & 3;
+    int ancho = *(const volatile int16_t*)(g + 4), alto = *(const volatile int16_t*)(g + 6) + 1;
+    if (ancho <= 0 || ancho > 32 || alto <= 0 || alto > 224) return;
+    if (b->x + ancho <= 0 || b->x >= 320) return;
+    int ancho_c = (ancho + 7) >> 3, pb = (ancho + 15) / 16 * 2;
+    Fuente f = {(const volatile uint8_t*)(g + 8), (int16_t)(5 * pb), 0, (int16_t)pb, (int16_t)(4 * pb)};
+    for (int y0 = 0, banda = 0; y0 < alto; y0 += 32, ++banda) {
+        int y1 = alto < y0 + 32 ? alto : y0 + 32;
+        int sy = b->y + y0;
+        if (sy + (y1 - y0) <= 0) continue;
+        if (sy >= LINEA_FIN) break;
+        int alto_c = (y1 - y0 + 7) >> 3;
+        int j = hueco_de(g | (uint32_t)banda << 24 | (uint32_t)modo << 27, &f, modo, y0, y1, ancho_c, alto_c);
+        if (j < 0) { ++dbg_sprites_perdidos; continue; }
+        sat_poner(sy, b->x, ancho_c, alto_c, j);
+    }
+}
+
+// Hueco de un tile de 16x16 del banco del nivel (cabecera +8): entradas del plano A (arriba izquierda, abajo
+// izquierda, arriba derecha, abajo derecha) en e; 0 si no queda sitio. La misma clave que en los bloques de los objetos.
+static int tile_fuente(int16_t tid, Fuente* f) {
+    uint32_t ta = (CAB32(8) & 0xFFFFFF) + 16 * (uint32_t)(tid & 0x7FFF);
+    *f = tid < 0 ? (Fuente){(const volatile uint8_t*)ta, 10, 2, 2, 0} : (Fuente){(const volatile uint8_t*)ta, 8, 0, 2, -1};
+    return (int)ta;
+}
+
+static int tile_hueco(int16_t tid, uint16_t* e) {
+    Fuente f;
+    uint32_t ta = (uint32_t)tile_fuente(tid, &f);
+    int j = hueco_de(ta | 1u << 29, &f, 0, 0, 16, 2, 2);
+    if (j < 0) return 0;
+    uint16_t a = (uint16_t)(hueco_linea[j] << 13 | hueco_celda[j]);
+    e[0] = a; e[1] = (uint16_t)(a + 1); e[2] = (uint16_t)(a + 2); e[3] = (uint16_t)(a + 3);
+    return 1;
+}
+
+// Bloque de tiles: tiles de 16x16 del banco del nivel (cabecera +8; número > 0 opaco de 128 bytes, < 0 con máscara de
+// 160, 0 vacío), filas seguidas de `cols` palabras.
+static void bloque_presentar(const Bob* b) {
+    uint8_t tipo = (uint8_t)(b->gfx >> 24);
+    int modo = tipo & 3, cols = (b->x & 15) + 1, filas = (tipo >> 3) + 1, bx = b->x & ~15;
+    const volatile int16_t* w = (const volatile int16_t*)(b->gfx & 0xFFFFFF);
+    for (int r = 0; r < filas; ++r, w += cols) {
+        int sy = b->y + 16 * r;
+        if (sy <= -16) continue;
+        if (sy >= LINEA_FIN) break;
+        for (int c = 0; c < cols; ++c) {
+            int16_t tid = w[c];
+            int sx = bx + 16 * c;
+            if (!tid || sx >= 320) continue;
+            Fuente f;
+            uint32_t ta = (uint32_t)tile_fuente(tid, &f);
+            int j = hueco_de(ta | (uint32_t)modo << 27 | 1u << 29, &f, modo, 0, 16, 2, 2);
+            if (j < 0) { ++dbg_sprites_perdidos; continue; }
+            sat_poner(sy, sx, 2, 2, j);
+        }
+    }
+}
+
+static void objetos_presentar(const Escena* e) {
+    sat_n = 0;
+    sat_y = sat_t = sat_a = sat_x = 0;
+    for (int i = e->nbobs - 1; i >= 0; --i) {   // el último que dibuja el juego queda encima: primero en la lista
+        const Bob* b = &e->bobs[i];
+        if ((b->gfx >> 24) & 4) bloque_presentar(b);
+        else bob_presentar(b);
+    }
+    // la última acaba la lista (enlace 0); sin ninguna, una fuera de la pantalla
+    VDP_CTRL32 = CMD_VRAM_W(VRAM_SPRITES + (sat_n ? sat_n - 1 : 0) * 8);
+    VDP_DATA = sat_y; VDP_DATA = sat_t; VDP_DATA = sat_a; VDP_DATA = sat_x;
 }
 
 // ---- paleta ---------------------------------------------------------------------------------------------------
@@ -195,15 +617,26 @@ void escena_paleta(const volatile uint16_t* color) {
     vdp_dma(CMD_CRAM_DMA(0), cram, 64);
 }
 
+// En cada vblank: el marcador si alguna de sus rutinas lo ha tocado (se vuelve a mirar en la imagen siguiente por si
+// la rutina seguía escribiendo cuando llegó el vblank).
+void escena_cada_imagen(void) {
+    if (!marcador_sucio) return;
+    --marcador_sucio;
+    if (nivel) marcador_presentar();
+}
+
 // En el vblank: la última escena terminada.
 void escena_presentar(void) {
     const Escena* e = lista;
     if (!e) return;
     lista = 0;
     if (e->lejana_img) nivel_elegir(e->lejana_img);
+    ++paso;                                     // marca de los huecos de patrones usados en esta presentación
     if (nivel) {
         lejana_presentar(e);
         mapa_presentar(e);
+        marcador_presentar();
+        objetos_presentar(e);
     }
     ++dbg_presentadas;
 }

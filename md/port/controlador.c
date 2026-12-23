@@ -111,6 +111,7 @@ static void subir_paleta(void) {
 void imagen_vdp(void) {
     HW16(INTREQ) = INTREQ_VISTO;   // lo que el juego escriba en INTREQ a partir de aquí es posterior a esta VBL
     escena_presentar();
+    escena_cada_imagen();
     subir_paleta();
 }
 
@@ -131,7 +132,7 @@ static void vdp_iniciar(void) {
     vdp_reg(0x0F, 0x02);          // autoincremento 2
     vdp_reg(0x10, 0x01);          // planos de 64x32
     vdp_reg(0x11, 0x00);
-    vdp_reg(0x12, 0x00);          // sin ventana
+    vdp_reg(0x12, 0x80 | 24);     // ventana desde la fila de celdas 24 (línea 192): marcador y borde de abajo
     VDP_CTRL32 = CMD_VRAM_W(0);   // VRAM a cero
     for (uint16_t i = 0; i < 0x8000; ++i) VDP_DATA = 0;
     VDP_CTRL32 = CMD_CRAM_W(0);
