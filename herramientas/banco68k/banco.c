@@ -513,7 +513,7 @@ static uint32_t perfil_f0, perfil_f1 = 0xFFFFFFFF;   // --perfil-imagenes A:B: s
 static const char* perfil_drv_fich;
 static int cobrar_drv;
 static FILE* paso_log;           // --pasos FICH: por paso, imágenes, ciclos del controlador y de espera del juego
-static uint32_t paso_espera, paso_drv, paso_vdp;
+static uint32_t paso_espera, paso_drv, paso_vdp, paso_cobro;   // paso_cobro: lo cobrado por $A1FF08
 static int espera_last, espera_prev;   // --cobrar-drv: el tiempo del controlador se le quita al juego (como en la consola)  // la instrucción anterior era del controlador; ciclos al empezarla
 static int game_started;        // la primera imagen que cuenta empieza cuando el juego ejecuta su entrada ($400)
 static int consola_boot_done, boot_spill;
@@ -567,6 +567,7 @@ static void md_io_write8(uint32_t a, uint8_t v) {
     if (a == 0xA1FF09) {
         // y se corta el tramo: si no, el juego seguiría por delante de las interrupciones que caen en ese tiempo
         if (!cobrar_drv) { refund_line -= cobro_alto << 8 | v; m68k_end_timeslice(); }
+        paso_cobro += (uint32_t)(cobro_alto << 8 | v);
         return;
     }
     if (a >= 0xA1FF00 && a < 0xA1FF08) {
@@ -953,8 +954,8 @@ static void instr_hook(unsigned int pc) {
         ++steps;
         if (game_started) {
             uint32_t d = frame_no - paso_ult_imagen;
-            if (paso_log) fprintf(paso_log, "%u %u %u %u %u\n", frame_no, d, paso_drv, paso_espera, paso_vdp);
-            paso_drv = paso_espera = paso_vdp = 0;
+            if (paso_log) fprintf(paso_log, "%u %u %u %u %u %u\n", frame_no, d, paso_drv, paso_espera, paso_vdp, paso_cobro);
+            paso_drv = paso_espera = paso_vdp = paso_cobro = 0;
             ++paso_hist[d < 9 ? d : 9];
             paso_ult_imagen = frame_no;
         }
