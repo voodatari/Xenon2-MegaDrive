@@ -32,6 +32,7 @@ import catalogo  # noqa: E402
 CFLAGS = ["-m68000", "-O2", "-g", "-fomit-frame-pointer", "-ffreestanding", "-fno-builtin", "-nostdlib",
           "-Wall", "-Wextra", "-std=gnu11", "-ffunction-sections", "-fdata-sections"]
 CONTROLADOR_ROM_ALIGN = 0x10000
+ZONA_1P = 0xFF00AC              # copia del mapa del segundo jugador (Amiga $3BCAC, 12000 bytes; ver escena.c)
 ORIGINAL = (0x400, 0x9660)      # bytes originales del residente (para los TRAP que leen código como dato)
 SECTOR0 = 1                     # sectores del disco 2 que el juego lee tal cual (comprobación del disco)
 
@@ -55,6 +56,7 @@ PARCHES = [
 # trampolín, ciclos de la instrucción original). 4 bytes -> jsr abs.w; 6 bytes -> jsr abs.l.
 GANCHOS = [
     ("game", 0x17D6, ("2079", "CAB", 0), "eng_marco", 20),     # movea.l [cabecera+0].l,a0
+    ("game", 0x202E, bytes.fromhex("2e3c00007800"), "eng_espera", 12),   # move.l #$7800,d7: empieza la espera
     ("game", 0x205E, bytes.fromhex("20388406"), "eng_cambio", 16),   # move.l $406.w,d0
     ("game", 0x6C16, bytes.fromhex("45f900019a9e"), "eng_panel", 12),  # lea $19A9E,a2: fondo del marcador
     # bsr $107E de las rutinas de bobs, tras cargar d0 = x, d1 = y, a0 = gráfico: $128E (objeto) cae en $129A, y $E90
@@ -63,12 +65,19 @@ GANCHOS = [
     ("game", 0x137C, bytes.fromhex("6100fd00"), "eng_grafico_destello", 18),
     ("game", 0x1438, bytes.fromhex("30280020"), "eng_bob_detras", 12),     # objeto detrás del decorado
     # entradas de las rutinas que escriben el marcador (el Amiga lo escribe en las dos pantallas: se ve enseguida)
-    ("game", 0x16BE, bytes.fromhex("4a388a6b"), "eng_marcador_energia", 12),   # tst.b $A6B.w
+    ("game", 0x16C6, bytes.fromhex("51f88a6b"), "eng_marcador_energia", 16),   # sf $A6B.w (si hay que dibujar)
     ("game", 0x176E, bytes.fromhex("30388cca"), "eng_marcador_iconos", 12),    # move.w $CCA.w,d0
-    ("game", 0x6766, bytes.fromhex("20388c92"), "eng_marcador_puntos", 16),    # move.l $C92.w,d0
+    # cifra de los puntos (también las que arrastra): adda.l #($53F00-$4B800),a4, que la reubicación deja en 0
+    ("game", 0x67D2, bytes.fromhex("d9fc00000000"), "eng_marcador_cifra", 16),
     ("game", 0x668C, bytes.fromhex("4a788428"), "eng_marcador_inicio", 12),    # tst.w $428.w
     ("game", 0x0E8A, bytes.fromhex("4ef9000018b6"), "eng_tiles", 12),     # jmp $18B6: bloque de tiles de un objeto
     ("game", 0x0E96, bytes.fromhex("4ef900001bd0"), "eng_tiles_destello", 12),   # jmp $1BD0: lo mismo, en blanco
+    # el bucle de dibujo de los objetos ($366A) llama al objeto a0: se apunta cuál es (interpolación)
+    ("game", 0x3672, bytes.fromhex("22680006"), "eng_objeto", 16),       # movea.l 6(a0),a1
+    # copia del mapa para el segundo jugador al empezar un nivel: con uno, ese sitio es la zona de las escenas
+    ("game", 0x6F9A, bytes.fromhex("43f9") + ZONA_1P.to_bytes(4, "big"), "eng_copia_mapa", 12),   # lea $3BCAC,a1
+    # bucle del movimiento en curva ($9740): lo mismo en la mitad de ciclos (es lo que más gasta con muchos enemigos)
+    ("game", 0x9762, bytes.fromhex("45f9000098f6"), "eng_curva", 12),   # lea $98F6,a2
 ]
 # Coste para el banco de las instrucciones cambiadas por TRAP (move.w d8(pc,d5.w),d5; tst.w (a1); tst.w 0(a1,d3.w))
 COSTE_TRAP = {0x22EE: 14, 0x5636A: 8, 0x5638C: 14}
@@ -124,9 +133,14 @@ def main():
     ap.add_argument("--consola", default=str(ROOT / "out" / "md" / "consola"))
     ap.add_argument("--out", default=str(ROOT / "out" / "md"))
     ap.add_argument("--depurar", action="store_true", help="controlador con el puerto de depuración del banco")
+    ap.add_argument("--exacto", action="store_true",
+                    help="el juego hace también el trabajo de su blitter (al ciclo con el Amiga, para comparar)")
     args = ap.parse_args()
     if args.depurar:
         CFLAGS.append("-DDEPURAR")
+    asflags = ["-Wa,--defsym,EXACTO=1"] if args.exacto else []
+    if args.depurar:
+        asflags.append("-Wa,--defsym,DEPURAR=1")
     bin_dir = Path(args.sgdk) / "bin"
     gcc, nm = bin_dir / "gcc.exe", bin_dir / "nm.exe"
     if not gcc.exists():
@@ -154,7 +168,7 @@ def main():
         "HW_BASE": cons["hw"], "SOMBRA": cons["sombra"], "JUEGO_PC": cons["inicio_pc"], "JUEGO_SSP": cons["inicio_ssp"],
         "MAPA_RAM": mapa_ram, "MAPA_AMIGA": 0x80000 - mapa_size, "NIVEL3_ROM": cons["rom_base"]["level3"],
         "ORIGINAL_DESDE": ORIGINAL[0], "ORIGINAL_HASTA": ORIGINAL[1], "CABECERA_RAM": cons["cabecera"],
-        "MARCADOR_RAM": cons["marcador"],
+        "MARCADOR_RAM": cons["marcador"], "ZONA_1P": ZONA_1P,
     }
     (obj / "juego.inc").write_text("".join("    .set %s, 0x%X\n" % kv for kv in consts.items()), encoding="ascii")
     (obj / "juego.h").write_text("#pragma once\n" + "".join("#define %s 0x%XUL\n" % kv for kv in consts.items()),
@@ -229,6 +243,12 @@ def main():
         t.extend("    .long 0x%X" % k for k, _ in cat.niveles[far])
         t.append("%s_cd:" % nombre)
         t.extend("    .long catalogo + 0x%X" % d for _, d in cat.niveles[far])
+    # Interpolación (escena.c): round(d * (N - f) / N) para d = -128..127, N = 3 (f = 1, 2) y N = 4 (f = 1, 2, 3).
+    t.append("    .globl interp_tablas")
+    t.append("interp_tablas:")
+    for n, f in ((3, 1), (3, 2), (4, 1), (4, 2), (4, 3)):
+        fila = [(1 if d >= 0 else -1) * ((abs(d) * (n - f) * 2 + n) // (2 * n)) for d in range(-128, 128)]
+        t.extend("    .byte %s" % ", ".join(str(v) for v in fila[i:i + 16]) for i in range(0, 256, 16))
     t.append("    .balign 32")
     t.append("catalogo:")
     t.append('    .incbin "%s"' % (obj / "catalogo.bin").as_posix())
@@ -246,7 +266,8 @@ def main():
         if src.suffix == ".c":
             run([gcc, *CFLAGS, "-I", PORT, "-I", obj, "-c", src, "-o", o])
         else:
-            run([gcc, "-m68000", "-c", "-x", "assembler", "-Wa,-I" + str(obj), "-Wa,-I" + str(PORT), src, "-o", o])
+            run([gcc, "-m68000", "-c", "-x", "assembler", *asflags, "-Wa,-I" + str(obj), "-Wa,-I" + str(PORT), src,
+                 "-o", o])
         objs.append(o)
     elf = out / "x2md.elf"
     libgcc = Path(args.sgdk) / "lib" / "libgcc.a"

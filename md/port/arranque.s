@@ -127,7 +127,9 @@ int_imagen:
     move.l  %sp,pila_juego_guardada
     lea     pila_controlador_fin,%sp
     jsr     imagen_entrada          | d0 = 1 si toca la VBL del juego en esta imagen (en NTSC, 5 de cada 6)
-    tst.w   %d0
+    move.w  %d0,-(%sp)
+    jsr     escena_imagen           | tabla de sprites y scroll interpolados, lo primero del vblank
+    move.w  (%sp)+,%d0
     beq.s   1f
     move.w  #0x0020,HW_BASE+0x01E   | INTREQR: VERTB
     move.l  SOMBRA+0x6C,%a0         | vector de nivel 3 del juego

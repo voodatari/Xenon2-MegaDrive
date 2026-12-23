@@ -12,33 +12,65 @@
     .globl  eng_marco, eng_cambio, eng_panel
 eng_marco:  jmp     eng_marco_c         | $17D6 movea.l [cabecera+0],a0: empieza el dibujo de un paso
 eng_cambio: jmp     eng_cambio_c        | $205E move.l $406,d0: cambio de pantallas (tras la espera del haz)
+    .globl  eng_espera
+eng_espera: jmp     eng_espera_c        | $202E move.l #$7800,d7: el paso está dibujado, empieza la espera
 eng_panel:  jmp     eng_panel_c         | $6C16 lea $19A9E,a2: fondo del marcador tras borrar las pantallas
     .globl  eng_grafico, eng_grafico_destello, eng_bob_detras
 eng_grafico: jmp    eng_grafico_c       | $129A bsr $107E: dibuja el gráfico a0 en d0, d1
 eng_grafico_destello: jmp eng_grafico_destello_c  | $137C lo mismo, en blanco
 eng_bob_detras: jmp eng_bob_detras_c    | $1438 move.w $20(a0),d0: el objeto a0, detrás del decorado
-    .globl  eng_marcador_energia, eng_marcador_iconos, eng_marcador_puntos, eng_marcador_inicio
-eng_marcador_energia: jmp eng_marcador_energia_c  | $16BE tst.b $A6B
+    .globl  eng_marcador_energia, eng_marcador_iconos, eng_marcador_cifra, eng_marcador_inicio
+eng_marcador_energia: jmp eng_marcador_energia_c  | $16C6 sf $A6B
 eng_marcador_iconos: jmp eng_marcador_iconos_c    | $176E move.w $CCA,d0
-eng_marcador_puntos: jmp eng_marcador_puntos_c    | $6766 move.l $C92,d0
+eng_marcador_cifra: jmp eng_marcador_cifra_c      | $67D2 adda.l #0,a4: cifra de los puntos en a1
 eng_marcador_inicio: jmp eng_marcador_inicio_c    | $668C tst.w $428
     .globl  eng_tiles, eng_tiles_destello
 eng_tiles:  jmp     eng_tiles_c         | $E8A jmp $18B6: bloque de tiles de un objeto (a1 tiles, d0-d3)
 eng_tiles_destello: jmp eng_tiles_destello_c  | $E96 jmp $1BD0: lo mismo, en blanco
+    .globl  eng_objeto, eng_copia_mapa
+eng_objeto: jmp     eng_objeto_c        | $3672 movea.l 6(a0),a1: el bucle de dibujo llama al objeto a0
+eng_copia_mapa: jmp eng_copia_mapa_c    | $6F9A lea $3BCAC,a1: copia del mapa para el segundo jugador
+    .globl  eng_curva
+eng_curva:  jmp     eng_curva_c         | $9762 lea $98F6,a2: bucle del movimiento en curva de los objetos
 
     .section .text
+| $17D6 copia el fondo lejano y redibuja el mapa visible con el blitter: en la consola eso lo hacen los planos (la
+| escena se apunta aquí), así que se vuelve directamente a quien la llamó. La rutina solo escribe registros del
+| blitter y nadie usa los registros que deja (lo siguiente, $233A o $1F22, carga los suyos).
 eng_marco_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
     jsr     escena_empezar
     movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifdef EXACTO                           | construir.py --exacto: el juego hace todo su trabajo, al ciclo con el Amiga
     movea.l CABECERA_RAM,%a0
+.else
+    addq.l  #4,%sp                      | sin la vuelta a $17DC
+.endif
     rts
 
+| La escena se prepara al empezar la espera del juego (en el tiempo que esperaría) y se publica en el cambio de
+| pantallas; la preparación va con su propia pila (en la zona de las escenas) si la hay.
+eng_espera_c:
+    lea     escena_lista,%a0
+    bsr.s   1f
+    move.l  #0x7800,%d7
+    rts
 eng_cambio_c:
-    movem.l %d0-%d1/%a0-%a1,-(%sp)
-    jsr     escena_lista
-    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    lea     escena_cambio,%a0
+    bsr.s   1f
     move.l  SOMBRA+0x406,%d0
+    rts
+1:  movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  pila_escena_fin,%d0
+    beq.s   2f
+    movea.l %sp,%a1
+    movea.l %d0,%sp
+    move.l  %a1,-(%sp)
+    jsr     (%a0)
+    movea.l (%sp),%sp
+    bra.s   3f
+2:  jsr     (%a0)
+3:  movem.l (%sp)+,%d0-%d1/%a0-%a1
     rts
 
 | El fondo del marcador se pinta en las dos pantallas con los punteros que deja el borrado (líneas 192 de cada una):
@@ -49,21 +81,176 @@ eng_panel_c:
     lea     0x19A9E,%a2
     rts
 
-| Gráficos y objetos: se apuntan y la rutina del juego sigue igual (su blitter no existe en la consola).
+| Gráficos y objetos: se apuntan y se vuelve a quien llamó a la rutina de dibujo ($128E/$E90 o $1370/$F14): lo que
+| queda de ella ($107E recorta, $10F6 y el resto solo escriben registros del blitter) no sirve en la consola. Esa rutina
+| cambiaba d0-d7 y a0-a2 (quien la llama no cuenta con ellos), así que aquí se pueden usar sin guardarlos.
+| Entrada: a0 = gráfico, d0 = x, d1 = y.
 eng_grafico_c:
-    movem.l %d0-%d1/%a0-%a1,-(%sp)
-    pea     0.w
-    bra.s   1f
+.ifdef EXACTO
+    movem.l %d0-%d7/%a0-%a2,-(%sp)
+    bsr.s   1f
+    movem.l (%sp)+,%d0-%d7/%a0-%a2
+    jmp     0x107E                      | el bsr que se quitó
+1:
+.endif
+    move.l  %a0,%d3
+    andi.l  #0xFFFFFF,%d3
+    btst    #0,%d3
+    bne.s   1f
+    move.w  %d1,%d2
+    move.w  %d0,%d1
+    move.l  %d3,%d0
+    bsr.s   bob_registrar
+1:
+.ifdef EXACTO
+    rts
+.endif
+    addq.l  #4,%sp                      | sin la vuelta a $129E
+    rts
 eng_grafico_destello_c:
-    movem.l %d0-%d1/%a0-%a1,-(%sp)
-    pea     1.w
-1:  move.l  %d1,-(%sp)
-    move.l  %d0,-(%sp)
-    move.l  %a0,-(%sp)
-    jsr     escena_grafico
-    lea     16(%sp),%sp
-    movem.l (%sp)+,%d0-%d1/%a0-%a1
-    jmp     0x107E                      | el bsr que se quitó (vuelve a la instrucción siguiente)
+.ifdef EXACTO
+    movem.l %d0-%d7/%a0-%a2,-(%sp)
+    bsr.s   1f
+    movem.l (%sp)+,%d0-%d7/%a0-%a2
+    jmp     0x107E
+1:
+.endif
+    move.l  %a0,%d3
+    andi.l  #0xFFFFFF,%d3
+    btst    #0,%d3
+    bne.s   1f
+    move.w  %d1,%d2
+    move.w  %d0,%d1
+    move.l  %d3,%d0
+    ori.l   #0x01000000,%d0             | modo 1: destello
+    bsr.s   bob_registrar
+1:
+.ifdef EXACTO
+    rts
+.endif
+    addq.l  #4,%sp                      | sin la vuelta a $1380
+    rts
+
+| void bob_apuntar(uint32_t gfx, int32_t x, int32_t y) para el C (bloques de tiles, objetos detrás del decorado).
+    .globl  bob_apuntar
+bob_apuntar:
+    move.l  %d2,-(%sp)
+    move.l  8(%sp),%d0
+    move.w  14(%sp),%d1
+    move.w  18(%sp),%d2
+    bsr.s   bob_registrar
+    move.l  (%sp)+,%d2
+    rts
+
+| Apunta un objeto en la escena que se llena: d0 = gráfico | tipo << 24, d1.w = x, d2.w = y, y el registro del objeto
+| que dibuja (enganche de $3672). Solo se guarda: objetos_lista (objetos.s) quita los repetidos, los busca en la
+| escena anterior y hace los sprites al preparar la escena. bob_libre/bob_fin son de la escena que se llena (los pone
+| escena_reiniciar; los dos a 0 si no hay zona). Si se llena, da la vuelta y quedan los de encima. Cambia d0 y a0-a1.
+| Registro (Bob en escena.c): +0 gráfico, +4 x, +6 y, +8 objeto_actual+2 (objetos_lista lo cambia por id y ord).
+    .set    E_BOBS, 0
+    .set    E_N, 18
+bob_registrar:
+    movea.l bob_libre,%a0
+    cmpa.l  bob_fin,%a0
+    bcc.s   8f
+1:  move.l  %d0,(%a0)+
+    move.w  %d1,(%a0)+
+    move.w  %d2,(%a0)+
+    move.w  objeto_actual+2,(%a0)+
+    addq.l  #2,%a0
+    move.l  %a0,bob_libre
+9:  rts
+8:  tst.l   bob_fin
+    beq.s   9b                          | sin zona
+    movea.l construyendo,%a1
+    move.w  bobs_cap,E_N(%a1)           | (escena_lista: llena)
+    movea.l E_BOBS(%a1),%a0
+    addq.w  #1,dbg_bobs_perdidos
+    bra.s   1b
+
+| Movimiento en curva ($9740; el bucle $9762-$97DA): en cada paso pequeño x y y suman el coseno y el seno del ángulo
+| (bytes de la tabla $98F6 por 1024) y el ángulo y su velocidad avanzan. Hasta D = d7.w pasos o hasta que se acaban los
+| C = [a0+$28].w del tramo del guion: si D <= C vuelve con d7 = -1 y [a0+$28] = C - D; si no, [a0+$28] = -1,
+| d7 = D - C y sigue con el guion en $97DC. Aquí lo mismo, con los mismos registros y la misma memoria al salir, pero
+| sumando los bytes de la tabla y multiplicando por 1024 al final (cada suma del original es el byte por 1024 exacto,
+| sin restos), en la mitad de ciclos. Con D o C fuera de lo normal, el bucle original (vuelve a $9768).
+eng_curva_c:
+    lea     0x98F6,%a2
+.ifndef EXACTO
+    move.w  0x28(%a0),%d6               | C
+    ble     9f
+    tst.w   %d7                         | D
+    ble     9f
+    cmpi.w  #255,%d7                    | (la suma de los bytes cabe en una palabra)
+    bhi     9f
+    addq.l  #4,%sp                      | sin la vuelta a $9768
+    movem.l %d2/%a1,-(%sp)
+    cmp.w   %d6,%d7
+    bgt.s   1f
+    sub.w   %d7,%d6                     | D <= C: D pasos, [a0+$28] = C - D, d7 = -1 y se vuelve
+    move.w  %d6,0x28(%a0)
+    move.w  #-1,-(%sp)
+    bra.s   2f
+1:  move.w  %d7,%d2                     | D > C: C pasos, [a0+$28] = -1, d7 = D - C y se sigue en $97DC
+    sub.w   %d6,%d2
+    move.w  %d2,-(%sp)
+    move.w  #-1,0x28(%a0)
+    move.w  %d6,%d7
+2:
+.ifdef DEPURAR                          | el banco cobra al juego lo que costaba el original (188 + 170 n, + 20 si sigue)
+    move.w  %d7,%d2
+    mulu.w  #170,%d2
+    addi.w  #188,%d2
+    tst.w   (%sp)
+    bmi.s   5f
+    addi.w  #20,%d2
+5:  move.w  %d2,0xA1FF08
+.endif
+    subq.w  #1,%d7
+    move.l  0x20(%a0),%d0               | x (16.16)
+    move.l  0x24(%a0),%d1               | y
+    move.l  0x2A(%a0),%d3               | ángulo: palabra baja = índice, alta = fracción
+    move.l  0x4E(%a0),%d4               | su velocidad
+    move.w  0x52(%a0),%d5               | y su aceleración
+    ext.l   %d5
+    moveq   #0,%d2                      | suma de los senos (y)
+    suba.l  %a1,%a1                     | y de los cosenos (x)
+3:  move.b  0(%a2,%d3.w),%d6
+    ext.w   %d6
+    add.w   %d6,%d2
+    move.b  64(%a2,%d3.w),%d6
+    ext.w   %d6
+    adda.w  %d6,%a1
+    swap    %d3
+    add.l   %d4,%d3
+    swap    %d3
+    andi.w  #255,%d3
+    add.l   %d5,%d4
+    dbf     %d7,3b
+    swap    %d6                         | d6 como lo deja el original: el último coseno por 1024
+    clr.w   %d6
+    asr.l   #6,%d6
+    ext.l   %d2
+    asl.l   #8,%d2
+    asl.l   #2,%d2
+    add.l   %d2,%d1
+    move.l  %a1,%d2
+    asl.l   #8,%d2
+    asl.l   #2,%d2
+    add.l   %d2,%d0
+    move.l  %d0,0x20(%a0)
+    move.l  %d1,0x24(%a0)
+    move.l  %d3,0x2A(%a0)
+    move.l  %d4,0x4E(%a0)
+    move.w  (%sp)+,%d7
+    movem.l (%sp)+,%d2/%a1
+    tst.w   %d7
+    bmi.s   4f
+    jmp     0x97DC
+4:  rts
+9:
+.endif
+    rts                                 | al bucle original
 
 eng_bob_detras_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
@@ -77,20 +264,27 @@ eng_bob_detras_c:
     rts
 
 | Bloques de tiles de los objetos (las entradas $E8A/$E96 de la tabla de rutinas; el mapa entra directo por $18A0):
-| a1 = números de tile, d0 + 1 columnas, d1 + 1 filas, d2 = y, d3 = x / 2. Se apuntan y sigue la rutina del juego.
+| a1 = números de tile, d0 + 1 columnas, d1 + 1 filas, d2 = y, d3 = x / 2. Se apuntan y se vuelve: $18B6 y $1BD0 solo
+| escriben registros del blitter.
 eng_tiles_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
     pea     0.w
     bsr.s   eng_tiles_apuntar
     movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifdef EXACTO
     jmp     0x18B6
+.endif
+    rts
 
 eng_tiles_destello_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
     pea     1.w
     bsr.s   eng_tiles_apuntar
     movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifdef EXACTO
     jmp     0x1BD0
+.endif
+    rts
 
 | (en la pila: vuelta, modo, d0, d1, a0, a1 guardados)
 eng_tiles_apuntar:
@@ -105,20 +299,53 @@ eng_tiles_apuntar:
     move.l  (%sp)+,(%sp)                | quita el modo: la vuelta queda donde estaba
     rts
 
-| Rutinas del marcador: el vblank lo vuelve a mirar en las dos imágenes siguientes (escena_cada_imagen).
-eng_marcador_energia_c:
-    move.b  #2,marcador_sucio
-    tst.b   SOMBRA+0xA6B
+| Objeto que dibuja (para seguir sus gráficos de un paso al siguiente al interpolar).
+eng_objeto_c:
+    move.l  %a0,objeto_actual
+    movea.l 6(%a0),%a1
     rts
-eng_marcador_iconos_c:
-    move.b  #2,marcador_sucio
-    move.w  SOMBRA+0xCCA,%d0
+
+| Copia del mapa (a0) para el segundo jugador: el juego la hace igual; antes, el controlador suelta ese sitio (con un
+| jugador nadie la lee después y es la zona de las escenas).
+eng_copia_mapa_c:
+    movem.l %d0-%d1/%a0,-(%sp)
+    jsr     escena_copia_mapa
+    movem.l (%sp)+,%d0-%d1/%a0
+    lea     ZONA_1P,%a1
     rts
-eng_marcador_puntos_c:
-    move.b  #2,marcador_sucio
-    move.l  SOMBRA+0xC92,%d0
+
+| Rutinas del marcador: apuntan las columnas (celdas de 8 píxeles) que escribe cada una, bit c de marcador_celdas (0-31)
+| o c-32 de marcador_celdas_b (un byte); al acabar el paso (escena_lista) pasan al vblank, que las convierte.
+eng_marcador_energia_c:                 | $16C6, si hay que dibujar la barra (39 píxeles desde x=91 o x=190)
+    tst.w   SOMBRA+0x428
+    bne.s   1f
+    ori.l   #0x0001F800,marcador_celdas | columnas 11-16
+    bra.s   2f
+1:  ori.l   #0x1F800000,marcador_celdas | jugador 2: columnas 23-28
+2:  sf      SOMBRA+0xA6B
     rts
-eng_marcador_inicio_c:
+eng_marcador_iconos_c:                  | $176E: columna 17 o 22
+    tst.w   SOMBRA+0x428
+    bne.s   1f
+    ori.l   #0x00020000,marcador_celdas
+    bra.s   2f
+1:  ori.l   #0x00400000,marcador_celdas
+2:  move.w  SOMBRA+0xCCA,%d0
+    rts
+eng_marcador_cifra_c:                   | $67D2: a1 = la cifra en la línea 192 (d0 y d1 se cargan después)
+    move.l  %a1,%d0
+    subi.l  #MARCADOR_RAM,%d0           | columna 0-39
+    moveq   #0,%d1
+    cmpi.w  #32,%d0
+    bcc.s   1f
+    bset    %d0,%d1
+    or.l    %d1,marcador_celdas
+    bra.s   2f
+1:  bset    %d0,%d1                     | bit módulo 32: columnas 32-39 en el byte de marcador_celdas_b
+    or.b    %d1,marcador_celdas_b
+2:  rts
+eng_marcador_inicio_c:                  | todo
+    ori.w   #0x03FF,marcador_grupos
     move.b  #2,marcador_sucio
     tst.w   SOMBRA+0x428
     rts

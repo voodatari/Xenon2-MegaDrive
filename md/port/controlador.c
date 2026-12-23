@@ -108,9 +108,20 @@ static void subir_paleta(void) {
     escena_paleta((volatile uint16_t*)(HW_BASE + COLOR00));
 }
 
+// Imágenes que dura el paso que empieza: el juego da un paso cada 3 de sus VBL; en NTSC falta su VBL en una imagen de
+// cada 6 (imagen_entrada).
+uint8_t imagenes_por_paso(void) {
+    if (es_pal) return 3;
+    uint8_t k = cuenta_ntsc, imagenes = 0;
+    for (int vbl = 0; vbl < 3; ++imagenes) {
+        if (++k == 6) k = 0;
+        else ++vbl;
+    }
+    return imagenes;
+}
+
 void imagen_vdp(void) {
     HW16(INTREQ) = INTREQ_VISTO;   // lo que el juego escriba en INTREQ a partir de aquí es posterior a esta VBL
-    escena_presentar();
     escena_cada_imagen();
     subir_paleta();
 }
