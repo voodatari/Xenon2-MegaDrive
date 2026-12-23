@@ -1,4 +1,4 @@
-# Xenon 2 Megablast para Mega Drive (sin empezar)
+# Xenon 2 Megablast para Mega Drive (en estudio)
 
 Port nativo de Xenon 2 Megablast (Amiga) a la Mega Drive usando su hardware de vídeo (planos de scroll, sprites,
 DMA). Proyecto local, en fase de estudio. Las instrucciones de trabajo y todo lo que se sabe del juego están en
