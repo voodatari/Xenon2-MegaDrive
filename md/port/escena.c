@@ -137,6 +137,7 @@ static inline uint16_t vdp_tomar(void);
 static inline void vdp_soltar(uint16_t sr);
 
 void escena_carga(uint32_t sector) {
+    sonido_carga(sector);
     if (!++gen) gen = 1;
     zona_libre_ok = (sector == 11 || sector == 250 || sector == 514 || sector == 799 || sector == 1154);
     if (zona_libre_ok) tienda_salir();

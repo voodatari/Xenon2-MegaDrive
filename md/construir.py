@@ -14,6 +14,7 @@ uso: python -I md/construir.py --assets DIR [--sgdk DIR] [--out DIR]
 """
 import argparse
 import json
+import shutil
 import os
 import struct
 import subprocess
@@ -59,6 +60,7 @@ PARCHES = [
 GANCHOS = [
     ("game", 0x17D6, ("2079", "CAB", 0), "eng_marco", 20),     # movea.l [cabecera+0].l,a0
     ("game", 0x202E, bytes.fromhex("2e3c00007800"), "eng_espera", 12),   # move.l #$7800,d7: empieza la espera
+    ("game", 0x2034, bytes.fromhex("3038841C"), "eng_ocio", 12),     # move.w $41C.w,d0: bucle de la espera
     ("game", 0x205E, bytes.fromhex("20388406"), "eng_cambio", 16),   # move.l $406.w,d0
     ("game", 0x6C16, bytes.fromhex("45f900019a9e"), "eng_panel", 12),  # lea $19A9E,a2: fondo del marcador
     # bsr $107E de las rutinas de bobs, tras cargar d0 = x, d1 = y, a0 = gráfico: $128E (objeto) cae en $129A, y $E90
@@ -109,7 +111,16 @@ GANCHOS = [
 ] + [("level6", a, None, "eng_tienda_tira", 18)       # bsr $56912 (tira de 7 palabras por línea)
      for a in (0x5663A, 0x5664E, 0x5667A, 0x566B8, 0x566DC, 0x5690C)] + \
     [("level6", a, None, "eng_tienda_negro", 18)      # bsr $553F2 (borrado en negro)
-     for a in (0x55368, 0x55374, 0x568FC)]
+     for a in (0x55368, 0x55374, 0x568FC)] + \
+    [(m, a, ("33C1" if r == "d1" else "33C2", "HW", 0x96), "eng_dmacon_" + r, 16)   # move.w dN,$DFF096 (sonido.c)
+     for m, a, r in (("game", 0x1A130, "d1"), ("game", 0x1A244, "d1"), ("game", 0x1A2E0, "d1"),
+                     ("game", 0x1B30E, "d2"), ("game", 0x1B494, "d2"), ("game", 0x1B4FE, "d2"),
+                     ("game", 0x1B5B2, "d2"), ("game", 0x1B5C8, "d2"), ("game", 0x1B5EE, "d2"),
+                     ("game", 0x1B6C8, "d2"), ("level6", 0x64A6A, "d2"), ("level6", 0x64B10, "d2"),
+                     ("level6", 0x64B7A, "d2"), ("level6", 0x64C2E, "d2"), ("level6", 0x64C44, "d2"),
+                     ("level6", 0x64C6A, "d2"), ("level6", 0x64D44, "d2"))] + \
+    [(m, a, ("33FC%04X" % v, "HW", 0x96), "eng_dmacon_%x" % v, 16)    # move.w #v,$DFF096 (20 ciclos: 16 + el nop)
+     for m, a, v in (("game", 0x773E, 0x2F), ("game", 0x1A0C2, 0xF), ("game", 0x1A500, 0xF), ("level6", 0x647F6, 0xF))]
 BSR_DESTINO = {"eng_tienda_tira": 0x56912, "eng_tienda_negro": 0x553F2}
 # Coste para el banco de las instrucciones cambiadas por TRAP (move.w d8(pc,d5.w),d5; tst.w (a1); tst.w 0(a1,d3.w))
 COSTE_TRAP = {0x22EE: 14, 0x5636A: 8, 0x5638C: 14}
@@ -141,6 +152,37 @@ def rayo_graficos(juego, base5):
             t.append("rayo_%d_%d:" % (w, h))
             t.append("    .word 0, 0, %d, %d" % (ancho, h - 1))
             t.extend([fila] * h)
+    return t
+
+
+def sonido_tablas(bin_dir, obj, cons, ta):
+    """Lo que necesita port/sonido.c: el programa del Z80 (port/dac.s80, con el sjasm de SGDK), las tablas de volumen
+    (((muestra * v) >> 6) + 128 para v = 0..64, indexadas por la muestra como byte sin signo), la de recorte (suma de los 4
+    canales -512..511 -> la mitad, recortada a 8 bits, + $80 para el DAC) y dónde está en la ROM cada módulo de nivel
+    (la tienda y el final traen muestras propias en el suyo)."""
+    fuente = (PORT / "dac.s80").read_text(encoding="utf-8")
+    if "TA equ 1024-5" not in fuente:
+        raise SystemExit("port/dac.s80: no encuentro TA equ 1024-5")
+    (obj / "dac.s80").write_text(fuente.replace("TA equ 1024-5", "TA equ 1024-%d" % ta), encoding="utf-8")
+    r = subprocess.run([str(bin_dir / "sjasm.exe"), "dac.s80", "dac.bin", "dac.lst"], cwd=obj, capture_output=True,
+                       text=True, env=ENV)
+    if r.returncode != 0 or "Errors: 0" not in r.stdout:
+        sys.stdout.write(r.stdout + r.stderr)
+        raise SystemExit("falló sjasm con port/dac.s80")
+    t = ["    .globl sonido_vol, sonido_recorte, z80_programa, z80_programa_fin, sonido_modulos", "sonido_vol:"]
+    for v in range(65):
+        fila = [(((u - 256 if u >= 128 else u) * v) >> 6) + 128 for u in range(256)]
+        t.extend("    .byte %s" % ", ".join(str(x) for x in fila[i:i + 16]) for i in range(0, 256, 16))
+    t.append("sonido_recorte:")
+    fila = [max(-128, min(127, (s - 512) >> 1)) + 128 for s in range(1024)]
+    t.extend("    .byte %s" % ", ".join(str(x) for x in fila[i:i + 16]) for i in range(0, 1024, 16))
+    t += ["z80_programa:", '    .incbin "%s"' % (obj / "dac.bin").as_posix(), "z80_programa_fin:", "    .even",
+          "sonido_modulos:"]
+    for nombre, sec in (("level1", 11), ("level2", 250), ("level3", 514), ("level4", 799), ("level5", 1154),
+                        ("level6", 1476)):
+        base = cons["rom_base"][nombre]
+        t.append("    .word %d, 0x%X, 0x%X" % (sec, base >> 16, base & 0xFFFF))
+    t.append("    .word 0xFFFF, 0, 0")
     return t
 
 
@@ -194,9 +236,15 @@ def main():
     ap.add_argument("--depurar", action="store_true", help="controlador con el puerto de depuración del banco")
     ap.add_argument("--exacto", action="store_true",
                     help="el juego hace también el trabajo de su blitter (al ciclo con el Amiga, para comparar)")
+    ap.add_argument("--sin-sonido", action="store_true", help="sin mezclar el sonido (para medir lo que cuesta)")
+    ap.add_argument("--ta", type=int, default=5, help="una muestra al DAC cada vez que el temporizador A cuenta N muestras FM "
+                    "(5 = 10,6 kHz)")
     args = ap.parse_args()
     if args.depurar:
         CFLAGS.append("-DDEPURAR")
+    if args.sin_sonido or args.exacto:     # la ROM exacta es para comparar la lógica con el Amiga: sin sonido
+        CFLAGS.append("-DSIN_SONIDO")
+    CFLAGS.append("-DTA_N=%d" % args.ta)
     asflags = ["-Wa,--defsym,EXACTO=1"] if args.exacto else []
     if args.depurar:
         asflags.append("-Wa,--defsym,DEPURAR=1")
@@ -323,6 +371,7 @@ def main():
     tt, resumen, _ = tienda.generar(juego, cons["rom_base"]["level6"], obj)
     print(resumen)
     t.extend(tt)
+    t.extend(sonido_tablas(bin_dir, obj, cons, args.ta))
     (obj / "tablas.s").write_text("\n".join(t) + "\n", encoding="ascii")
 
     objs = []
@@ -358,40 +407,47 @@ def main():
     # Parches
     jmp = bytes([0x4E, 0xF9]) + sym["cargador"].to_bytes(4, "big")
     parches = [("game", 0x921A, bytes(juego[0x921A:0x9220]), jmp)] + PARCHES
+    def resolver(antes):            # bytes con una dirección reubicada: HW + desplazamiento, CAB = cabecera
+        if not isinstance(antes, tuple):
+            return antes
+        b = b""
+        k = 0
+        while k < len(antes):
+            if antes[k] == "HW":
+                b += (0xFF000000 | cons["hw"] + antes[k + 1]).to_bytes(4, "big")   # la reubicación lo deja así
+                k += 2
+            elif antes[k] == "CAB":
+                b += (0xFF000000 | cons["cabecera"] + antes[k + 1]).to_bytes(4, "big")
+                k += 2
+            else:
+                b += bytes.fromhex(antes[k])
+                k += 1
+        return b
     ganchos = []
     for mod, amiga, antes, tramp, coste in GANCHOS:
+        if args.exacto and (tramp == "eng_ocio" or tramp.startswith("eng_dmacon")):
+            continue                        # sin sonido: con estos enganches el juego se separa del Amiga en el banco
         if antes is None:                   # bsr.w a la rutina BSR_DESTINO[tramp]: se comprueba el desplazamiento
             a = cons["rom_base"][mod] + amiga - 0x54E00
             antes = bytes.fromhex("6100") + ((BSR_DESTINO[tramp] - amiga - 2) & 0xFFFF).to_bytes(2, "big")
-        n = len(antes) if isinstance(antes, bytes) else 6
-        # con 6 bytes (jsr o jmp abs.l) se salta directamente al código del controlador, sin el jmp del trampolín
-        dest = sym[tramp + "_c"] if n == 6 else sym[tramp]
-        assert n == 6 or dest < 0x8000, "trampolín fuera del alcance de jsr abs.w"
-        if isinstance(antes, bytes) and antes[:2] == b"\x4e\xf9":     # jmp abs.l: el trampolín vuelve con jmp
+        antes = resolver(antes)
+        n = len(antes)
+        # con 6 bytes o más (jsr o jmp abs.l) se salta directamente al código del controlador, sin el jmp del trampolín
+        dest = sym[tramp + "_c"] if n >= 6 else sym[tramp]
+        assert n in (4, 6, 8), "enganche de %d bytes" % n
+        assert n >= 6 or dest < 0x8000, "trampolín fuera del alcance de jsr abs.w"
+        if antes[:2] == b"\x4e\xf9":                 # jmp abs.l: el trampolín vuelve con jmp
             nuevo = bytes.fromhex("4EF9") + dest.to_bytes(4, "big")
         else:
             nuevo = (bytes.fromhex("4EB8") + dest.to_bytes(2, "big")) if n == 4 else \
-                    (bytes.fromhex("4EB9") + dest.to_bytes(4, "big"))
+                    (bytes.fromhex("4EB9") + dest.to_bytes(4, "big")) + bytes.fromhex("4E71") * ((n - 6) // 2)
         parches.append((mod, amiga, antes, nuevo))
         ganchos.append((amiga if mod == "game" else cons["rom_base"][mod] + amiga - 0x54E00, coste))
     for amiga, coste in COSTE_TRAP.items():
         ganchos.append((amiga if amiga < 0x54E00 else cons["rom_base"]["level3"] + amiga - 0x54E00, coste))
     (out / "ganchos.txt").write_text("".join("%X %d\n" % g for g in sorted(ganchos)), encoding="ascii")
     for mod, amiga, antes, nuevo in parches:
-        if isinstance(antes, tuple):        # bytes con una dirección reubicada: HW + desplazamiento, CAB = cabecera
-            b = b""
-            k = 0
-            while k < len(antes):
-                if antes[k] == "HW":
-                    b += (0xFF000000 | cons["hw"] + antes[k + 1]).to_bytes(4, "big")   # la reubicación lo deja así
-                    k += 2
-                elif antes[k] == "CAB":
-                    b += (0xFF000000 | cons["cabecera"] + antes[k + 1]).to_bytes(4, "big")
-                    k += 2
-                else:
-                    b += bytes.fromhex(antes[k])
-                    k += 1
-            antes = b
+        antes = resolver(antes)
         a = amiga if mod == "game" else cons["rom_base"][mod] + amiga - 0x54E00
         if bytes(rom[a:a + len(antes)]) != antes:
             raise SystemExit("parche %s $%06X: esperaba %s y hay %s" % (mod, amiga, antes.hex(), rom[a:a + len(antes)].hex()))

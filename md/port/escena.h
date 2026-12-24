@@ -30,3 +30,10 @@ extern const uint8_t tienda_trio[4];
 void tienda_cambio(void);
 void tienda_imagen(void);
 void tienda_salir(void);
+
+// sonido.c
+void sonido_iniciar(int pal);
+void sonido_carga(uint32_t sector);
+void sonido_dmacon(uint32_t v);
+void sonido_imagen(void);
+void sonido_ocio(void);
