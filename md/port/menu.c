@@ -360,11 +360,13 @@ static void escribir_planos(const Pantalla* p, int j) {
             }
             if (firma == M.firma[j][k][r]) continue;
             M.firma[j][k][r] = firma;
+            uint16_t sr = vdp_tomar();
             VDP_CTRL32 = CMD_VRAM_W(base + r * 128);
             if (!firma)
                 for (int c = 0; c < 20; ++c) VDP_DATA32 = 0;
             else
                 for (int c = 0; c < 40; ++c) VDP_DATA = e[c];
+            vdp_soltar(sr);
         }
     }
     // las líneas que no han cabido en los planos van con las reducidas (sprites)
@@ -374,11 +376,13 @@ static void escribir_planos(const Pantalla* p, int j) {
 
 static uint16_t spr_tam;                        // tamaño del último sprite escrito (para cerrar la lista)
 static void spr(uint16_t sat, int n, int y, uint16_t tam, uint16_t attr, int x) {
+    uint16_t sr = vdp_tomar();
     VDP_CTRL32 = CMD_VRAM_W(sat + n * 8);
     VDP_DATA = (uint16_t)(y + 128);
     VDP_DATA = (uint16_t)(tam << 8 | (n + 1));
     VDP_DATA = attr;
     VDP_DATA = (uint16_t)(x + 128);
+    vdp_soltar(sr);
     spr_tam = tam;
 }
 
@@ -415,9 +419,11 @@ static int sprites(const Pantalla* p, int j) {
         const Punto* q = &p->p[i];
         spr(sat, n++, q->y, 0, (uint16_t)(CPUNTO - 1 + q->c), q->x);
     }
+    uint16_t sr = vdp_tomar();
     VDP_CTRL32 = CMD_VRAM_W(sat + (n ? n - 1 : 0) * 8 + 2);   // el último acaba la lista
     VDP_DATA = n ? (uint16_t)(spr_tam << 8) : 0;
     if (!n) { VDP_CTRL32 = CMD_VRAM_W(sat); VDP_DATA = 0; }
+    vdp_soltar(sr);
     return n;
 }
 
@@ -447,18 +453,19 @@ int menu_hay(void) { return m_valida && actual()->usada; }
 
 static void publicar(Pantalla* p) {
     if (!menu_activo) entrar();
-    // Si la anterior aún no se ha visto (dos cambios en la misma imagen), se escribe encima: el juego de planos de
-    // atrás no se enseña hasta el vblank y aquí se escribe con las interrupciones cortadas. Esperar al vblank
-    // retrasaría al juego una imagen.
+    // Si la anterior aún no se ha visto (dos cambios en la misma imagen), se escribe encima en el juego de planos de
+    // atrás: su cambio queda anulado hasta acabar (M.pub = 0), así la interrupción de imagen no enseña nada a medias.
+    // Esperar al vblank retrasaría al juego una imagen. Las interrupciones solo se cortan al escribir cada fila o
+    // sprite en el VDP: el resto es cálculo, y cortarlas todo el rato (unas 200 líneas) retrasaba la interrupción de
+    // imagen tanto que el sonido se quedaba sin muestras.
+    M.pub = 0;
     int j = M.juego ^ 1;
-    uint16_t sr = vdp_tomar();
     // los planos se escriben antes que los sprites: las enteras que no caben pasan a z = 17 (en una copia: la pantalla
     // sigue siendo la del juego si la vuelve a mostrar)
     escribir_planos(p, j);
     sprites(p, j);
     for (int i = 0; i < p->nl; ++i)
         if (p->l[i].z == 17) p->l[i].z = 16;
-    vdp_soltar(sr);
     M.pub = p;
 }
 
