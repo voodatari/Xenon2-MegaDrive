@@ -12,7 +12,9 @@ Lo que el motor de sonido del juego necesita (conocimiento/re-notes/audio-notes.
 Canales 0 y 3 a la izquierda, 1 y 2 a la derecha; --mono los suma (la Mega Drive saca el DAC en mono).
 
 Uso: paula.py REGISTRO MEMORIA SALIDA.wav [--hz 48000] [--mono] [--filtro] [--desde IMAGEN] [--hasta IMAGEN]
-  MEMORIA: game_0400.bin (la imagen del juego desde $400) de los datos del jugador.
+             [--disco disc2.bin]
+  MEMORIA: game_0400.bin (la imagen del juego desde $400) de los datos del jugador. Con --disco, lo que hay desde
+  $54E00 es el módulo de la tienda y el final (sector 1476), que trae sus propias muestras.
 """
 import argparse
 import math
@@ -50,13 +52,13 @@ def leer_registro(path):
     return ev
 
 
-def generar(ev, mem, hz, desde, hasta):
+def generar(ev, mem, hz, desde, hasta, modulo=b""):
     """Lista de (izquierda, derecha) por muestra de salida, -1..1 (sin filtro)."""
     ch = [Canal() for _ in range(4)]
     def s8(a):
         a &= 0x7FFFF
-        i = a - 0x400
-        v = mem[i] if 0 <= i < len(mem) else 0
+        m, i = (modulo, a - 0x54E00) if a >= 0x54E00 else (mem, a - 0x400)
+        v = m[i] if 0 <= i < len(m) else 0
         return v - 256 if v >= 128 else v
     out = []
     t0 = desde / IMAGEN_HZ
@@ -144,11 +146,13 @@ def main():
     ap.add_argument("--filtro", action="store_true")
     ap.add_argument("--desde", type=float, default=0)
     ap.add_argument("--hasta", type=float, default=None)
+    ap.add_argument("--disco")
     a = ap.parse_args()
     ev = leer_registro(a.registro)
     mem = open(a.memoria, "rb").read()
     hasta = a.hasta if a.hasta is not None else ev[-1][0] + 1
-    m = generar(ev, mem, a.hz, a.desde, hasta)
+    modulo = open(a.disco, "rb").read()[1476 * 512:1476 * 512 + 0x80000 - 0x54E00] if a.disco else b""
+    m = generar(ev, mem, a.hz, a.desde, hasta, modulo)
     if a.filtro:
         m = filtro_a500(m, a.hz)
     escribir_wav(a.salida, m, a.hz, a.mono)
