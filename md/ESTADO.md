@@ -10,6 +10,12 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   (catálogo por nivel) y se suben a la VRAM por DMA en el vblank cuando hacen falta. Los bloques de tiles de los
   objetos grandes van al plano A.
 - **Marcador**: plano window, celda a celda cuando cambia.
+- **Rayos y estrellas**: el cuerpo de los rayos anchos del jugador (`$64A0`) y del rayo vertical de los enemigos del
+  nivel 5 (`$56A10`) y las estrellas de un punto (`$233A`, solo donde el fondo es negro) se apuntan como objetos, así
+  que se interpolan. Comparados con el Amiga (partidas `shop5`, `level5`, `level1_play`): en las imágenes que caen en
+  un cambio de paso, el mismo largo y las mismas estrellas. En el modo Amiga del banco salen además líneas de puntos
+  junto al rayo de los enemigos. Son restos de estrellas viejas que la copia de la pantalla que lee la CPU nunca
+  borra (el mismo defecto del banco que en la tienda), no del juego.
 - **Ritmo**: un paso de lógica cada 3 imágenes en PAL (16,67 por segundo, como el Amiga). En NTSC el juego recibe su
   VBL en 5 de cada 6 imágenes, así que los pasos duran 3 o 4 imágenes (16,6 por segundo).
 - **Interpolación**: la posición de cada sprite y el scroll se interpolan entre dos pasos, así que la imagen se mueve
@@ -38,6 +44,9 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   Con `--cobrar-drv` simula la consola real (el tiempo del controlador cuenta); sin él, el tiempo del controlador se
   devuelve y el juego sigue al ciclo la partida del Amiga.
 - Comparar la lógica con el original: `herramientas/banco68k/comparar.py --consola --rom out/md_exacto/x2md.bin todas`.
+- Comparar imágenes con el Amiga: con la ROM `--exacto` (la normal y la de depuración se separan del Amiga en
+  algunas partidas). La consola enseña cada paso un paso más tarde, moviéndose entre los dos: se compara la imagen
+  de la consola de cada cambio de paso con la del Amiga 3 imágenes antes.
 - Comprobación de cada optimización: con la ROM `--depurar`, 56 capturas de 4 partidas (niveles 1, 3, 4 y 5) idénticas
   píxel a píxel a las de antes, el mismo número de pasos y la misma memoria del juego paso a paso.
 
@@ -59,8 +68,7 @@ el juego ~210 000 ciclos y el controlador ~200 000 (lista de sprites ~69 000, ca
 
 ## Qué falta
 
-- Estrellas de los jefes (`$22DA`): se calculan pero no se dibujan.
 - Sonido: el motor del Amiga sigue corriendo (cuesta ~5 000 ciclos por imagen) pero no suena; falta un controlador
   para el YM2612/PSG/Z80 y rehacer la música.
-- Rayo del nivel 5, objetos detrás del decorado (`$1438`), modo de dos jugadores (lista de sprites simple, menos sitio).
+- Objetos detrás del decorado (`$1438`), modo de dos jugadores (lista de sprites simple, menos sitio).
 - Generador de la ROM en el PC del jugador a partir de su ADF, y pruebas en BlastEm y en consola real.
