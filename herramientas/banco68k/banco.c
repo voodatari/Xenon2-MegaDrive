@@ -532,6 +532,64 @@ static inline int drv_pc(void) {
     return pc < 0x400 || (pc >= drv_lo && pc < 0x400000);
 }
 #include "vdp_md.c"
+// Z80 (consola): su RAM de 8 KB y lo que hace el programa de md/port/dac.s80, sin emularlo: una muestra del anillo
+// ($1000-$13FF) al DAC por cada desbordamiento del temporizador A del YM2612 (reloj maestro / 7 / 144 / N = 3420 /
+// (1008 N) muestras por línea, en PAL y en NTSC; sonido.c deja N en $0FF1), $80 en su sitio y la posición / 4 en $0FF0. Corre desde que el 68000 lo saca
+// de reset con el programa cargado. --sonido F.wav guarda lo que sale (8 bits sin signo).
+static uint8_t z80_ram[0x2000];
+static int z80_reset_alto, z80_corre;
+static uint32_t z80_acum, z80_lee, z80_periodo = 5040;     // 1008 * 5
+static uint8_t* sonido_buf;
+static size_t sonido_n, sonido_cap;
+static const char* sonido_wav;
+static uint32_t pila_dir, pila_tam;     // --pila: zona de pila (la pone a cero el arranque) para medir su uso
+static void z80_linea(void) {
+    if (!z80_corre) return;
+    z80_acum += 3420;
+    while (z80_acum >= z80_periodo) {
+        z80_acum -= z80_periodo;
+        uint8_t b = z80_ram[0x1000 + z80_lee];
+        z80_ram[0x1000 + z80_lee] = 0x80;
+        z80_lee = (z80_lee + 1) & 1023;
+        z80_ram[0x0FF0] = (uint8_t)(z80_lee >> 2);
+        if (sonido_wav) {
+            if (sonido_n == sonido_cap) {
+                sonido_cap = sonido_cap ? 2 * sonido_cap : 1 << 20;
+                sonido_buf = realloc(sonido_buf, sonido_cap);
+            }
+            sonido_buf[sonido_n++] = b;
+        }
+    }
+}
+static void z80_reset(uint8_t v) {
+    int alto = v & 1;
+    if (alto && !z80_reset_alto) {                  // sale de reset: el programa empieza (si es el de dac.s80)
+        z80_corre = z80_ram[0] == 0xF3;
+        z80_periodo = 1008u * (z80_ram[0x0FF1] ? z80_ram[0x0FF1] : 5);
+        z80_lee = 0;
+        z80_acum = 0;
+    }
+    if (!alto) z80_corre = 0;
+    z80_reset_alto = alto;
+}
+static void sonido_guardar(void) {
+    if (!sonido_wav) return;
+    FILE* f = fopen(sonido_wav, "wb");
+    if (!f) return;
+    uint32_t hz = (uint32_t)((md_ntsc ? 53693175.0 : 53203424.0) / z80_periodo + 0.5), n = (uint32_t)sonido_n;
+    uint8_t h[44] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 1, 0};
+    uint32_t v[] = {hz, hz};
+    memcpy(h + 24, &v[0], 4);
+    memcpy(h + 28, &v[1], 4);
+    h[32] = 1; h[34] = 8;
+    memcpy(h + 36, "data", 4);
+    memcpy(h + 40, &n, 4);
+    uint32_t riff = 36 + n;
+    memcpy(h + 4, &riff, 4);
+    fwrite(h, 1, 44, f);
+    fwrite(sonido_buf, 1, sonido_n, f);
+    fclose(f);
+}
 static uint8_t md_io_read8(uint32_t a) {
     if (a == 0xA10001) return md_ntsc ? 0xA0 : 0xE0;     // extranjera, PAL (o NTSC), sin unidad de expansión
     if (a == 0xA10003) {
@@ -541,6 +599,7 @@ static uint8_t md_io_read8(uint32_t a) {
     }
     if (a >= 0xA10004 && a < 0xA10020) return 0xFF;
     if (a == 0xA11100 || a == 0xA11101) return 0x00;      // bus del Z80 concedido
+    if (a >= 0xA00000 && a < 0xA04000) return z80_ram[a & 0x1FFF];
     if (a >= 0xA00000 && a < 0xA10000) return 0;
     if ((a & 0xFFFFE0) == 0xC00000) {
         uint32_t r = a & 0x1F;
@@ -587,8 +646,10 @@ static void md_io_write8(uint32_t a, uint8_t v) {
     }
     if (a == 0xA10003) { pad_th = v & 0x40; return; }
     if (a >= 0xA10000 && a < 0xA10020) return;
+    if (a == 0xA11200) { z80_reset(v); return; }
     if (a >= 0xA11100 && a < 0xA11202) return;
     if (a >= 0xA14000 && a < 0xA14004) return;
+    if (a >= 0xA00000 && a < 0xA04000) { z80_ram[a & 0x1FFF] = v; return; }
     if (a >= 0xA00000 && a < 0xA10000) return;
     if ((a & 0xFFFFE0) == 0xC00000) return;               // VDP: lo hace la palabra
     ++md_io_unknown;
@@ -1112,6 +1173,7 @@ static void run_frame_md(void) {
         // interrupción de línea: al final de la línea activa reg10 (una por imagen si reg10 >= 120)
         if ((vdp_regs[0] & 0x10) && cur_line == MD_VBLANK_LINES + vdp_regs[10] + 1) m68k_set_irq(4);
         if (!game_started && consola_boot_done) { cur_line = MD_LINES; break; }
+        z80_linea();
         int budget = md_cyc_line - cpu_debt;
         line_debt0 = cpu_debt;
         line_used = 0;
@@ -1310,6 +1372,11 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--blits") && i + 1 < argc) blit_f = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--hw") && i + 1 < argc) { hw_file = argv[++i]; hw_on = 1; }
         else if (!strcmp(argv[i], "--paula") && i + 1 < argc) paula_f = fopen(argv[++i], "w");
+        else if (!strcmp(argv[i], "--sonido") && i + 1 < argc) sonido_wav = argv[++i];
+        else if (!strcmp(argv[i], "--pila") && i + 2 < argc) {
+            pila_dir = (uint32_t)strtoul(argv[++i], 0, 16);
+            pila_tam = (uint32_t)strtoul(argv[++i], 0, 0);
+        }
         else if (!strcmp(argv[i], "--capturar") && i + 1 < argc && ncap < 256) {
             char* sp = argv[++i];
             char* colon = strchr(sp, ':');
@@ -1491,6 +1558,12 @@ int main(int argc, char** argv) {
                watches[i].hi, watches[i].n, watches[i].f0, watches[i].f1);
     if (reg_f) fclose(reg_f);
     if (paula_f) fclose(paula_f);
+    sonido_guardar();
+    if (pila_tam) {
+        uint32_t u = 0;
+        while (u < pila_tam && peek(pila_dir + u, 1) == 0) ++u;
+        printf("pila: %u de %u bytes usados (lo que no quedó a cero)\n", pila_tam - u, pila_tam);
+    }
     if (hw_file) {
         FILE* hf = fopen(hw_file, "w");
         if (hf) {

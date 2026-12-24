@@ -36,7 +36,7 @@ def main():
         run([make, str(gen) + os.sep, MUSASHI / "m68k_in.c"])
     srcs = [HERE / "banco.c", MUSASHI / "m68kcpu.c", gen / "m68kops.c", MUSASHI / "m68kdasm.c",
             MUSASHI / "softfloat" / "softfloat.c"]
-    exe = OUT / "banco.exe"
+    exe = Path(sys.argv[1]) if len(sys.argv) > 1 else OUT / "banco.exe"   # otra salida si banco.exe está en uso
     run([ZIG, "cc", "-O2", "-g", "-w", "-I", MUSASHI, "-I", gen, *DEFS, "-o", exe, *srcs])
     print(exe)
 
