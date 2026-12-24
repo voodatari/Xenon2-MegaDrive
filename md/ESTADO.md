@@ -1,4 +1,4 @@
-# Estado de la ROM de Mega Drive (2026-12-23)
+# Estado de la ROM de Mega Drive (2026-12-24)
 
 ## Qué hay
 
@@ -33,13 +33,23 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
     Es un defecto de la captura del banco, no del juego: la copia que lee la CPU no recibe lo que dibuja el blitter.
 - **Final del juego** (módulo de la tienda: despedida, pantalla vacía con el punto, vuelta al nivel 1): comparado con
   el Amiga en las partidas `ending` y `ending_natural`, igual salvo la profundidad de color.
+- **Sonido** (`sonido.c`, `sonido_mezcla.s`, `dac.s80`; ideas del reproductor de MOD de Titan, código propio): el
+  motor de sonido del juego corre sin cambios y escribe en una Paula de mentira. El 68000 imita sus 4 canales y los
+  mezcla en mono. El Z80 saca la mezcla al DAC del YM2612 a 10,6 kHz (temporizador A). Suena en la presentación, los
+  menús, la tienda y el final; en partida no hay tiempo de CPU y se calla. Comprobado:
+  - en el banco, la salida es la del modelo `herramientas/sonido/mezcla.py` (correlación 0,97-1,00 en el menú, con
+    30 ms de retraso fijo);
+  - en BlastEm, el Z80 lee al ritmo real (unas 209,5 muestras por imagen PAL, un 1,3 % menos que la cuenta;
+    la cuota se ajusta sola) con 2 resincronizaciones en 4000 imágenes, las dos al cargar.
 
 ## Cómo se construye y se prueba
 
-- Construir: `python -I md/construir.py --assets ../build/recompdata/assets [--depurar] [--exacto] [--out DIR]`.
+- Construir: `python -I md/construir.py --assets ../build/recompdata/assets [--depurar] [--exacto] [--sin-sonido]
+  [--ta N] [--out DIR]`. `--sin-sonido` no mezcla (para medir lo que cuesta); `--ta N` cambia la frecuencia del DAC
+  (una muestra cada N muestras FM: 5 = 10,6 kHz, 6 = 8,8 kHz, 7 = 7,5 kHz).
   `--depurar` añade un puerto para el banco de pruebas (cobra al juego los ciclos que costaba el código original que
   el controlador hace por él, y avisa de los patrones convertidos en marcha). `--exacto` deja todo el código del juego
-  como el original (para comparar la lógica).
+  como el original (para comparar la lógica) y va sin sonido.
 - Banco de pruebas: `out/banco68k/banco.exe --consola ...` (Musashi; PAL por defecto, `--ntsc` para 60 Hz).
   Con `--cobrar-drv` simula la consola real (el tiempo del controlador cuenta); sin él, el tiempo del controlador se
   devuelve y el juego sigue al ciclo la partida del Amiga.
@@ -66,9 +76,24 @@ en curva de los enemigos (`$9740`), el punto contra las cajas de los enemigos (`
 paso en el nivel 3), la conversión de las celdas del marcador y la lista de sprites. En el nivel 3 pesado, por paso:
 el juego ~210 000 ciclos y el controlador ~200 000 (lista de sprites ~69 000, cajas ~33 000, curvas ~23 000).
 
+### Lo que cuesta el sonido fuera de las partidas
+
+Imitar Paula cuesta unos 27 000 ciclos por imagen (el 18 % del 68000). Se mezcla mientras el juego espera la imagen
+siguiente, así que donde el juego tiene tiempo libre no se nota. En las escenas que ya iban justas, se ralentizan.
+Imágenes por cambio de pantalla, de media (banco con `--cobrar-drv`, partidas `attract`, `menu_2p`, `shop5` y
+`ending`):
+
+| Escena | Sin sonido | Con sonido |
+|---|---|---|
+| Presentación (`$89F6`) | 5,0 | 9,0 |
+| Menú y rótulos (`$841E`) | 3,3 | 4,7 |
+| Tienda 2 (`$132D38`) | 6,7 | 8,4 |
+| Final (`$1311F8`) | 4,7 | 5,4 |
+| Partida | 3,0 | 3,0 |
+
 ## Qué falta
 
-- Sonido: el motor del Amiga sigue corriendo (cuesta ~5 000 ciclos por imagen) pero no suena; falta un controlador
-  para el YM2612/PSG/Z80 y rehacer la música.
+- Sonido: decidir qué hacer con la ralentización de la presentación, el menú y la tienda (bajar la frecuencia,
+  acelerar esas escenas o rehacer la música en FM), y el sonido en partida (efectos y música en FM/PSG).
 - Objetos detrás del decorado (`$1438`), modo de dos jugadores (lista de sprites simple, menos sitio).
 - Generador de la ROM en el PC del jugador a partir de su ADF, y pruebas en BlastEm y en consola real.
