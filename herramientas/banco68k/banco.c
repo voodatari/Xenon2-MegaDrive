@@ -351,8 +351,13 @@ static void capture_ppm(const char* path) {
     fclose(f);
 }
 
+// --paula FICHERO: escrituras a los registros de audio (DMACON, ADKCON, AUD0-3) con la imagen y la línea, para el
+// modelo de Paula de referencia (md/gen/paula.py).
+static FILE* paula_f;
 static void custom_write(uint32_t off, uint16_t v) {
     off &= 0x1FE;
+    if (paula_f && (off == 0x096 || off == 0x09E || (off >= 0x0A0 && off < 0x0E0)))
+        fprintf(paula_f, "%u %d %03X %04X\n", frame_no, cur_line, off, v);
     if (off >= 0x40 && off < 0x80) {
         bltreg[(off - 0x40) / 2] = v;
         if (off == 0x58 && blit_f) blit_log();
@@ -1304,6 +1309,7 @@ int main(int argc, char** argv) {
         }
         else if (!strcmp(argv[i], "--blits") && i + 1 < argc) blit_f = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--hw") && i + 1 < argc) { hw_file = argv[++i]; hw_on = 1; }
+        else if (!strcmp(argv[i], "--paula") && i + 1 < argc) paula_f = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--capturar") && i + 1 < argc && ncap < 256) {
             char* sp = argv[++i];
             char* colon = strchr(sp, ':');
@@ -1484,6 +1490,7 @@ int main(int argc, char** argv) {
         printf("  vigilar %c pc=%06X %06X-%06X veces=%u frames %u-%u\n", watches[i].kind, watches[i].pc, watches[i].lo,
                watches[i].hi, watches[i].n, watches[i].f0, watches[i].f1);
     if (reg_f) fclose(reg_f);
+    if (paula_f) fclose(paula_f);
     if (hw_file) {
         FILE* hf = fopen(hw_file, "w");
         if (hf) {
