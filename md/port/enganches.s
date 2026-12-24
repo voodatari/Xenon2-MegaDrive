@@ -48,6 +48,10 @@ eng_tienda_ruido: jmp eng_tienda_ruido_c    | $56C02 move.w 2(a1),d0: ruido de u
 eng_tienda_cifras: jmp eng_tienda_cifras_c  | $56CB2 move.l $C9A,d0: el dinero
 eng_tienda_marco: jmp eng_tienda_marco_c    | $56756 movea.l $406,a0: barras del marco
 eng_tienda_vaciar: jmp eng_tienda_vaciar_c  | $55198 movea.l $406,a0: pantalla vacía y punto del final
+    .globl  eng_rayo_bajo
+eng_rayo_bajo: jmp eng_rayo_bajo_c      | $56A5E movea.l $406,a1: cuerpo del rayo de los enemigos del nivel 5
+    .globl  eng_estrellas
+eng_estrellas: jmp eng_estrellas_c      | $2346 movea.l $406,a1: estrellas de un punto
 
 | Los enganches que más se llaman tienen aquí su código (sin el jmp del trampolín).
 | Objeto que dibuja (para seguir sus gráficos de un paso al siguiente al interpolar).
@@ -687,4 +691,57 @@ eng_tienda_letra_c:
     addq.l  #4,%sp
     movem.l (%sp)+,%d0-%d1/%a0-%a1
     lea     0x4C700,%a0
+    rts
+
+| ---- cuerpo de los rayos anchos ($64A0) ---------------------------------------------------------------------------
+| $6522 (6 bytes: add.w d1,d1; movea.l $406.w,a0), con d0 = x del cuerpo y d1 = su línea de abajo; en la pila, la vuelta
+| a $64B0 y el registro del objeto (+$28 largo, +$42 ancho). El cuerpo se apunta como trozos (escena.c); el bucle que lo
+| escribía en la pantalla del Amiga se salta (con EXACTO o DEPURAR sigue, para que el juego cueste lo mismo).
+eng_rayo_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  %d1,-(%sp)
+    move.l  %d0,-(%sp)
+    move.l  32(%sp),-(%sp)              | el registro (8 de la pila al entrar + 16 de movem + 8 de los dos de arriba)
+    jsr     rayo_cuerpo
+    lea     12(%sp),%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifndef EXACTO
+.ifndef DEPURAR
+    addq.l  #4,%sp                      | sin la vuelta a $6528: a $64B0, que saca a0 y vuelve
+    rts
+.endif
+.endif
+    add.w   %d1,%d1
+    movea.l SOMBRA+0x406,%a0
+    rts
+
+| $56A5E (movea.l $406.w,a1) del módulo del nivel 5, con a0 = el objeto (+$20 x, +$24 línea de arriba, +$28 largo): su
+| cuerpo se apunta como trozos y, sin EXACTO ni DEPURAR, se vuelve sin el bucle que lo escribía (lo que queda de la
+| rutina, hasta su rts en $56B2A, no deja nada que se use).
+eng_rayo_bajo_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  %a0,-(%sp)
+    jsr     rayo_bajo
+    addq.l  #4,%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifndef EXACTO
+.ifndef DEPURAR
+    addq.l  #4,%sp
+    rts
+.endif
+.endif
+    movea.l SOMBRA+0x406,%a1
+    rts
+
+| $2346 (movea.l $406.w,a1) de $233A, que pinta las 48 estrellas de un punto donde el fondo es negro: se apuntan para la
+| escena siguiente (escena.c) y, sin EXACTO ni DEPURAR, se vuelve sin pintarlas (hasta su rts en $23EE).
+eng_estrellas_c:
+    st      estrellas_hay
+.ifndef EXACTO
+.ifndef DEPURAR
+    addq.l  #4,%sp
+    rts
+.endif
+.endif
+    movea.l SOMBRA+0x406,%a1
     rts

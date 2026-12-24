@@ -92,6 +92,12 @@ GANCHOS = [
     ("game", 0x8B6A, bytes.fromhex("47f90000b666"), "eng_menu_fila16", 12),  # lea $B666,a3: fila de 16x16
     ("game", 0x85A4, bytes.fromhex("22788406"), "eng_menu_punto", 16),       # movea.l $406.w,a1: estrella
     ("game", 0x8FB0, bytes.fromhex("303c1f3f"), "eng_menu_copiar", 8),       # move.w #$1F3F,d0: copia
+    # cuerpo de los rayos anchos ($64A0 rellena con la CPU entre sus dos extremos): add.w d1,d1; movea.l $406.w,a0
+    ("game", 0x6522, bytes.fromhex("d24120788406"), "eng_rayo", 20),
+    # rayo vertical de los enemigos del nivel 5 ($56A10: tapas con $E90 y cuerpo con la CPU): movea.l $406.w,a1
+    ("level5", 0x56A5E, bytes.fromhex("22788406"), "eng_rayo_bajo", 16),
+    # estrellas de un punto ($233A, tras moverlas con $22DA; tabla de 48 en $42FDC): movea.l $406.w,a1
+    ("game", 0x2346, bytes.fromhex("22788406"), "eng_estrellas", 16),
     # la tienda (port/tienda.c): se mira lo que dibuja y sigue igual
     ("level6", 0x54E32, bytes.fromhex("20788406"), "eng_tienda_entrar", 16),   # movea.l $406.w,a0: empieza
     ("level6", 0x54EB6, bytes.fromhex("20788406"), "eng_tienda_hecho", 16),    # copia del dibujo del principio
@@ -109,6 +115,33 @@ BSR_DESTINO = {"eng_tienda_tira": 0x56912, "eng_tienda_negro": 0x553F2}
 COSTE_TRAP = {0x22EE: 14, 0x5636A: 8, 0x5638C: 14}
 
 ENV = dict(os.environ)
+
+
+def rayo_graficos(juego, base5):
+    """Cuerpo de los rayos: la misma línea en todas sus filas, alineada a la izquierda.
+    - 0-2: rayos anchos del jugador ($64A0), tabla $663A del juego: 5 palabras largas por ancho (máscara invertida y
+      los 4 planos; 8, 12 y 16 puntos).
+    - 3: rayo vertical de los enemigos del nivel 5 ($56A10), 12 puntos: inmediatos de $56A7A (máscara), $56A80 (plano
+      0), $56A86 (planos 1 y 2) y $56A8C (plano 3) del módulo.
+    Gráficos en el formato de los bobs del juego, de 1-8 y 32 líneas, para apuntarlos como trozos (escena.c)."""
+    def pal(a):
+        return int.from_bytes(juego[a:a + 2], "big")
+    filas = []
+    for w in range(3):
+        v = [pal(0x663A + 20 * w + 4 * i) for i in range(5)]
+        filas.append((8 + 4 * w, (v[1], v[2], v[3], v[4], v[0] ^ 0xFFFF)))
+    m = base5 - 0x54E00
+    filas.append((12, (pal(m + 0x56A82), pal(m + 0x56A88), pal(m + 0x56A88), pal(m + 0x56A8E), pal(m + 0x56A7C))))
+    t = ["    .globl rayo_graficos", "    .even", "rayo_graficos:"]
+    altos = list(range(1, 9)) + [32]
+    t.extend("    .long rayo_%d_%d" % (w, h) for w in range(len(filas)) for h in altos)
+    for w, (ancho, v) in enumerate(filas):
+        fila = "    .word 0x%04X, 0x%04X, 0x%04X, 0x%04X, 0x%04X" % v
+        for h in altos:
+            t.append("rayo_%d_%d:" % (w, h))
+            t.append("    .word 0, 0, %d, %d" % (ancho, h - 1))
+            t.extend([fila] * h)
+    return t
 
 
 def run(cmd):
@@ -283,6 +316,7 @@ def main():
             t.append("    .even")
             t.append("%s_%s:" % (nombre, suf))
             t.append('    .incbin "%s"' % (obj / ("%s_%s.bin" % (nombre, suf))).as_posix())
+    t.extend(rayo_graficos(juego, cons["rom_base"]["level5"]))
     mt, resumen = menus.generar(juego, obj)
     print(resumen)
     t.extend(mt)

@@ -175,6 +175,11 @@ static void escena_reiniciar(Escena* e) {
 static inline uint16_t fila_suma(uint32_t s) { return (uint16_t)(s ^ (s >> 16)); }
 #define SUMA_PASO(s, v) ((s) = ((s) << 1 | (s) >> 31) + (v))
 
+static void estrellas_apuntar(const Escena* e);
+static const uint16_t* mapa_fila(const Escena* e, uint16_t m, uint16_t* suma);
+void bob_apuntar(uint32_t gfx, int32_t x, int32_t y);
+uint8_t estrellas_hay;                          // $233A pintó estrellas en el paso (enganche de $2346)
+
 void escena_empezar(void) {
     Escena* e = construyendo;
     menu_juego();
@@ -205,6 +210,66 @@ void escena_empezar(void) {
         }
         e->foto = 1;
     }
+    if (estrellas_hay) {
+        estrellas_hay = 0;
+        estrellas_apuntar(e);
+    }
+}
+
+// ---- estrellas de un punto ($233A) -------------------------------------------------------------------------------
+// El juego mueve 48 estrellas ($22DA; registros de 6 bytes en $42FDC: +0 desplazamiento en la pantalla, +2 su bit en
+// la palabra) y las pinta en la pantalla oculta después del fondo y antes de los objetos del paso siguiente, solo
+// donde el fondo es negro: las 12 primeras en el color 4, luego 5, 6 y 7. Aquí se mira lo mismo en la capa lejana y
+// en los tiles del mapa de la escena y las que se ven se apuntan como objetos de un punto (los primeros: quedan debajo
+// de los objetos), cada una con su id para interpolarla.
+static const uint16_t estrella_grafico[4][9] = {
+    {0, 0, 1, 0, 0x0000, 0x0000, 0x8000, 0x0000, 0x8000},
+    {0, 0, 1, 0, 0x8000, 0x0000, 0x8000, 0x0000, 0x8000},
+    {0, 0, 1, 0, 0x0000, 0x8000, 0x8000, 0x0000, 0x8000},
+    {0, 0, 1, 0, 0x8000, 0x8000, 0x8000, 0x0000, 0x8000},
+};
+
+// Color del fondo en (x, y) de la escena: capa lejana (2 planos) y encima el tile del mapa (opaco o con máscara).
+static int fondo_color(const Escena* e, int x, int y) {
+    int c = 0, b = 7 - (x & 7);
+    if (e->lejana_img) {
+        const volatile uint8_t* r = (const volatile uint8_t*)e->lejana_img + ((e->lejana_fila + y) % 192) * 80 + (x >> 3);
+        c = ((r[0] >> b) & 1) | ((r[40] >> b) & 1) << 1;
+    }
+    if (e->mapa) {
+        int yy = y + e->mapa_fino;
+        uint16_t m = (uint16_t)(e->mapa_desp / 40 + (yy >> 4));
+        const uint16_t* f = m < 300 ? mapa_fila(e, m, 0) : 0;
+        if (!f) f = (const uint16_t*)(e->mapa + (uint32_t)(uint16_t)(m * 40));
+        int16_t n = m < 300 ? (int16_t)f[x >> 4] : 0;
+        if (n) {
+            const volatile uint16_t* t = (const volatile uint16_t*)((CAB32(8) & 0xFFFFFF) + 16 * (uint32_t)(n & 0x7FFF));
+            uint16_t bit = (uint16_t)(0x8000 >> (x & 15));
+            if (n > 0) {
+                t += (yy & 15) * 4;
+                c = (t[0] & bit ? 1 : 0) | (t[1] & bit ? 2 : 0) | (t[2] & bit ? 4 : 0) | (t[3] & bit ? 8 : 0);
+            } else {
+                t += (yy & 15) * 5;
+                if (t[0] & bit)
+                    c = (t[1] & bit ? 1 : 0) | (t[2] & bit ? 2 : 0) | (t[3] & bit ? 4 : 0) | (t[4] & bit ? 8 : 0);
+            }
+        }
+    }
+    return c;
+}
+
+static void estrellas_apuntar(const Escena* e) {
+    const volatile uint16_t* r = (const volatile uint16_t*)(*(const uint32_t*)0x2342 & 0xFFFFFF);   // lea $42FDC
+    uint32_t antes = objeto_actual;
+    for (int i = 0; i < 48; ++i, r += 3) {
+        uint16_t o = r[0], m = r[1];
+        if (!m || o >= 192 * 160) continue;
+        int y = o / 160, x = (o % 160) * 8 + 15 - (31 - __builtin_clz(m));
+        if (fondo_color(e, x, y)) continue;
+        objeto_actual = 0x100u + 2u * (uint32_t)i;   // id 128 + i
+        bob_apuntar((uint32_t)estrella_grafico[i / 12], x, y);
+    }
+    objeto_actual = antes;
 }
 
 // Las 20 palabras de la fila m del mapa tal como estaban al dibujar el paso (0 = fuera de la foto) y su suma.
@@ -283,6 +348,38 @@ void escena_bob(uint32_t objeto, uint32_t modo) {
     const volatile uint8_t* o = (const volatile uint8_t*)(objeto & 0xFFFFFF);
     escena_grafico(*(const volatile uint32_t*)(o + 0x16), *(const volatile int16_t*)(o + 0x20),
                    *(const volatile int16_t*)(o + 0x24), modo);
+}
+
+// Cuerpo de un rayo (gráficos de construir.py, juego w): la misma línea opaca en todas sus filas, así que se apunta en
+// trozos que pueden pisarse: de 32 líneas, de 8 si es más corto, o uno de 1-7. Líneas y0-y1, ya recortadas.
+extern const uint32_t rayo_graficos[4 * 9];
+static void rayo_trozos(int w, int x, int y0, int y1) {
+    int n = y1 - y0 + 1;
+    if (n <= 0) return;
+    int paso = n >= 32 ? 32 : n >= 8 ? 8 : n;
+    uint32_t gfx = rayo_graficos[w * 9 + (paso == 32 ? 8 : paso - 1)];
+    int y = y0;
+    for (; y + paso <= y1 + 1; y += paso) bob_apuntar(gfx, (int16_t)x, y);
+    if (y <= y1) bob_apuntar(gfx, (int16_t)x, y1 - paso + 1);
+}
+
+// Rayo ancho del jugador ($64A0, enganche de $6522): x = su columna izquierda, abajo = su última línea; el registro
+// del objeto da el largo (+$28: tantas líneas hacia arriba desde abajo, hasta la línea 0) y el ancho (+$42: 0-2).
+void rayo_cuerpo(uint32_t objeto, int32_t x, int32_t abajo) {
+    const volatile uint8_t* o = (const volatile uint8_t*)(objeto & 0xFFFFFF);
+    int w = *(const volatile int16_t*)(o + 0x42), largo = *(const volatile int16_t*)(o + 0x28);
+    int y1 = (int16_t)abajo, y0 = y1 - largo + 1;
+    if (w < 0 || w > 2 || largo <= 0 || y1 < 0) return;
+    rayo_trozos(w, (int16_t)x, y0 < 0 ? 0 : y0, y1);
+}
+
+// Rayo vertical de los enemigos del nivel 5 ($56A10, enganche de $56A5E): +$20 x, +$24 línea de arriba, +$28 largo
+// (hacia abajo, hasta la línea 191).
+void rayo_bajo(uint32_t objeto) {
+    const volatile uint8_t* o = (const volatile uint8_t*)(objeto & 0xFFFFFF);
+    int x = *(const volatile int16_t*)(o + 0x20), y0 = *(const volatile int16_t*)(o + 0x24);
+    int y1 = y0 + *(const volatile int16_t*)(o + 0x28) - 1;
+    rayo_trozos(3, x, y0 < 0 ? 0 : y0, y1 > 191 ? 191 : y1);       // (LINEA_FIN - 1)
 }
 
 // ---- VDP desde el hilo del juego ------------------------------------------------------------------------------
