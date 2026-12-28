@@ -10,8 +10,10 @@
 //    línea empiece en una fila de celdas (las que no caben van a sprites);
 //  - líneas reducidas: un sprite por letra, con el patrón de ese zoom (DMA en el vblank);
 //  - estrellas: sprites de una celda detrás de los planos (el juego solo las pinta donde la pantalla está a 0).
-// Los planos y la tabla de sprites van en dos juegos en la VRAM: se escribe el de atrás en el cambio de pantallas y el
-// vblank cambia los registros, como el Amiga cambia de pantalla.
+// Los planos, la tabla de sprites y las celdas del logotipo y de las letras reducidas van en dos juegos en la VRAM: el
+// cambio de pantallas escribe los planos y los sprites del de atrás, el vblank sube sus celdas (en NTSC el logotipo y
+// una línea reducida pueden no caber en un vblank) y el juego se cambia al principio de un vblank con todo subido,
+// como el Amiga cambia de pantalla. Así nunca se ve un plano con celdas de otro zoom.
 // La RAM: la de la caché de patrones de los objetos (en estas pantallas no hay nivel; al volver al juego se recarga).
 
 #include <stdint.h>
@@ -34,9 +36,11 @@ extern const uint8_t menu_mapa22[256], menu_mapa16[256], menu_color_estrella[8];
 #define C22 1                                   // letras de 16x22: 6 celdas cada una (41)
 #define C16 (C22 + 41 * 6)                      // letras de 16x16: 4 celdas (38)
 #define CPUNTO (C16 + 38 * 4)                   // un píxel de color 1-15
-#define CLOGO 416                               // logotipo del zoom que se ve (hasta 256 celdas)
-#define CZOOM (CLOGO + 256)                     // letras reducidas (20 x hasta 6 celdas)
-#define CFIN (CZOOM + 120)
+#define LOGO_MAX 160                            // celdas del logotipo más grande (148: gen/menus.py)
+#define ZOOM_MAX 120                            // letras reducidas: 20 x hasta 6 celdas
+#define CLOGO(j) (416 + (j) * LOGO_MAX)         // logotipo del juego j
+#define CZOOM(j) (416 + 2 * LOGO_MAX + (j) * ZOOM_MAX)
+#define CFIN CZOOM(2)
 _Static_assert(CFIN * 32 <= 0x8000, "las celdas pisan el segundo juego de planos");
 static const uint16_t base_a[2] = {0xC000, 0x8000}, base_b[2] = {0xE000, 0xA000}, base_sat[2] = {0xD000, 0xD800};
 
@@ -62,7 +66,8 @@ typedef struct {
     uint16_t firma[2][2][32];                   // juego, plano, fila: suma de lo escrito (0 = vacía)
     const Pantalla* pub;                        // la que ha publicado el cambio de pantallas (0 = nada nuevo)
     uint8_t juego;                              // juego de planos que se ve
-    uint8_t logo_vram;                          // zoom del logotipo que hay en CLOGO (0 = ninguno)
+    uint8_t listo;                              // el juego de atrás tiene ya sus celdas: cambiar en el vblank
+    uint8_t logo_vram[2];                       // zoom del logotipo en CLOGO(j) (0 = ninguno)
     uint8_t vs[2];                              // scroll vertical de cada plano en el juego de atrás
     uint8_t nspr[2];                            // sprites de la tabla de cada juego (vdp_sat_cache)
 } Menu;
@@ -251,7 +256,8 @@ static void entrar(void) {
     VDP_DATA32 = 0;
     M.juego = 0;
     M.nspr[0] = M.nspr[1] = 0;
-    M.logo_vram = 0;
+    M.logo_vram[0] = M.logo_vram[1] = 0;
+    M.listo = 0;
     M.pub = 0;
     menu_activo = 1;
     menu_apagada = 0;
@@ -343,7 +349,7 @@ static void escribir_planos(const Pantalla* p, int j) {
                     if (r >= li->fila && r < li->fila + li->filas) {
                         const uint16_t* s = menu_logo_entradas + li->ent0 + (r - li->fila) * li->cols;
                         for (int c = 0; c < li->cols; ++c)
-                            if (s[c]) e[li->col + c] = (uint16_t)(0x8000 | (CLOGO - 1 + s[c]));
+                            if (s[c]) e[li->col + c] = (uint16_t)(0x8000 | (CLOGO(j) - 1 + s[c]));
                     }
                 }
                 for (int i = 0; i < p->nl; ++i) {
@@ -396,7 +402,7 @@ static void spr(uint16_t sat, int n, int y, uint16_t tam, uint16_t attr, int x) 
 static int sprites(const Pantalla* p, int j) {
     uint16_t sat = base_sat[j];
     int n = 0;
-    uint16_t celda = CZOOM;
+    uint16_t celda = CZOOM(j);
     for (int i = 0; i < p->nl && n < 80; ++i) {
         const Linea* l = &p->l[i];
         if (l->z == 16) continue;
@@ -414,7 +420,7 @@ static int sprites(const Pantalla* p, int j) {
         if (l->y >= 200) continue;
         for (int q = 0; q < l->n && n < 80; ++q) {
             if (!l->g[q]) continue;
-            if (celda + ncel > CFIN) break;
+            if (celda + ncel > CZOOM(j) + ZOOM_MAX) break;
             spr(sat, n++, l->y, (uint16_t)((zi->cw - 1) << 2 | (zi->ch - 1)), (uint16_t)(0x8000 | celda),
                 l->x + l->z * q);
             celda = (uint16_t)(celda + ncel);
@@ -432,9 +438,9 @@ static int sprites(const Pantalla* p, int j) {
     return n;
 }
 
-// Patrones de las letras reducidas de la pantalla publicada, en el orden de sprites() (en el vblank).
-static void patrones_zoom(const Pantalla* p) {
-    uint16_t celda = CZOOM;
+// Patrones de las letras reducidas de la pantalla publicada en el juego j, en el orden de sprites() (en el vblank).
+static void patrones_zoom(const Pantalla* p, int j) {
+    uint16_t celda = CZOOM(j);
     for (int i = 0; i < p->nl; ++i) {
         const Linea* l = &p->l[i];
         if (l->z >= 16 || l->y >= 200) continue;
@@ -442,7 +448,7 @@ static void patrones_zoom(const Pantalla* p) {
         uint16_t ncel = (uint16_t)(zi->cw * zi->ch);
         for (int q = 0; q < l->n; ++q) {
             if (!l->g[q]) continue;
-            if (celda + ncel > CFIN) return;
+            if (celda + ncel > CZOOM(j) + ZOOM_MAX) return;
             dma((uint16_t)(celda * 32), menu_zoom + zi->off + (uint32_t)(l->g[q] - 1) * ncel * 32, (uint32_t)ncel * 16);
             celda = (uint16_t)(celda + ncel);
         }
@@ -464,6 +470,7 @@ static void publicar(Pantalla* p) {
     // sprite en el VDP: el resto es cálculo, y cortarlas todo el rato (unas 200 líneas) retrasaba la interrupción de
     // imagen tanto que el sonido se quedaba sin muestras.
     M.pub = 0;
+    M.listo = 0;                                // (un cambio que esperaba sus celdas, anulado: se vuelve a subir)
     int j = M.juego ^ 1;
     // los planos se escriben antes que los sprites: las enteras que no caben pasan a z = 17 (en una copia: la pantalla
     // sigue siendo la del juego si la vuelve a mostrar)
@@ -474,18 +481,8 @@ static void publicar(Pantalla* p) {
     M.pub = p;
 }
 
-// En cada imagen (interrupción de imagen): si hay una pantalla nueva, sus patrones y el cambio de juego.
-void menu_imagen(void) {
-    const Pantalla* p = M.pub;
-    if (!p) return;
-    if (p->logo && p->logo != M.logo_vram) {
-        const LogoInfo* li = &menu_logo_info[p->logo - 1];
-        dma(CLOGO * 32, menu_logo_celdas + (uint32_t)li->celda0 * 32, (uint32_t)li->n * 16);
-        M.logo_vram = p->logo;
-    }
-    int j = M.juego ^ 1;
-    // (las líneas reducidas: z < 16; las enteras que fueron a sprites tienen sus celdas fijas)
-    patrones_zoom(p);
+// El juego de planos j pasa a verse (al principio del vblank, con sus celdas subidas).
+static void cambiar(int j) {
     vdp_reg(0x02, base_a[j] >> 10);
     vdp_reg(0x04, base_b[j] >> 13);
     vdp_reg(0x05, base_sat[j] >> 9);
@@ -494,5 +491,29 @@ void menu_imagen(void) {
     VDP_DATA = M.vs[0];
     VDP_DATA = M.vs[1];
     M.juego = (uint8_t)j;
+    M.listo = 0;
+}
+
+// En cada imagen (interrupción de imagen). Si el juego de atrás ya tenía sus celdas, se cambia lo primero. Si hay una
+// pantalla nueva, sus celdas van al juego de atrás (aunque el DMA se salga del vblank: no se ven) y se cambia al
+// principio del vblank siguiente. Siempre una imagen después (aunque no haya nada que subir): así todas las pantallas
+// duran lo que en el juego, y el cambio, con la caché de los sprites, cabe en el vblank.
+void menu_imagen(void) {
+    int j = M.juego ^ 1;
+    if (M.listo) {
+        cambiar(j);
+        return;
+    }
+    const Pantalla* p = M.pub;
+    if (!p) return;
     M.pub = 0;
+    if (p->logo && p->logo != M.logo_vram[j]) {
+        const LogoInfo* li = &menu_logo_info[p->logo - 1];
+        uint16_t n = li->n < LOGO_MAX ? li->n : LOGO_MAX;
+        dma((uint16_t)(CLOGO(j) * 32), menu_logo_celdas + (uint32_t)li->celda0 * 32, (uint32_t)n * 16);
+        M.logo_vram[j] = p->logo;
+    }
+    // (las líneas reducidas: z < 16; las enteras que fueron a sprites tienen sus celdas fijas)
+    patrones_zoom(p, j);
+    M.listo = 1;
 }
