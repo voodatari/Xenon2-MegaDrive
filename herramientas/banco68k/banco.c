@@ -517,9 +517,12 @@ static int drv_prev, drv_last;
 static uint32_t drv_ultpc, *perfil_drv;   // --perfil-drv: ciclos del controlador por instrucción
 static uint32_t perfil_f0, perfil_f1 = 0xFFFFFFFF;   // --perfil-imagenes A:B: solo esas imágenes
 static const char* perfil_drv_fich;
+static int perfil_juego;
 static int cobrar_drv;
 static FILE* paso_log;           // --pasos FICH: por paso, imágenes, ciclos del controlador y de espera del juego
 static uint32_t paso_espera, paso_drv, paso_vdp, paso_cobro;   // paso_cobro: lo cobrado por $A1FF08
+static uint32_t ocio_lo = 1, ocio_hi = 0;   // eng_ocio_c (ganchos.txt): espera del juego dentro del controlador
+static int ocio_prev;
 static int espera_last, espera_prev;   // --cobrar-drv: el tiempo del controlador se le quita al juego (como en la consola)  // la instrucción anterior era del controlador; ciclos al empezarla
 static int game_started;        // la primera imagen que cuenta empieza cuando el juego ejecuta su entrada ($400)
 static int consola_boot_done, boot_spill;
@@ -741,6 +744,7 @@ hw:
 unsigned int m68k_read_memory_8(unsigned int a) { return rd8(a); }
 unsigned int m68k_read_memory_16(unsigned int a) {
     uint32_t m = map_addr(a);
+    if (consola && (m & 0xFFFFFC) == 0xC00000) return md_vdp_read_data();
     if (consola && md_io(m)) return (uint16_t)(md_io_read8(m) << 8 | md_io_read8(m + 1));
     if ((m & 0xFFF000) == 0xDFF000) { hw_note(m, 'R', 2); return custom_read(m); }
     return (rd8(a) << 8) | rd8(a + 1);
@@ -992,13 +996,16 @@ static void instr_hook(unsigned int pc) {
             if (perfil_drv && drv_ultpc < 0x400000 && game_started && frame_no >= perfil_f0 && frame_no <= perfil_f1) perfil_drv[drv_ultpc >> 1] += now - drv_last;
             // el controlador entra en la VBL o en el teclado del juego: lo que costaría la excepción en el Amiga
             if (!es_drv && (pc == amiga_vector(0x6C) || pc == amiga_vector(0x68))) refund_line -= 44;
-        }
+        } else if (perfil_juego && perfil_drv && drv_ultpc < 0x400000 && game_started && frame_no >= perfil_f0 && frame_no <= perfil_f1)
+            perfil_drv[drv_ultpc >> 1] += now - drv_last;   // --perfil-juego: también las del juego
         // espera del juego ($2034-$205D: cuenta de VBL y haz): lo que le sobra de cada paso
         if (paso_log && game_started) {
             int d = now >= espera_last ? now - espera_last : now;
             if (espera_prev) paso_espera += (uint32_t)d;
-            if (drv_prev) paso_drv += (uint32_t)d;
+            // (la espera que pasa por el controlador, $212 y eng_ocio_c, y el salto enganchado de $2034 no son trabajo)
+            if (drv_prev && !espera_prev && !ocio_prev) paso_drv += (uint32_t)d;
             espera_prev = pc >= 0x2034 && pc < 0x205E;
+            ocio_prev = (pc >= 0x212 && pc < 0x218) || (pc >= ocio_lo && pc < ocio_hi);
             espera_last = now;
         }
         drv_last = now;
@@ -1340,6 +1347,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--volcar-vram") && i + 1 < argc) vram_dump = argv[++i];
         else if (!strcmp(argv[i], "--volcar-ram") && i + 1 < argc) ram_dump = argv[++i];
         else if (!strcmp(argv[i], "--cobrar-drv")) cobrar_drv = 1;
+        else if (!strcmp(argv[i], "--perfil-juego")) perfil_juego = 1;
         else if (!strcmp(argv[i], "--pasos") && i + 1 < argc) paso_log = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--claves") && i + 1 < argc) claves_f = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--perfil-drv") && i + 1 < argc) {
@@ -1359,9 +1367,14 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--ganchos") && i + 1 < argc) {
             FILE* g = fopen(argv[++i], "r");
             if (!g) { fprintf(stderr, "no puedo leer %s\n", argv[i]); return 1; }
-            unsigned a; int c;
-            while (fscanf(g, "%x %d", &a, &c) == 2)
-                if (a < GANCHO_MAX) gancho_coste[a >> 1] = (uint8_t)c;
+            // líneas "dirección coste" y una "controlador DIR" (dónde empieza su código en la ROM)
+            char lin[128];
+            while (fgets(lin, sizeof lin, g)) {
+                unsigned a; int c;
+                if (!strncmp(lin, "controlador ", 12)) { if (sscanf(lin + 12, "%x", &a) == 1) drv_lo = a; }
+                else if (!strncmp(lin, "ocio ", 5)) { unsigned b; if (sscanf(lin + 5, "%x %x", &a, &b) == 2) { ocio_lo = a; ocio_hi = b; } }
+                else if (sscanf(lin, "%x %d", &a, &c) == 2 && a < GANCHO_MAX) gancho_coste[a >> 1] = (uint8_t)c;
+            }
             fclose(g);
         }
         else if (!strcmp(argv[i], "--vigilar") && i + 2 < argc) {

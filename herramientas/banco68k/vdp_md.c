@@ -31,6 +31,15 @@ static inline void vdp_cobrar_dma(uint32_t palabras) {
 static uint32_t vram_watch_lo = 1, vram_watch_hi = 0;
 static int vram_watch_n;
 
+// Lectura del puerto de datos: solo la VRAM (código 0), lo que usa el controlador para comprobar el plano A.
+static uint16_t md_vdp_read_data(void) {
+    vdp_pend = 0;
+    uint16_t v = 0;
+    if ((vdp_code & 0xF) == 0) v = (uint16_t)(vram[vdp_addr & 0xFFFE] << 8 | vram[(vdp_addr & 0xFFFE) | 1]);
+    vdp_addr = (vdp_addr + vdp_regs[15]) & 0xFFFF;
+    return v;
+}
+
 static void vdp_put(uint16_t v) {
     switch (vdp_code & 0xF) {
         case 1:
