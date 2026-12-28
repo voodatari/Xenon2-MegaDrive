@@ -81,6 +81,7 @@ typedef struct {
     uint8_t nd;                                 // letras distintas (cada una tiene paso celdas desde c0)
     uint8_t ranura[20];                         // la de cada carácter (0xFF = sin sprite)
     uint8_t dist[DIST_MAX];                     // letra + 1 de cada ranura
+    uint8_t antes;                              // la recta empezó tantas horas antes de esta publicación (sigue)
 } Crece;
 typedef struct {
     Pantalla pant[2];
@@ -99,6 +100,7 @@ typedef struct {
     uint16_t sello[2];                          // hora del cambio de pantallas que publicó el juego j (1/300 s)
     uint16_t sello_ult;                         // la de la última publicación
     uint8_t dur;                                // desde la anterior (para las líneas que crecen)
+    uint8_t durf;                               // dur filtrado: lo que dura cada zoom (los pasos no son regulares)
     uint8_t ult_j;                              // juego de planos de la última publicación
     uint8_t ncrecen[2];
     Crece crece[2][CRECEN];
@@ -109,6 +111,7 @@ typedef struct {
 extern uint8_t H[] __attribute__((aligned(2)));
 #define M (*(Menu*)H)
 _Static_assert(sizeof(Menu) <= 1728, "no cabe en la caché de los objetos");
+_Static_assert(sizeof(Crece) == 54, "Crece: antes va en el byte de relleno");
 
 uint8_t menu_activo;
 // H guarda lo de los menús (1) o es la caché de los objetos del nivel (0). Mientras hay nivel no se lee ni se escribe M.
@@ -476,10 +479,19 @@ static void repartir(const Pantalla* p, uint8_t* donde, uint8_t* fila0, Plano* p
     }
 }
 
+// Firma de una línea (sitio, tipo y letras): con ella y la fila de la línea sale la de cada fila de los planos sin
+// construir sus 40 entradas, que solo se construyen y escriben si la firma de la fila cambia.
+static uint32_t firma_linea(const Linea* l) {
+    uint32_t s = (uint32_t)(uint16_t)l->x * 0x9E37u + l->letra * 0x51u + l->n;
+    for (int q = 0; q < l->n; ++q) s = ((s << 5) | (s >> 27)) + l->g[q] + 0x3Bu;
+    return s;
+}
 static void escribir_planos(const Pantalla* p, int j) {
     uint8_t donde[LINEAS], fila0[LINEAS];
     Plano pl[2];
     repartir(p, donde, fila0, pl);
+    uint32_t fl[LINEAS];
+    for (int i = 0; i < p->nl; ++i) fl[i] = donde[i] < 2 ? firma_linea(&p->l[i]) : 0;
     uint16_t e[40];
     for (int k = 0; k < 2; ++k) {
         M.vs[k] = (uint8_t)(pl[k].vs < 0 ? 0 : pl[k].vs);
@@ -487,6 +499,16 @@ static void escribir_planos(const Pantalla* p, int j) {
         for (int r = 0; r < 32; ++r) {
             uint16_t firma = 0;
             if (!pl[k].libre[r]) {
+                uint32_t s = 0x1234u + (uint32_t)r * 0x101u;
+                if (!k && p->logo) s += (uint32_t)p->logo * 0x7F4Au;
+                for (int i = 0; i < p->nl; ++i) {
+                    if (donde[i] != k) continue;
+                    int fr = (r - fila0[i]) & 31;
+                    if (fr >= (p->l[i].letra ? 2 : 3)) continue;
+                    s = ((s << 7) | (s >> 25)) ^ (fl[i] + (uint32_t)fr * 0x3C6Fu);
+                }
+                firma = (uint16_t)((s ^ (s >> 16)) | 1);
+                if (firma == M.firma[j][k][r]) continue;
                 for (int c = 0; c < 40; ++c) e[c] = 0;
                 if (!k && p->logo) {
                     const LogoInfo* li = &menu_logo_info[p->logo - 1];
@@ -509,9 +531,6 @@ static void escribir_planos(const Pantalla* p, int j) {
                         if (c + 1 >= 0 && c + 1 < 40) e[c + 1] = entrada_letra(l, l->g[q] - 1, 1, fr);
                     }
                 }
-                uint32_t s = 0;
-                for (int c = 0; c < 40; ++c) s = ((s << 1) | (s >> 31)) + e[c] + (uint32_t)c;
-                firma = (uint16_t)((s ^ (s >> 16)) | 1);
             }
             if (firma == M.firma[j][k][r]) continue;
             M.firma[j][k][r] = firma;
@@ -544,6 +563,7 @@ static void spr(uint16_t sat, int n, int y, uint16_t tam, uint16_t attr, int x) 
 // Tabla de sprites del juego j: letras (encima: primero) y estrellas (prioridad baja: detrás de los planos).
 // Devuelve cuántos; las letras reducidas toman sus celdas desde CZOOM en este orden (el vblank copia sus patrones).
 static int8_t cambio_zoom(const Pantalla* p, const Linea* l, int z, int16_t* dyc);
+static int continua(const Linea* l);
 static inline uint8_t celdas_zoom(int z) {
     const ZoomInfo* zi = &menu_zoom_info[(z > 15 ? 15 : z) - 1];
     return (uint8_t)(zi->cw * zi->ch);
@@ -571,12 +591,13 @@ static int sprites(const Pantalla* p, int j) {
         if (l->z == 16) continue;
         // reducida (z < 16) o entera que llega creciendo (18): ¿crece o mengua desde la pantalla anterior? Entonces
         // se mueve en cada imagen (zoom_imagen), con sitio para las celdas de los zooms por los que pasa
-        int zt = l->z == 18 ? 16 : l->z;
+        int zt = l->z >= 18 ? 16 : l->z;
+        int sigue = l->z == 19 ? continua(l) : -1;
         int8_t dz = 0;
         int16_t dyc = 0;
         uint8_t paso = 0;
         if (l->z != 17 && l->y < 200) {
-            dz = cambio_zoom(p, l, zt, &dyc);
+            dz = sigue >= 0 ? 1 : cambio_zoom(p, l, zt, &dyc);
             int zs = zt - dz;
             if (zs < 1 || zs > 16 || !M.dur || M.ncrecen[j] >= CRECEN) dz = 0;
             uint8_t rr0[20], dd0[20];
@@ -586,7 +607,7 @@ static int sprites(const Pantalla* p, int j) {
             if (dz && celda + nd * paso > CZOOM(j) + ZOOM_MAX) { dz = 0; paso = celdas_zoom(zt); }
             if (celda + nd * paso > CZOOM(j) + ZOOM_MAX) paso = 0;   // no caben sus celdas: sin sprites
         }
-        if (l->z == 17 || (l->z == 18 && !dz)) {   // entera, en sprites
+        if (l->z == 17 || (l->z >= 18 && !dz)) {   // entera, en sprites
             for (int q = 0; q < l->n && n < 80; ++q) {
                 if (!l->g[q]) continue;
                 int g = l->g[q] - 1;
@@ -625,12 +646,23 @@ static int sprites(const Pantalla* p, int j) {
             c->s0 = s0;
             c->ns = l->ns;
             c->dz = dz;
-            c->dur = M.dur;
+            c->dur = M.durf;
             c->zv = -1;
             c->de = -1;
             c->nd = nd;
             for (int q = 0; q < 20; ++q) c->ranura[q] = rr[q];
             for (int q = 0; q < nd; ++q) c->dist[q] = dd[q];
+            c->antes = 0;
+            if (sigue >= 0) {                   // la misma recta que la anterior, desde donde va
+                const Crece* a = &M.crece[M.ult_j][sigue];
+                c->yc2 = a->yc2;
+                c->dyz = a->dyz;
+                c->dur = a->dur;
+                c->antes = (uint8_t)(a->antes + M.dur > 255 ? 255 : a->antes + M.dur);
+                c->de = (int8_t)sigue;
+                celda = (uint16_t)(celda + nd * paso);
+                continue;
+            }
             // la misma línea en la pantalla anterior, si también crecía (zoom_imagen sigue desde donde se veía)
             if (M.ult_j != j)
                 for (int k = 0; k < M.ncrecen[M.ult_j]; ++k) {
@@ -695,6 +727,25 @@ static void patrones_zoom(const Pantalla* p, int j) {
     }
 }
 
+// Línea entera (z 16) que en la publicación anterior aún crecía hacia 16 y no había llegado (el zoom que se ve va un
+// paso por detrás): la que crecía (índice en M.crece[M.ult_j]), o -1. Así no salta al tamaño entero: sigue su recta.
+static int continua(const Linea* l) {
+    if (l->letra || !M.ult) return -1;
+    uint8_t rr[20], dd[20];
+    if (ranuras(l->g, l->n, rr, dd) > DIST_MAX) return -1;
+    int16_t c2 = (int16_t)(2 * l->y + 16);
+    for (int k = 0; k < M.ncrecen[M.ult_j]; ++k) {
+        const Crece* a = &M.crece[M.ult_j][k];
+        if (a->z != 16 || a->dz <= 0 || a->zv < 0 || a->zv >= 16 * 16) continue;
+        int16_t dy = (int16_t)(a->yc2 + a->dyz * a->dz / 256 - c2);
+        if (dy < -2 || dy > 2) continue;
+        int q = 0;
+        while (q < 20 && a->ranura[q] == rr[q] && (rr[q] == 0xFF || a->dist[a->ranura[q]] == dd[rr[q]])) ++q;
+        if (q == 20) return k;
+    }
+    return -1;
+}
+
 // Zoom z de la línea l de la pantalla que se publica menos el de la misma línea (las mismas letras; si hay varias,
 // la de centro más cercano) en la anterior publicada, y cuánto se ha movido su centro (dyc, en 2y + z); 0 si no
 // estaba o el salto es raro.
@@ -743,7 +794,8 @@ static int zoom_imagen(void) {
     for (int i = 0; i < nc; ++i) {
         Crece* c = &M.crece[d][i];
         int16_t zs = (int16_t)((c->z - c->dz) * 16), ze = (int16_t)(c->z * 16);
-        uint16_t t = (uint16_t)t0 < c->dur ? (uint16_t)t0 : c->dur;
+        uint16_t ta = (uint16_t)(t0 + c->antes);
+        uint16_t t = ta < c->dur ? ta : c->dur;
         int16_t obj = (int16_t)(zs + c->dz * (int16_t)divu((uint32_t)t * 16 + (c->dur >> 1), c->dur));   // 1/16
         int16_t zv = c->zv;
         if (zv < 0 && c->de >= 0) zv = M.crece[d ^ 1][c->de].zv;   // primera imagen: sigue a la anterior
@@ -821,14 +873,19 @@ static void publicar(Pantalla* p) {
     int j = M.juego ^ 1;
     uint16_t ahora = (uint16_t)(3 * VAR16(0x41C)), dur = (uint16_t)(ahora - M.sello_ult);
     M.dur = (uint8_t)(M.ult && dur && dur < 200 ? dur : 0);
+    // Los pasos del juego mientras crecen las líneas no duran lo mismo (de 5 a 11 imágenes) y el último suele ser más
+    // corto: con lo que duró cada uno, el zoom iba a tirones y aceleraba al final. Con la media (3 a 1) va a un ritmo casi fijo; si
+    // el siguiente llega antes o después, zoom_imagen se le acerca poco a poco.
+    M.durf = (uint8_t)(!M.dur ? 0 : !M.durf ? M.dur : (3 * M.durf + M.dur + 2) >> 2);
     M.sello_ult = M.sello[j] = ahora;
-    // las enteras que llegan creciendo (zoom 15 en la anterior) van en sprites mientras crecen (z = 18); las que no
-    // caben en los planos, también (z = 17). En una copia: la pantalla sigue siendo la del juego si la vuelve a mostrar
+    // las enteras que llegan creciendo (zoom 15 en la anterior) van en sprites mientras crecen (z = 18), y también las
+    // que aún no se veían enteras (19: siguen su recta, continua); las que no caben en los planos, también (z = 17). En una copia: la pantalla sigue siendo la del juego si la vuelve a mostrar
     for (int i = 0; i < p->nl; ++i) {
         Linea* l = &p->l[i];
         l->zc = l->ns = l->paso = 0;
         int16_t dyc;
         if (!l->letra && l->z == 16 && M.dur && cambio_zoom(p, l, 16, &dyc) > 0) l->z = 18;
+        else if (l->z == 16 && M.dur && continua(l) >= 0) l->z = 19;
     }
     escribir_planos(p, j);
     M.nspr[j] = (uint8_t)sprites(p, j);
