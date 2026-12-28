@@ -55,6 +55,13 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   entero; su sitio, el del zoom fraccionario. Las líneas se emparejan por sus letras, así que SELECT sube mientras
   crece. Medido en los créditos (Genesis Plus GX): THE BITMAP BROTHERS crece 1-6 px en cada imagen y su zoom dura
   111 imágenes (112-117 antes, a saltos); tono puro en lugar de la música: sin saltos.
+  - Final del zoom: el zoom que se ve va un paso por detrás, así que cuando el juego ya pone la línea entera aún no
+    ha llegado; antes saltaba al tamaño entero (unos 10 px). Ahora esa línea sigue en sprites por la misma recta
+    (`continua`) hasta llegar. La duración del zoom es la media (3 a 1) de lo que duran los pasos: el último suele ser
+    más corto y aceleraba. Medido en Genesis Plus GX (MP3): THE BITMAP BROTHERS crece 2-4 px por imagen hasta 296 px
+    y se para, sin salto.
+  - Las filas de los planos solo se rehacen si cambia su firma, que sale de una firma por línea (antes se construían
+    las 40 entradas de cada fila ocupada en cada publicación).
 - **Coste del vblank en los menús** (NTSC, líneas): zoom por imagen ~4; tabla de estrellas ~19 (en ensamblador;
   antes ~33); movimiento de las estrellas hasta la línea ~40 de la imagen (recíproco en tabla; antes hasta la ~59).
   Al publicar una pantalla, las letras del juego de atrás (2 KB en los créditos grandes) se suben después de las
@@ -67,6 +74,16 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   (los `tst.w $CA4` de la muerte `$5D00` y del daño `$5D6E` responden como con el escudo de reaparecer), dinero
   infinito (`$C9A` = 9 999 999 en cada imagen) y nave sin inercia (al soltar, `$CDE` pasa a 0 en vez de bajar de 1
   en 1). Comprobado en partida: sin daño en 3000 imágenes, y la nave se para en el paso siguiente.
+  Tramo de comienzo (quinta línea, `START LVL.1.1`; izquierda y derecha, o disparo): 17 tramos, de LVL.1.1 a
+  LVL.5.1.B. N.1 es el principio del nivel, N.2 lo que sigue a la tienda (nivel 1) o al jefe (niveles 2-4) de la
+  mitad, y B el jefe. Cada tramo empieza en un punto de control del nivel (entradas de tipo 0 de la lista `$54E14`,
+  las de `$3518`, donde se reaparece al perder una nave), con la rutina de reaparición del juego (`$6D22`, `$6D9C`).
+  Los de después de la mitad hacen además lo que deja hecho lo que pasa allí: la marca de la tienda del nivel 1
+  (`$D8C`) y, en los niveles 2-4, el jefe muerto (sin el límite de scroll `$CE8`; nivel 2 `$D90`; nivel 4 `$CCC` y
+  sus bloques fuera del mapa). Los jefes del final de los niveles 1 y 3 salen de sucesos que están por encima del
+  último punto, así que se empieza en el anterior. Comprobado en Genesis Plus GX (con inmunidad): los 17 cargan su
+  nivel, el scroll sigue, y salen los jefes de mitad de los niveles 2, 3 y 4 y los del final de los niveles 1, 2 y 4.
+  En dos jugadores el tramo es solo para el primero.
 - **Música grabada** (`--mp3`, `musica.c`, `musica.s80`): el MP3 del jugador pasa a PCM de 8 bits a 26,4 kHz, que el
   Z80 lee de la ROM (8 MB, mapa de Sega) con los puntos del bucle de `ost.txt`. El veto del bus del 68000 se quita
   justo después de los DMA del vblank (76c6c73: antes duraba media imagen en los menús NTSC y el anillo se vaciaba en
