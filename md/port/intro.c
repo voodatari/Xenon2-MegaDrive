@@ -82,7 +82,9 @@ typedef struct {
     volatile uint8_t mando_antes;     // lo lee el hilo de la intro mientras espera a que se suelte
     uint8_t ult_buf;
     volatile uint16_t fr;             // imágenes
-    uint16_t t0;                      // imagen en que se vio el último cambio de pantallas
+    uint16_t t0;                      // imagen en que se ve el último cambio de pantallas
+    uint16_t ult_f;                   // imagen en que se ve el último tamaño publicado
+    volatile uint16_t pub_f;          // la vista publicada no se sube antes de esta imagen
     uint32_t acc;
     uint16_t ticks;
     Pic plano_b, plano_a;             // lo que hay en los planos
@@ -412,6 +414,8 @@ static uint16_t lineas(const Zoom* z, uint16_t s16) {
     return (uint16_t)(40 + h / 3 + ((px * IR->lin_px) >> 12));
 }
 static uint8_t dibujar_medido(const Zoom* z, uint16_t s16) {
+    uint8_t libre = (uint8_t)(IR->ult_buf ^ 1);
+    while (IR->pub == libre + 1) {}                 // la espera del búfer no es tiempo de dibujo
     uint32_t t = ahora();
     uint8_t b = dibujar(z, s16);
     uint32_t l = ahora() - t;
@@ -420,6 +424,7 @@ static uint8_t dibujar_medido(const Zoom* z, uint16_t s16) {
     uint32_t px = (uint32_t)((w + 7) & ~7) * h;
     if (IR->vista[b].tipo == 1 && px >= 2000 && l > 40 + h / 3u) {
         uint32_t k = ((l - 40 - h / 3u) << 12) / px;
+        if (k > 2u * IR->lin_px) k = 2u * IR->lin_px;          // una medida rara no lo deja parado
         if (k > IR->lin_px) IR->lin_px = (uint16_t)k;
         else IR->lin_px = (uint16_t)(IR->lin_px - ((IR->lin_px - k) >> 4));
     }
@@ -431,8 +436,9 @@ static void esperar_imagen(void) {
     while (IR->fr == f) {}
 }
 
-static void publicar(uint8_t b) {
+static void publicar(uint8_t b, uint16_t f) {
     uint16_t sr = tomar();
+    IR->pub_f = f;
     IR->pub = (uint8_t)(b + 1);
     soltar(sr);
     IR->retenido = 0;
@@ -458,17 +464,33 @@ int intro_cambio(void) {
             continue;
         }
         uint16_t ftick = (uint16_t)(IR->fr + imagenes_hasta((uint16_t)(vbls - d)));
-        uint32_t t = ahora(), limite = (uint32_t)ftick * 262;
+        // El del paso nuevo se ve en el vblank de después del de la cuenta: se puede acabar dentro de la imagen ftick
+        // (tras el último de en medio, que se ve en ella), con margen para el cambio de pantallas
+        uint32_t t = ahora(), limite = (uint32_t)(ftick + 1) * 262 - 24;
         uint16_t le = lineas(zn, sn);
         if (seguir) {
             uint16_t li = lineas(zk, sk > sn ? sk : sn);
-            if (t + li + le < limite) {
-                uint16_t fi = (uint16_t)((t + li) / 262 + 1);          // imagen en que se verá
-                int16_t iv = (int16_t)(ftick + 1 - IR->t0);
-                int16_t s16 = (int16_t)(sk + ((int32_t)(int16_t)(sn - sk) * (int16_t)(fi - IR->t0)) / iv);
-                if (misma(&IR->ult, zk) && IR->ult_s16 == (uint16_t)s16) esperar_imagen();
-                else publicar(dibujar_medido(zk, (uint16_t)s16));
-                continue;
+            if (t + li + li / 4 + le < limite) {          // con margen: si se alarga, retrasa el cambio
+                // Los que caben antes del del paso nuevo, a intervalos iguales desde el último que se ve: si no, a
+                // tamaños grandes salían a golpes (dos seguidos y tres imágenes quietas)
+                uint16_t q = (uint16_t)((limite - t - le) / li);
+                uint16_t fin = (uint16_t)(ftick + 1);
+                int16_t resto = (int16_t)(fin - IR->ult_f);
+                uint16_t fmin = (uint16_t)((t + li) / 262 + 1);          // la primera imagen a la que llega
+                uint16_t fi = (uint16_t)(IR->ult_f + (resto + (q + 1) / 2) / (q + 1));
+                if ((int16_t)(fi - IR->ult_f) < 1) fi = (uint16_t)(IR->ult_f + 1);
+                if ((int16_t)(fi - fmin) < 0) fi = fmin;
+                if ((int16_t)(fin - fi) > 0) {
+                    if ((uint32_t)fi * 262 > t + li + 262) {          // aún sobra una imagen
+                        esperar_imagen();
+                        continue;
+                    }
+                    int16_t iv = (int16_t)(fin - IR->t0);
+                    int16_t s16 = (int16_t)(sk + ((int32_t)(int16_t)(sn - sk) * (int16_t)(fi - IR->t0)) / iv);
+                    if (!(misma(&IR->ult, zk) && IR->ult_s16 == (uint16_t)s16)) publicar(dibujar_medido(zk, (uint16_t)s16), fi);
+                    IR->ult_f = fi;
+                    continue;
+                }
             }
         }
         dibujar_medido(zn, sn);                   // el del paso nuevo, guardado hasta el cambio
@@ -486,6 +508,8 @@ int intro_cambio(void) {
     uint16_t sr = tomar();
     COPIAR(IR->vp, *atras);
     IR->pub_p = 2;
+    IR->t0 = IR->ult_f = IR->pub_f = (uint16_t)(IR->fr + 1);     // se ve en el vblank siguiente (antes se apuntaba
+                                                                  // allí, y el primer tamaño del paso salía con el t0 viejo)
     if (!zn->hay) {
         uint8_t b = (uint8_t)(IR->ult_buf ^ 1);
         IR->vista[b].tipo = 0;
@@ -598,7 +622,7 @@ void intro_imagen(uint32_t pc) {
     if (!IR->esperando && (fuego & ~IR->mando_antes)) IR->saltar = 1;
     IR->mando_antes = fuego;
     int cambio = 0;
-    if (IR->pub) {
+    if (IR->pub && (int16_t)(IR->fr - IR->pub_f) >= 0) {
         uint8_t b = (uint8_t)(IR->pub - 1);
         const Vista* v = &IR->vista[b];
         if (v->tipo == 1) dma((uint16_t)(T_ZOOM(b) * 32), IR->celdas[b], v->bytes / 2);
@@ -608,7 +632,6 @@ void intro_imagen(uint32_t pc) {
     }
     MUSICA_SOLTAR();
     if (IR->pub_p) {
-        if (IR->pub_p == 2) IR->t0 = IR->fr;
         IR->pub_p = 0;
         plano(VRAM_PLANE_B, &IR->plano_b, &IR->vp.pb, 2);
         plano(VRAM_PLANE_A, &IR->plano_a, &IR->vp.pa, 0);
