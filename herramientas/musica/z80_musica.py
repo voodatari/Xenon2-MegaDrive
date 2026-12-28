@@ -11,7 +11,9 @@ Comprueba:
 - que salen al DAC los bytes de la ROM en orden, desde la posición pedida, y que al final del bucle se sigue en su
   principio (ni bytes perdidos ni repetidos, salvo silencio si el anillo se vacía);
 - que con el bus vedado (desde que el 68000 ve su AVISO en ACK hasta que lo quita) no se lee la ventana;
-- la separación entre escrituras al DAC (ideal 134,4 ciclos), con una espera por lectura de la ventana dada.
+- la separación entre escrituras al DAC (ideal 134,4 ciclos), con una espera por lectura de la ventana dada;
+- la cola de escrituras al FM (efectos): el 68000 deja --fm escrituras en cada imagen y tienen que llegar todas, en
+  orden, sin que ninguna muestra vaya a otro registro que el DAC; se dice cuánto tardan.
 
 uso: python -I z80_musica.py [--espera-bus 3] [--segundos 3] [--sjasm RUTA]
 """
@@ -119,6 +121,15 @@ class Z80:
             if p == 0x36:
                 d = self.imm(); d = d - 256 if d > 127 else d; n = self.imm()
                 self.wr(getattr(self, ixn) + d, n); return 19
+            if p in (0x7E, 0x71):     # ld a,(iy+d) / ld (iy+d),c
+                d = self.imm(); d = d - 256 if d > 127 else d
+                if p == 0x7E: self.r["a"] = self.rd(getattr(self, ixn) + d)
+                else: self.wr(getattr(self, ixn) + d, self.r["c"])
+                return 19
+            if p == 0x23: setattr(self, ixn, (getattr(self, ixn) + 1) & 0xFFFF); return 10
+            if p == 0x2C:             # inc iyl (sin tocar el byte alto)
+                v = getattr(self, ixn); lo = (v + 1) & 0xFF
+                setattr(self, ixn, (v & 0xFF00) | lo); self.fl(lo); return 8
             raise RuntimeError("DD/FD %02X en %04X" % (p, self.pc))
         if o == 0xCB:
             p = self.imm(); reg = "bcdehl_a"[p & 7]; bit = (p >> 3) & 7
@@ -248,6 +259,7 @@ class Maquina:
         self.prox_ta = PERIODO_TA
         self.dac = []               # (ciclo, byte)
         self.lecturas_rom = []      # (ciclo, posición en el fichero)
+        self.fm = []                # (ciclo, registro, valor): escrituras al FM que no son el DAC ni el temporizador
         self.extra = 0
 
     def leer(self, a, z):
@@ -272,6 +284,8 @@ class Maquina:
                 self.tic(z.t); self.aviso_ta = False
             elif self.ym_dir == 0x2A:
                 self.dac.append((z.t, v))
+            elif self.ym_dir != 0x27:
+                self.fm.append((z.t, self.ym_dir, v))
             return
         if a == 0x6000:
             self.banco = (self.banco >> 1) | ((v & 1) << 8); return
@@ -291,6 +305,7 @@ def main():
     ap.add_argument("--orden", type=int, default=1, choices=(1, 2), help="1 = desde el principio, 2 = desde el bucle")
     ap.add_argument("--veto-largo", type=float, default=0.0,
                     help="segundos de un veto largo a partir de 1 s (el anillo se vacía: silencio y sigue donde iba)")
+    ap.add_argument("--fm", type=int, default=12, help="escrituras al FM que deja el 68000 en cada imagen")
     ap.add_argument("--sjasm", default=str(SJASM))
     args = ap.parse_args()
 
@@ -353,11 +368,31 @@ def main():
     veto_desde = None
     vetos = []                            # (desde que el 68000 ve ACK, hasta que lo quita)
     esperando_ack = None
+    FMCOLA = 0x0E00
+    fm_esc = 0                            # entrada siguiente que escribe el 68000
+    fm_n = 0                              # escrituras puestas en la cola
+    fm_puestas = []                       # (ciclo, registro, valor)
+    fm_llena = 0
     while z.t < t_fin:
         while ei < len(eventos) and eventos[ei][0] <= z.t:
             _, q = eventos[ei]; ei += 1
             z.t += args.parada            # el bus pedido un rato (el Z80 parado)
             z.paradas += 1
+            if q == "quitar" and args.fm and z.t > 40000:
+                # en la misma petición del bus que musica_imagen: mirar el hueco de la última y, por entrada, valor
+                # y registro (move.b (a1)+,(a0)+: unos 5,5 ciclos del Z80 cada uno)
+                nfm = args.fm
+                z.t += 5 + 11 * nfm
+                for _ in range(nfm):
+                    if ram[FMCOLA + fm_esc]:
+                        fm_llena += 1
+                        break
+                    reg, val = 0x30 + fm_n % 0x80, fm_n & 0xFF
+                    ram[FMCOLA + fm_esc + 1] = val
+                    ram[FMCOLA + fm_esc] = reg
+                    fm_esc = (fm_esc + 2) & 0xFF
+                    fm_puestas.append((z.t, reg, val))
+                    fm_n += 1
             if q == "tocar":
                 pag = (INI if args.orden == 1 else NIV) >> 19
                 poner_mapa([pag, sig_pag(pag)])
@@ -410,6 +445,21 @@ def main():
     if args.veto_largo:
         print("silencio intercalado (veto largo): %d bytes (%.0f ms)" % (intercalado, intercalado / 26.39))
     print("vueltas del bucle: %.2f (bucle de %d bytes)" % (max(0, bien - (FIN - INI)) / (FIN - NIV), FIN - NIV))
+    # cola del FM
+    if args.fm:
+        recibidas = [(r, v) for _, r, v in m.fm if r < 0x100 and r not in (0x2B, 0x24, 0x25)]
+        tr = [t for t, r, v in m.fm if r < 0x100 and r not in (0x2B, 0x24, 0x25)]
+        puestas = [(r, v) for _, r, v in fm_puestas]
+        n = min(len(recibidas), len(puestas))
+        orden = recibidas[:n] == puestas[:n]
+        lat = sorted((tr[i] - fm_puestas[i][0]) / 3546.895 for i in range(n))
+        print("FM: %d puestas, %d hechas (%s), cola llena %d veces; tardanza media %.2f ms, máxima %.2f ms" % (
+            len(puestas), len(recibidas), "en orden" if orden else "DESORDENADAS", fm_llena,
+            sum(lat) / max(1, len(lat)), lat[-1] if lat else 0))
+        if lat:
+            print("  tardanza: percentil 50 %.2f ms, 90 %.2f, 99 %.2f; más de 20 ms: %d (la primera puesta en el ciclo %d)" % (
+                lat[len(lat) // 2], lat[len(lat) * 9 // 10], lat[len(lat) * 99 // 100], sum(1 for x in lat if x > 20),
+                fm_puestas[0][0]))
     # lecturas de la ventana con el bus vedado
     malas = sum(1 for t, _ in m.lecturas_rom for a, b in vetos if a <= t < b)
     print("lecturas de la ROM con el bus vedado: %d (de %d; %d vetos)" % (malas, len(m.lecturas_rom), len(vetos)))

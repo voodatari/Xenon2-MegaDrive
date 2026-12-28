@@ -11,9 +11,10 @@
 ; la ROM, cambiar de banco, esperar...), y tras la cuarta, la cola mira si el 68000 ha dejado un aviso.
 ;
 ; Cuentas (ciclos desde que se ve el aviso): muestra 0 en 14; aviso borrado y DAC elegido de nuevo en 60; jp (ix) en
-; 68; trabajo: T1 = 66 ciclos, muestra 1 en 148; T2 = 117, muestra 2 en 283; T3 = 116, muestra 3 en 417; cola desde
-; 441, 42 ciclos hasta volver a mirar el aviso (483; el siguiente llega en 537,6). La copia de la ROM cuenta con unos
-; 3 ciclos de espera por byte leído (el Z80 espera al bus del 68000) y aguanta hasta 6 sin perder ningún aviso.
+; 68; trabajo: T1 = 66 ciclos, muestra 1 en 148; T2 = 117, muestra 2 en 283; T3 = 116, muestra 3 en 417 (115 y 416
+; en LLENO y SILENCIO); cola desde 441, 42 ciclos hasta volver a mirar el aviso (483; el siguiente llega en 537,6).
+; La copia de la ROM cuenta con unos 3 ciclos de espera por byte leído (el Z80 espera al bus del 68000) y aguanta
+; hasta 6 sin perder ningún aviso.
 ;
 ; Anillo: la lectura avanza 4 por grupo desde una posición múltiplo de 4, así que solo cambia de página en la muestra 3.
 ; La escritura va de 8 en 8 y va por delante: hasta 8 páginas (78 ms) tocando, 2 de silencio (#80) parada. Si el
@@ -25,9 +26,14 @@
 ; el Z80 lo copia a ACK no lee la ROM hasta que vea el bit quitado. La interrupción de línea del 68000 lo pone unas 50
 ; líneas antes del vblank, así que en el vblank ya no hay que esperar.
 ;
+; Efectos de sonido (md/port/efectos.c): el 68000 deja escrituras a registros del FM (parte I: canales 1-3) en una cola
+; (FMCOLA) y el Z80 las hace en los ratos libres de LLENO y SILENCIO, dos por grupo, sin mover las muestras: el YM2612
+; tiene una sola dirección elegida para las dos partes, y si el 68000 escribiera al FM, las muestras siguientes irían
+; a su registro y no al DAC. Tras cada una se vuelve a elegir el DAC.
+;
 ; Registros: hl = lectura del anillo; de = #4001 (datos del YM, parte I); bc = #4000 (direcciones y estado); ix =
-; trabajo; iy = VARS. Juego alternativo: hl' = ventana, de' = escritura del anillo, c' = el último AVISO visto, b' =
-; libre. a' guarda a mientras sale una muestra.
+; trabajo; iy = la entrada siguiente de FMCOLA. Juego alternativo: hl' = ventana, de' = escritura del anillo, c' = el
+; último AVISO visto, b' = libre. a' guarda a mientras sale una muestra.
 
 TA      equ 1024-8              ; desborda cada 8 muestras FM
 VARS    equ #0D00
@@ -42,9 +48,10 @@ GUARDA  equ VARS+10             ; (Z80) el trabajo que toca cuando se quite el v
 DEST_H  equ VARS+14             ; (Z80) página de la ventana tras cambiar de banco (las posiciones son múltiplos de 256)
 TABLA   equ VARS+16             ; (68000) ranura del mapa de la ROM (5-7) que tiene cada página de 512 KB
 ANILLO  equ #1000               ; 4 KB: páginas #10-#1F
+FMCOLA  equ #0E00               ; 128 entradas de 2 bytes: registro de la parte I (0 = hueco libre) y valor
 DAC     equ #2A
-LLENO_H equ 8                   ; páginas escritas por delante: se para de copiar al llegar a 8, se sigue bajo 6
-SEGUIR_H equ 6
+LLENO_H equ 8                   ; páginas escritas por delante: se para de copiar al llegar a 8, se sigue bajo 7
+SEGUIR_H equ 7                  ; (una página de margen: los ratos sin escrituras al FM son de 64 grupos, 9,6 ms)
 SILEN_H equ 2                   ; parada (o con veto): silencio hasta tener 2
 
 ; Posiciones en el fichero de la ROM (banco, dirección en la ventana #8000-#FFFF; múltiplos de 256; FIN es la de
@@ -70,7 +77,7 @@ FIN_A   equ #8000
         xor a
         ld (ACK),a
         ld (BLOQ),a
-        ld iy,VARS
+        ld iy,FMCOLA            ; (el 68000 la deja vacía al cargar el programa)
         ld bc,#4000
         ld de,#4001
         ld hl,#2B80             ; DAC encendido
@@ -143,6 +150,52 @@ ym:     call espera             ; registro h de la parte I = l
         ld a,7                  ; 114
 1:      dec a
         jr nz,1B
+        endm
+
+; Una escritura de la cola del FM, si la hay: registro y valor, hueco libre (c = 0) y el DAC elegido otra vez. iy va
+; de 2 en 2 por la página de FMCOLA (inc iy de par a impar no cambia de página; inc iyl da la vuelta). FM117 dura 117
+; ciclos (un T2) y FM115, 115 (un T3: la muestra 3 sale un ciclo antes, en el 416; la ideal es 417,2).
+        macro FM117
+        ld a,(iy+0)             ; 19
+        or a                    ; 23
+        jp nz,1F                ; 33
+        ld a,4                  ; 33 + 66 = 99  (nada que escribir)
+3:      dec a
+        jr nz,3B
+        nop                     ; 103
+        nop                     ; 107
+        jp 2F                   ; 117
+1:      ld (bc),a               ; 40    registro
+        ld a,(iy+1)             ; 59
+        ld (de),a               ; 66    valor
+        ld (iy+0),c             ; 85    hueco libre
+        inc iy                  ; 95
+        inc iyl                 ; 103
+        ld a,DAC                ; 110
+        ld (bc),a               ; 117
+2:
+        endm
+        macro FM115
+        ld a,(iy+0)             ; 19
+        or a                    ; 23
+        jp nz,1F                ; 33
+        ld a,3                  ; 33 + 50 = 83  (nada que escribir)
+3:      dec a
+        jr nz,3B
+        nop                     ; 87
+        nop                     ; 91
+        ld a,0                  ; 98
+        ld a,0                  ; 105
+        jp 2F                   ; 115
+1:      ld (bc),a               ; 40    registro
+        ld a,(iy+1)             ; 59
+        ld (de),a               ; 66    valor
+        ld (iy+0),c             ; 85    hueco libre
+        inc iyl                 ; 93
+        inc iyl                 ; 101
+        ld a,DAC                ; 108
+        ld (bc),a               ; 115
+2:
         endm
 
 ; El bucle: espera al aviso del temporizador A (bit 0 del estado), muestra 0, borra el aviso, trabajo.
@@ -307,31 +360,24 @@ AJUSTE: ld ix,COPIA             ; 14
         ld a,a                  ; 110-115
         MUESTRA3
 
-; El anillo va lleno: sigue copiando cuando la escritura lleve menos de SEGUIR_H páginas de ventaja.
-LLENO:  R66
+; El anillo va lleno: sigue copiando cuando la escritura lleve menos de SEGUIR_H páginas de ventaja. T2 y T3:
+; escrituras al FM.
+LLENO:  exx                     ; 4
+        ld a,d                  ; 8     página que se escribe
+        exx                     ; 12
+        sub h                   ; 16    menos la que se lee
+        and #0F                 ; 23
+        cp SEGUIR_H             ; 30
+        jp nc,1F                ; 40
+        ld ix,COPIA             ; 54
+        jr 2F                   ; 66
+1:      jr $+2                  ; 52
+        ld a,0                  ; 59
+        ld a,0                  ; 66
+2:      MUESTRA
+        FM117
         MUESTRA
-        ld a,h                  ; 4     página que se lee
-        exx                     ; 8
-        ld b,a                  ; 12
-        ld a,d                  ; 16
-        sub b                   ; 20
-        and #0F                 ; 27
-        cp SEGUIR_H             ; 34
-        exx                     ; 38
-        jr nc,1F                ; 45
-        ld ix,COPIA             ; 59
-        jr 2F                   ; 71
-1:      jr $+2                  ; 62
-        ld a,a
-        ld a,a                  ; 70
-2:      ld a,2                  ; 104-105
-3:      dec a
-        jr nz,3B
-        ld a,a
-        ld a,a
-        ld a,a                  ; 116-117
-        MUESTRA
-        R116
+        FM115
         MUESTRA3
 
 
@@ -442,33 +488,31 @@ BANCO_B:
         R116
         MUESTRA3
 
-; Parada, o con el bus del 68000 vedado: sin leer la ROM; si quedan menos de SILEN_H páginas por delante, 8 bytes de
-; silencio al anillo (b' = #FF si se escriben). Mientras se escribe silencio no hace falta afinar los tiempos.
+; Parada, o con el bus del 68000 vedado: sin leer la ROM. Si quedan menos de SILEN_H páginas por delante, 8 bytes de
+; silencio al anillo (SIL_ESC); si no, escrituras al FM en T2 y T3, como en LLENO.
 SILENCIO:
-        ld a,h                  ; 4     página que se lee
-        exx                     ; 8
-        ld b,a                  ; 12
-        ld a,d                  ; 16
-        sub b                   ; 20
-        and #0F                 ; 27
-        cp SILEN_H              ; 34    C: hay que escribir
-        sbc a,a                 ; 38
-        ld b,a                  ; 42
-        exx                     ; 46
-        ld a,1                  ; 53
-        ld a,1                  ; 60
-        ld a,a                  ; 64
+        exx                     ; 4
+        ld a,d                  ; 8     página que se escribe
+        exx                     ; 12
+        sub h                   ; 16    menos la que se lee
+        and #0F                 ; 23
+        cp SILEN_H              ; 30    C: hay que escribir silencio
+        jp c,SIL_ESC            ; 40
+        jr $+2                  ; 52
+        ld a,0                  ; 59
+        ld a,0                  ; 66
+        MUESTRA
+        FM117
+        MUESTRA
+        FM115
+        MUESTRA3
+SIL_ESC:
+        jr $+2                  ; 52
+        ld a,0                  ; 59
+        ld a,0                  ; 66
         MUESTRA
         exx                     ; 4
-        ld a,b                  ; 8
-        or a                    ; 12
-        jr nz,3F                ; 19
-        exx                     ; 23    nada que escribir
-        ld a,5                  ; 105
-1:      dec a
-        jr nz,1B
-        jr 4F                   ; 117
-3:      ld a,#80                ; 31
+        ld a,#80                ; 11
         ld (de),a
         inc e
         ld (de),a
@@ -484,24 +528,26 @@ SILENCIO:
         ld (de),a
         inc e
         ld (de),a
-        inc e                   ; 119
-        exx                     ; 123
-4:      MUESTRA
+        inc e                   ; 99
+        exx                     ; 103
+        ld a,0                  ; 110
+        ld a,0                  ; 117
+        MUESTRA
         exx                     ; 4
-        ld a,b                  ; 8
+        ld a,e                  ; 8
         or a                    ; 12
-        jr z,6F                 ; 19
-        ld a,e                  ; 23
-        or a                    ; 27
-        jr nz,6F
-        inc d                   ; (página nueva del anillo)
-        res 5,d
-        set 4,d
-6:      exx                     ; 28 (sin escribir)
-        ld a,5                  ; 110
+        jr z,5F                 ; 17 / 22
+        ld a,(VARS)             ; 30    (misma página del anillo)
+        jr 6F                   ; 42
+5:      inc d                   ; 26    página nueva del anillo
+        res 5,d                 ; 34
+        set 4,d                 ; 42
+6:      exx                     ; 46
+        ld a,3                  ; 46 + 50 = 96
 1:      dec a
         jr nz,1B
-        ld a,a                  ; 114
+        jr $+2                  ; 108
+        ld a,0                  ; 115
         MUESTRA3
 
 ; El AVISO ha cambiado (a' el nuevo): T1 lo copia a ACK (desde aquí no se lee la ROM hasta quitar el veto); en T2 se
