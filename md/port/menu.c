@@ -193,7 +193,19 @@ void menu_texto_zoom(const uint8_t* s) {
     int16_t z = OPERANDO16(0x7F76);
     if (z >= 16) return;                        // entera: la apunta $7F12
     if (z <= 0) { actual()->usada = 1; return; }
-    Linea* l = linea_nueva(actual());
+    // Créditos ($82AA): al pasar de la fase con el nombre a la del título que se va, el mismo paso dibuja el título
+    // entero ($82C0) y, sin borrar, el de zoom 15 encima (con OR): en el Amiga salen las dos mezcladas una imagen. Aquí
+    // la reducida ocupa el sitio de la entera del mismo texto.
+    Pantalla* p = actual();
+    Linea* l = 0;
+    for (int i = 0; i < p->nl && !l; ++i) {
+        Linea* e = &p->l[i];
+        if (e->letra || e->z != 16) continue;
+        int igual = 1;
+        for (int k = 0; k < 20 && igual; ++k) igual = e->g[k] == menu_mapa22[s[k]];
+        if (igual) l = e;
+    }
+    if (!l) l = linea_nueva(p);
     if (!l) return;
     l->x = (int16_t)(160 - 10 * z);
     l->y = (int16_t)((uint16_t)(2 * OPERANDO16(0x7F7A) - z) >> 1);
