@@ -1,4 +1,4 @@
-# Estado de la ROM de Mega Drive (2026-12-24)
+# Estado de la ROM de Mega Drive (2026-12-28)
 
 ## Qué hay
 
@@ -20,9 +20,25 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   VBL en 5 de cada 6 imágenes, así que los pasos duran 3 o 4 imágenes (16,6 por segundo).
 - **Interpolación**: la posición de cada sprite y el scroll se interpolan entre dos pasos, así que la imagen se mueve
   a 50 o 60 imágenes por segundo. La escena se prepara al empezar la espera del juego y se publica en el cambio de
-  pantallas, igual que el Amiga la enseña.
+  pantallas, igual que el Amiga la enseña. Lo que dura el paso (3 o 4 imágenes en NTSC) se cuenta al enseñarlo, con
+  las VBL que le faltan al juego (`imagenes_por_paso`). Antes se suponía y en NTSC fallaba en 1 de cada 4 pasos (los
+  tirones de la partida). Medido en Genesis Plus GX: 0 fallos en NTSC y en PAL.
 - **Título, menús, récords y fin de partida** (`menu.c`): logotipo, letras de 16×22, zoom y estrellas con planos y
-  sprites.
+  sprites. Planos, tabla de sprites y celdas van en dos juegos de la VRAM y se cambia de juego al principio del vblank
+  siguiente, con todo subido. Así no parpadean los zooms: antes el trabajo del vblank acababa dentro de la imagen,
+  hasta la línea 148 en NTSC. El campo de estrellas es propio y se mueve en cada imagen, con las reglas del juego
+  (`$854C`: 48 estrellas, 160 + 16x/z, color por profundidad). En los créditos, el título entero y el de zoom 15
+  salían mezclados una imagen al cambiar de fase. Según el código (`$82AA`) es así en el original; aquí se enseña
+  solo el reducido.
+- **Opciones** (`opciones.s`, no están en el original): cuarta línea OPTIONS en el menú principal, con inmunidad
+  (los `tst.w $CA4` de la muerte `$5D00` y del daño `$5D6E` responden como con el escudo de reaparecer), dinero
+  infinito (`$C9A` = 9 999 999 en cada imagen) y nave sin inercia (al soltar, `$CDE` pasa a 0 en vez de bajar de 1
+  en 1). Comprobado en partida: sin daño en 3000 imágenes, y la nave se para en el paso siguiente.
+- **Música grabada** (`--mp3`, `musica.c`, `musica.s80`): el MP3 del jugador pasa a PCM de 8 bits a 26,4 kHz, que el
+  Z80 lee de la ROM (8 MB, mapa de Sega) con los puntos del bucle de `ost.txt`.
+- **Emuladores**: arranca y suena en BlastEm, Genesis Plus GX y Picodrive. Antes los dos últimos se quedaban en
+  negro: el programa del Z80 se copiaba con el Z80 en reset y esas escrituras se pierden (en la consola real también).
+  Ahora se suelta el reset, se pide el bus, se copia y se vuelve a reiniciar.
 - **Tienda** (`tienda.c`, generador `gen/tienda.py`): el módulo de la tienda corre sin cambios; unos enganches miran
   lo que dibuja. El fondo fijo va al plano B y las bocas son parches de su mapa. Las casillas, el ruido, las
   persianas, el cursor y los objetos son sprites (los tapados por algo opaco se quitan). El texto y el dinero van en
