@@ -427,7 +427,7 @@ static uint8_t plano_a_vacio;
 typedef struct {
     const Spr* spr;
     uint8_t n;                 // sprites
-    uint8_t fases;             // imágenes que dura el paso (3 en PAL; 3 o 4 en NTSC)
+    uint8_t fases;             // imágenes que dura el paso (3 en PAL; 3 o 4 en NTSC; más si el juego va tarde)
     uint8_t hay_lej, hay_map;
     int16_t lej_v, map_s;      // scroll de la escena nueva
     int8_t lej_d, map_d;       // el de la anterior, menos este
@@ -1094,7 +1094,7 @@ static void preparar(Escena* e) {
     Vista v;
     v.spr = zona ? lista_llenar() : 0;
     v.n = nspr;
-    v.fases = imagenes_por_paso();
+    v.fases = 3;                                // (se cuenta al empezar a verse: escena_imagen)
     v.ncola = ncola;
     v.hay_lej = e->lejana_img != 0;
     v.lej_v = (int16_t)e->lejana_fila;
@@ -1216,6 +1216,7 @@ void escena_imagen(void) {
         if (vis_on) *(volatile uint8_t*)0xA1FF0A = fase;   // puerto del banco: imágenes que se ha visto la anterior
 #endif
         vis = pub;
+        vis.fases = imagenes_por_paso();
         fase = 0;
         vis_on = 1;
         estado_spr = 0;
@@ -1224,7 +1225,8 @@ void escena_imagen(void) {
     if (!vis_on || !nivel) return;
     if (fase < 250) ++fase;
     const int8_t* t = 0;
-    if (fase < vis.fases) t = interp_tablas[vis.fases == 3 ? fase - 1 : fase + 1] + 128;
+    if (fase < vis.fases && vis.fases <= 4)    // tablas de N = 3 (f = 1, 2) y N = 4 (f = 1-3; la de 2 es N = 4, f = 2)
+        t = interp_tablas[vis.fases == 3 ? fase - 1 : vis.fases == 4 ? fase + 1 : 3] + 128;
     if (estado_spr == 0 || (spr_buf & 0x80)) sat_escribir(t);   // (con una lista, no mientras se llena)
     else ++dbg_spr_ocupada;
     if (vis.hay_lej) {
