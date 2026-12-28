@@ -86,8 +86,10 @@ static void mapear(uint8_t a, uint8_t b, uint8_t c) {
 void musica_iniciar(void) {
     musica_listo = 0;
     uint16_t sr = sr_cortar();
+    // Con el Z80 en reset se pierden las escrituras en su RAM (consola y casi todos los emuladores; BlastEm no): se
+    // carga fuera de reset con el bus pedido, y luego reset puesto, bus soltado y reset quitado (empieza en 0).
+    Z80_RESET = 0x0100;
     pedir();
-    Z80_RESET = 0;
     const uint8_t* p = z80_programa;
     volatile uint8_t* d = Z80_RAM;
     while (p < z80_programa_fin) *d++ = *p++;
@@ -101,6 +103,7 @@ void musica_iniciar(void) {
         MAPA(s) = (uint8_t)s;
         Z80_RAM[V_TABLA + s] = (uint8_t)s;
     }
+    Z80_RESET = 0;
     soltar();
     for (volatile int i = 0; i < 64; ++i) {}          // el reset del Z80 tiene que durar un poco
     Z80_RESET = 0x0100;

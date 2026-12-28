@@ -136,14 +136,18 @@ void sonido_iniciar(int pal) {
     E.k = pal ? K_PAL : K_NTSC;
     E.pal = (uint8_t)pal;
     E.escribe = (uint16_t)((pal ? CUOTA_DE(313) : CUOTA_DE(262)) * 3 / 2 >> 16);   // el Z80 empieza 1,5 cuotas detrás
+    // La RAM del Z80 solo se puede escribir con el bus pedido y el Z80 fuera de reset (con reset, la consola y casi
+    // todos los emuladores pierden las escrituras; BlastEm no). Se carga así y luego se le da un reset para que empiece
+    // en 0: reset puesto con el bus aún pedido, bus soltado, reset quitado.
+    Z80_RESET = 0x0100;
     z80_pedir();
-    Z80_RESET = 0;
     const uint8_t* p = z80_programa;
     volatile uint8_t* d = Z80_RAM;
     while (p < z80_programa_fin) *d++ = *p++;
     for (int i = 0; i < ANILLO_N; ++i) Z80_RAM[ANILLO + i] = 0x80;
     Z80_RAM[POSB] = 0;
     Z80_RAM[POSB + 1] = TA_N;                           // (para el banco de pruebas: la tasa)
+    Z80_RESET = 0;
     z80_soltar();
     for (volatile int i = 0; i < 64; ++i) {}          // el reset del Z80 tiene que durar un poco
     Z80_RESET = 0x0100;
