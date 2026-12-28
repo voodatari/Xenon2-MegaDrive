@@ -115,19 +115,34 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
 
 ## Velocidad (lo que falta para no ralentizarse nunca)
 
-Pasos que no caben en 3 imágenes PAL, medidos con la ROM de depuración (la misma partida del Amiga para todas las
-versiones, `carga2.py`: juego + controlador + VDP − lo que el controlador cobra al juego):
+Cómo se mide: ROM de depuración sin intro (`construir.py --depurar --sin-intro`), la misma partida del Amiga en el
+banco en modo PAL sin `--cobrar-drv` (el juego sigue al Amiga al ciclo y el tiempo del controlador se mide aparte),
+`--pasos` y `carga3.py` sobre todos los pasos: juego + controlador + VDP − lo que el controlador cobra al juego. El
+controlador empieza donde dice `ganchos.txt` y su espera (`eng_ocio_c`) no cuenta como trabajo. `--perfil-drv` da los
+ciclos por instrucción del controlador, y con `--perfil-juego` también los del juego. Un paso cabe en 3 imágenes si
+no pasa de 3 × 488 × 313 = 458 000 ciclos (en NTSC sale lo mismo por paso).
 
-| Nivel | 1 | 2 | 3 | 4 | 5 |
-|---|---|---|---|---|---|
-| Pasos de más de 3 imágenes | 0 % | 0,4 % | 23 % | 23 % | 7 % |
+Pasos que no caben en 3 imágenes (niveles 3-5, imágenes 1200-5500):
 
-Con la consola real simulada (`--cobrar-drv`), en el nivel 3 un 20 % de los pasos dura 4 o 5 imágenes. Al empezar
-el día, con la medida de entonces, eran más del doble en los niveles 3-5. El Amiga original también se ralentiza en
-el nivel 4. Lo que se ha hecho nativo en el controlador: el movimiento
-en curva de los enemigos (`$9740`), el punto contra las cajas de los enemigos (`$30F2`, que costaba ~90 000 ciclos por
-paso en el nivel 3), la conversión de las celdas del marcador y la lista de sprites. En el nivel 3 pesado, por paso:
-el juego ~210 000 ciclos y el controlador ~200 000 (lista de sprites ~69 000, cajas ~33 000, curvas ~23 000).
+| Nivel | 3 | 4 | 5 |
+|---|---|---|---|
+| Antes (56144cd) | 70,5 % | 56,4 % | 63,9 % |
+| Ahora | 51,3 % | 39,8 % | 24,4 % |
+| Controlador por paso, antes → ahora | 357K → 290K | 356K → 288K | 328K → 260K |
+
+Lo ganado son las estrellas de un punto del juego: su bucle en C llamaba a `__divsi3`, `__modsi3` y `__clzsi2` en
+cada estrella; ahora es ensamblador (`estrellas.s`) con una tabla para dividir entre 160. En el nivel 3 el juego
+gasta ~157K por paso (su propia lógica, sin un punto caliente claro: listas de objetos y cajas) y el controlador
+~290K: lista de sprites ~97K, preparar la escena ~30K, cajas ~35K y curvas ~21K (lógica del juego hecha nativa),
+interpolar los sprites ~20K, caché de patrones ~15K. La media del nivel 3 queda en ~448K, justo por debajo del
+límite, así que la mitad de los pasos todavía dura 4 imágenes cuando hay muchos enemigos. Lo siguiente con más
+margen: la lista de sprites (~1300 ciclos por objeto).
+
+- **Tiles animados del plano A** (`mapa_marcar_dinamicas`): si un tile de la caché se volvía a subir desde otra fila
+  o desde un objeto, la fila que seguía apuntando al hueco viejo dejaba de protegerlo y el hueco pasaba a un sprite:
+  bloques de 16×16 con patrones de otro gráfico (torretas del nivel 5). Ahora cada presentación lee la entrada del
+  plano A en la VRAM y reescribe la fila si no coincide. Medido en el banco, nivel 5: las 15 imágenes con bloques
+  rotos de 423 salen bien; nivel 3 idéntico.
 
 ### Lo que cuesta el sonido fuera de las partidas
 
