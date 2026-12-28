@@ -64,6 +64,7 @@ typedef struct {
     uint8_t juego;                              // juego de planos que se ve
     uint8_t logo_vram;                          // zoom del logotipo que hay en CLOGO (0 = ninguno)
     uint8_t vs[2];                              // scroll vertical de cada plano en el juego de atrás
+    uint8_t nspr[2];                            // sprites de la tabla de cada juego (vdp_sat_cache)
 } Menu;
 // escena.c: la caché de los objetos (sin nivel no se usa). Con su alineación de verdad (una estructura): como uint8_t[]
 // a secas el compilador accede a M byte a byte, y la interrupción de imagen leía M.pub a medio escribir (un DMA con
@@ -249,6 +250,7 @@ static void entrar(void) {
     VDP_CTRL32 = CMD_VSRAM_W(0);
     VDP_DATA32 = 0;
     M.juego = 0;
+    M.nspr[0] = M.nspr[1] = 0;
     M.logo_vram = 0;
     M.pub = 0;
     menu_activo = 1;
@@ -466,7 +468,7 @@ static void publicar(Pantalla* p) {
     // los planos se escriben antes que los sprites: las enteras que no caben pasan a z = 17 (en una copia: la pantalla
     // sigue siendo la del juego si la vuelve a mostrar)
     escribir_planos(p, j);
-    sprites(p, j);
+    M.nspr[j] = (uint8_t)sprites(p, j);
     for (int i = 0; i < p->nl; ++i)
         if (p->l[i].z == 17) p->l[i].z = 16;
     M.pub = p;
@@ -487,6 +489,7 @@ void menu_imagen(void) {
     vdp_reg(0x02, base_a[j] >> 10);
     vdp_reg(0x04, base_b[j] >> 13);
     vdp_reg(0x05, base_sat[j] >> 9);
+    vdp_sat_cache(base_sat[j], M.nspr[j]);
     VDP_CTRL32 = CMD_VSRAM_W(0);
     VDP_DATA = M.vs[0];
     VDP_DATA = M.vs[1];

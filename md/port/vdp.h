@@ -18,6 +18,7 @@
 #define CMD_VRAM_DMA(a) VDP_CMD(0x21, a)
 #define CMD_CRAM_DMA(a) VDP_CMD(0x23, a)
 #define CMD_VSRAM_DMA(a) VDP_CMD(0x25, a)
+#define CMD_VRAM_R(a) VDP_CMD(0x00, a)
 
 // Distribución de la VRAM (64 KB), planos de 64x32 celdas:
 //   $0000-$BBFF patrones (1504 celdas); $BC00-$BEFF filas 24-29 de la ventana (marcador y borde: la ventana empieza
@@ -32,6 +33,20 @@
 #define VRAM_PLANE_B 0xE000
 
 static inline void vdp_reg(unsigned r, unsigned v) { VDP_CTRL = (uint16_t)(0x8000u | (r << 8) | (v & 0xFFu)); }
+
+// El VDP guarda aparte la Y, el tamaño y el enlace de cada sprite y solo los toma cuando se escriben en la tabla a la
+// que apunta el registro 5 en ese momento: una tabla escrita detrás no se ve al cambiar el registro. Tras el cambio,
+// la primera palabra larga de los n primeros sprites (al menos uno: el que acaba una lista vacía) se lee y se vuelve
+// a escribir. Con el VDP tomado (interrupciones cortadas o desde la interrupción de imagen).
+static inline void vdp_sat_cache(uint16_t sat, uint16_t n) {
+    if (!n) n = 1;
+    for (uint16_t i = 0; i < n; ++i, sat = (uint16_t)(sat + 8)) {
+        VDP_CTRL32 = CMD_VRAM_R(sat);
+        uint32_t v = VDP_DATA32;
+        VDP_CTRL32 = CMD_VRAM_W(sat);
+        VDP_DATA32 = v;
+    }
+}
 
 // Copia por DMA `words` palabras de la memoria del 68000 a VRAM/CRAM/VSRAM (cmd = CMD_*_DMA).
 // La fuente no puede cruzar un límite de 128 KB.

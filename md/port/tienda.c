@@ -95,6 +95,7 @@ typedef struct {
     uint16_t paso, paso_pend, paso_vis;
     uint16_t texto0, cache0, nu;                // celdas del texto, de la caché; unidades de la caché baja
     uint8_t ultimo_tam;                         // tamaño del último sprite escrito (cierra la lista)
+    uint8_t sat_n_pend;                         // sprites de la tabla que espera (vdp_sat_cache)
     uint8_t nrecorte;                           // celdas de recorte usadas en la tabla que se escribe
     uint8_t recorte[2][RECORTE_N * 32];         // sus patrones (el DMA del vblank los copia)
 } Tienda;
@@ -580,6 +581,7 @@ void tienda_cambio(void) {
     }
     T.pend = 1;
     T.sat_pend = (uint8_t)j;
+    T.sat_n_pend = (uint8_t)n;
     T.boca_pend = p->boca;
     T.vacia_pend = p->vacia;
     T.paso_pend = T.paso;
@@ -619,6 +621,7 @@ void tienda_imagen(void) {
     if (T.icola < T.ncola) return;              // faltan patrones: se sigue viendo la tabla anterior
     T.icola = T.ncola = 0;
     vdp_reg(0x05, base_sat[T.sat_pend] >> 9);
+    vdp_sat_cache(base_sat[T.sat_pend], T.sat_n_pend);
     if (T.vacia_pend != T.vacia_vis) {
         for (int r = 0; r < 25; ++r)
             if (T.vacia_pend) vram_cero((uint16_t)(VRAM_PLANE_B + r * 128), 20);
