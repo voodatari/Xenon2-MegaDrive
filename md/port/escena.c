@@ -230,46 +230,40 @@ static const uint16_t estrella_grafico[4][9] = {
     {0, 0, 1, 0, 0x8000, 0x8000, 0x8000, 0x0000, 0x8000},
 };
 
-// Color del fondo en (x, y) de la escena: capa lejana (2 planos) y encima el tile del mapa (opaco o con máscara).
-static int fondo_color(const Escena* e, int x, int y) {
-    int c = 0, b = 7 - (x & 7);
-    if (e->lejana_img) {
-        const volatile uint8_t* r = (const volatile uint8_t*)e->lejana_img + ((e->lejana_fila + y) % 192) * 80 + (x >> 3);
-        c = ((r[0] >> b) & 1) | ((r[40] >> b) & 1) << 1;
-    }
-    if (e->mapa) {
-        int yy = y + e->mapa_fino;
-        uint16_t m = (uint16_t)(e->mapa_desp / 40 + (yy >> 4));
-        const uint16_t* f = m < 300 ? mapa_fila(e, m, 0) : 0;
-        if (!f) f = (const uint16_t*)(e->mapa + (uint32_t)(uint16_t)(m * 40));
-        int16_t n = m < 300 ? (int16_t)f[x >> 4] : 0;
-        if (n) {
-            const volatile uint16_t* t = (const volatile uint16_t*)((CAB32(8) & 0xFFFFFF) + 16 * (uint32_t)(n & 0x7FFF));
-            uint16_t bit = (uint16_t)(0x8000 >> (x & 15));
-            if (n > 0) {
-                t += (yy & 15) * 4;
-                c = (t[0] & bit ? 1 : 0) | (t[1] & bit ? 2 : 0) | (t[2] & bit ? 4 : 0) | (t[3] & bit ? 8 : 0);
-            } else {
-                t += (yy & 15) * 5;
-                if (t[0] & bit)
-                    c = (t[1] & bit ? 1 : 0) | (t[2] & bit ? 2 : 0) | (t[3] & bit ? 4 : 0) | (t[4] & bit ? 8 : 0);
-            }
-        }
-    }
-    return c;
+// Color del fondo en (x, y) de la escena: capa lejana (2 planos) y encima el tile del mapa (opaco o con máscara). Lo
+// que vale para todo el paso se calcula una vez (fondo_preparar): por estrella costaba unos 1200 ciclos.
+typedef struct {
+    const volatile uint8_t* lej;                // capa lejana (0 = no hay)
+    int16_t lej_fila;
+    const uint8_t* mapa;                        // mapa de trabajo (0 = este paso no lo dibuja)
+    const uint16_t* foto;                       // foto de las filas m0.. (0 = no vale: el mapa de trabajo)
+    uint32_t tiles;                             // patrones de los tiles
+    uint16_t m0, fino;                          // fila del mapa de arriba y sus píxeles por encima
+} Fondo;
+static void fondo_preparar(const Escena* e, Fondo* f) {
+    f->lej = e->lejana_img ? (const volatile uint8_t*)e->lejana_img : 0;
+    f->lej_fila = (int16_t)e->lejana_fila;
+    f->mapa = (const uint8_t*)e->mapa;
+    f->foto = e->mapa && e->foto && vale(e) ? zona->foto : 0;
+    f->tiles = e->mapa ? CAB32(8) & 0xFFFFFF : 0;
+    f->m0 = (uint16_t)(e->mapa_desp / 40);
+    f->fino = e->mapa_fino;
 }
+_Static_assert(__builtin_offsetof(Fondo, lej_fila) == 4 && __builtin_offsetof(Fondo, mapa) == 6 &&
+               __builtin_offsetof(Fondo, foto) == 10 && __builtin_offsetof(Fondo, tiles) == 14 &&
+               __builtin_offsetof(Fondo, m0) == 18 && __builtin_offsetof(Fondo, fino) == 20 && FOTO_FILAS == 13,
+               "estrellas.s lee Fondo así");
+
+// El bucle de las 48 estrellas y el color del fondo en cada una, en estrellas.s (en C costaba unos 800 ciclos por
+// estrella): el tile del mapa (opaco, o con máscara y su bit puesto) decide; si no, la capa lejana (2 planos).
+void estrellas_bucle(const Fondo* fd, const volatile uint16_t* r, const uint16_t* graficos);
 
 static void estrellas_apuntar(const Escena* e) {
     const volatile uint16_t* r = (const volatile uint16_t*)(*(const uint32_t*)0x2342 & 0xFFFFFF);   // lea $42FDC
     uint32_t antes = objeto_actual;
-    for (int i = 0; i < 48; ++i, r += 3) {
-        uint16_t o = r[0], m = r[1];
-        if (!m || o >= 192 * 160) continue;
-        int y = o / 160, x = (o % 160) * 8 + 15 - (31 - __builtin_clz(m));
-        if (fondo_color(e, x, y)) continue;
-        objeto_actual = 0x100u + 2u * (uint32_t)i;   // id 128 + i
-        bob_apuntar((uint32_t)estrella_grafico[i / 12], x, y);
-    }
+    Fondo fd;
+    fondo_preparar(e, &fd);
+    estrellas_bucle(&fd, r, estrella_grafico[0]);
     objeto_actual = antes;
 }
 
