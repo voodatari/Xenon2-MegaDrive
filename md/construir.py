@@ -346,6 +346,8 @@ def main():
     ap.add_argument("--exacto", action="store_true",
                     help="el juego hace también el trabajo de su blitter (al ciclo con el Amiga, para comparar)")
     ap.add_argument("--sin-sonido", action="store_true", help="sin mezclar el sonido (para medir lo que cuesta)")
+    ap.add_argument("--sin-intro", action="store_true",
+                    help="sin la intro del disco 1 aunque esté assets/intro.bin (el banco de pruebas arranca en el juego)")
     ap.add_argument("--mp3", help="música grabada: el MP3 de la canción (01-Megablast.mp3 de la carpeta music del "
                     "port de PC); ROM de 8 MB")
     ap.add_argument("--bucle", help="con --mp3: HASTA,VUELTA en muestras a 44100 Hz (si no, del ost.txt de su carpeta)")
@@ -495,7 +497,7 @@ def main():
     # La intro del disco 1 (gen/intro.py), si el importador la ha dejado junto a los demás datos
     intro_arreglos = None
     intro_bin = Path(args.assets, "intro.bin")
-    if intro_bin.exists() and not args.exacto:
+    if intro_bin.exists() and not args.exacto and not args.sin_intro:
         it, intro_arreglos, resumen = intro.generar(intro_bin, obj)
         print(resumen)
         t.extend(it)
@@ -586,7 +588,10 @@ def main():
         ganchos.append((amiga if mod == "game" else cons["rom_base"][mod] + amiga - 0x54E00, coste))
     for amiga, coste in COSTE_TRAP.items():
         ganchos.append((amiga if amiga < 0x54E00 else cons["rom_base"]["level3"] + amiga - 0x54E00, coste))
-    (out / "ganchos.txt").write_text("".join("%X %d\n" % g for g in sorted(ganchos)), encoding="ascii")
+    (out / "ganchos.txt").write_text("".join("%X %d\n" % g for g in sorted(ganchos)) +
+                                     "controlador %X\n" % ctrl_rom +
+                                     # la espera del juego que pasa por el controlador (no es trabajo)
+                                     "ocio %X %X\n" % (sym["eng_ocio_c"], sym["eng_panel_c"]), encoding="ascii")
     for mod, amiga, antes, nuevo in parches:
         antes = resolver(antes)
         a = amiga if mod == "game" else cons["rom_base"][mod] + amiga - 0x54E00
