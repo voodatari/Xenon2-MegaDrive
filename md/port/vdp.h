@@ -48,9 +48,22 @@ static inline void vdp_sat_cache(uint16_t sat, uint16_t n) {
     }
 }
 
+#ifdef MUSICA
+#include "juego.h"
+#define MUSICA_SEGURO (*(volatile uint8_t*)(HW_BASE + 0x1A2))   // musica.c
+void musica_vedar(void);
+#endif
+
 // Copia por DMA `words` palabras de la memoria del 68000 a VRAM/CRAM/VSRAM (cmd = CMD_*_DMA).
-// La fuente no puede cruzar un límite de 128 KB.
+// La fuente no puede cruzar un límite de 128 KB. Con la música grabada, antes el Z80 tiene que haber dejado el bus
+// del 68000 (musica.c); sin interrupciones hasta que empieza el DMA (el 68000 se para hasta que acaba), para que la
+// de imagen no quite el veto en medio.
 static inline void vdp_dma(uint32_t cmd, const void* src, uint16_t words) {
+#ifdef MUSICA
+    uint16_t sr;
+    __asm__ volatile("move.w %%sr,%0\n\tori.w #0x0700,%%sr" : "=d"(sr) : : "cc", "memory");
+    if (!MUSICA_SEGURO) musica_vedar();
+#endif
     uint32_t s = (uint32_t)src >> 1;
     vdp_reg(0x13, words);
     vdp_reg(0x14, words >> 8);
@@ -59,4 +72,7 @@ static inline void vdp_dma(uint32_t cmd, const void* src, uint16_t words) {
     vdp_reg(0x17, (s >> 16) & 0x7F);
     volatile uint32_t c = cmd; // la última palabra de la orden sale de la RAM
     VDP_CTRL32 = c;
+#ifdef MUSICA
+    __asm__ volatile("move.w %0,%%sr" : : "d"(sr) : "cc", "memory");
+#endif
 }

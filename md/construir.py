@@ -10,7 +10,11 @@ instrucciones que se sustituyen.
 
 Todo lo generado lleva datos del juego: solo en out/ (nunca en el repo).
 
-uso: python -I md/construir.py --assets DIR [--sgdk DIR] [--out DIR]
+uso: python -I md/construir.py --assets DIR [--sgdk DIR] [--out DIR] [--mp3 FICHERO]
+
+Con --mp3, la música es la grabada del port de PC (01-Megablast.mp3 de su carpeta music): se pasa a 8 bits a 26,4 kHz
+(herramientas/musica/mp3_dac) y va en la ROM desde $280000, que pasa a ser de 8 MB con el mapa de Sega (port/musica.c,
+port/musica.s80). Los puntos del bucle salen del ost.txt de esa carpeta (línea "level") o de --bucle.
 """
 import argparse
 import json
@@ -125,6 +129,17 @@ BSR_DESTINO = {"eng_tienda_tira": 0x56912, "eng_tienda_negro": 0x553F2}
 # Coste para el banco de las instrucciones cambiadas por TRAP (move.w d8(pc,d5.w),d5; tst.w (a1); tst.w 0(a1,d3.w))
 COSTE_TRAP = {0x22EE: 14, 0x5636A: 8, 0x5638C: 14}
 
+# Música grabada (--mp3): dónde va en la ROM, enganches de music_init / music_stop (se entra con jmp: ver
+# enganches.s) y frecuencia de salida (la del Z80 en PAL: reloj / 2016; en NTSC suena un 0,9 % más aguda).
+MUSICA_ROM = 0x280000
+MUSICA_TASA = 53203424 / 2016
+MUSICA_GANCHOS = [
+    ("game", 0x19F9E, bytes.fromhex("48E7F1FE61000058"), "eng_musica_ini", 114),   # movem.l ...,-(sp); bsr $19FFC
+    ("game", 0x19FBA, bytes.fromhex("48E70010610000DA"), "eng_musica_fin", 34),    # movem.l a3,-(sp); bsr $1A09A
+]
+SALTOS = {"eng_musica_ini", "eng_musica_fin"}
+ZIG = ROOT.parent / "deps" / "zig" / "zig.exe"
+
 ENV = dict(os.environ)
 
 
@@ -155,7 +170,7 @@ def rayo_graficos(juego, base5):
     return t
 
 
-def sonido_tablas(bin_dir, obj, cons, ta):
+def sonido_tablas(bin_dir, obj, cons, ta, z80_bin=None):
     """Lo que necesita port/sonido.c: el programa del Z80 (port/dac.s80, con el sjasm de SGDK), las tablas de volumen
     (((muestra * v) >> 6) + 128 para v = 0..64, indexadas por la muestra como byte sin signo), la de recorte (suma de los 4
     canales -512..511 -> la mitad, recortada a 8 bits, + $80 para el DAC) y dónde está en la ROM cada módulo de nivel
@@ -176,7 +191,8 @@ def sonido_tablas(bin_dir, obj, cons, ta):
     t.append("sonido_recorte:")
     fila = [max(-128, min(127, (s - 512) >> 1)) + 128 for s in range(1024)]
     t.extend("    .byte %s" % ", ".join(str(x) for x in fila[i:i + 16]) for i in range(0, 1024, 16))
-    t += ["z80_programa:", '    .incbin "%s"' % (obj / "dac.bin").as_posix(), "z80_programa_fin:", "    .even",
+    t += ["z80_programa:", '    .incbin "%s"' % (z80_bin or obj / "dac.bin").as_posix(), "z80_programa_fin:",
+          "    .even",
           "sonido_modulos:"]
     for nombre, sec in (("level1", 11), ("level2", 250), ("level3", 514), ("level4", 799), ("level5", 1154),
                         ("level6", 1476)):
@@ -184,6 +200,74 @@ def sonido_tablas(bin_dir, obj, cons, ta):
         t.append("    .word %d, 0x%X, 0x%X" % (sec, base >> 16, base & 0xFFFF))
     t.append("    .word 0xFFFF, 0, 0")
     return t
+
+
+def musica_bucle(mp3, bucle):
+    """(hasta, vuelta) en muestras a 44100 Hz: de --bucle "HASTA,VUELTA" o de la línea "level" del ost.txt que hay junto
+    al MP3 (la de los niveles; el principio de los niveles es el del bucle)."""
+    if bucle:
+        h, v = (int(x) for x in bucle.split(","))
+        return h, v
+    ost = Path(mp3).with_name("ost.txt")
+    if ost.exists():
+        for linea in ost.read_text(encoding="utf-8", errors="replace").splitlines():
+            p = [x.strip() for x in linea.split("#")[0].split(",")]
+            if len(p) >= 5 and p[0] == "level" and p[1].lower() == Path(mp3).name.lower():
+                ini, h, v = int(p[2]), int(p[3]), int(p[4])
+                if ini != v:
+                    print("aviso: en %s los niveles empiezan en %d y el bucle vuelve a %d: se usa %d" % (ost, ini, v, v))
+                return h, v
+    raise SystemExit("no sé dónde está el bucle de %s: falta --bucle HASTA,VUELTA (muestras a 44100 Hz)" % mp3)
+
+
+def musica_generar(mp3, bucle, bin_dir, out, obj):
+    """Pasa el MP3 a bytes del DAC y ensambla port/musica.s80 con sus posiciones. Devuelve (bytes de la música,
+    posición del bucle y del final en la ROM)."""
+    exe = out.parent / "herramientas" / "mp3_dac.exe"
+    fuente = ROOT / "herramientas" / "musica" / "mp3_dac.c"
+    if not exe.exists() or exe.stat().st_mtime < fuente.stat().st_mtime:
+        if not ZIG.exists():
+            raise SystemExit("no encuentro zig en %s (compila herramientas/musica/mp3_dac.c)" % ZIG)
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        run([ZIG, "cc", "-O2", "-std=c11", "-I", fuente.parent / "third_party" / "minimp3", fuente, "-o", exe])
+    hasta, vuelta = musica_bucle(mp3, bucle)
+    destino = obj / "musica.bin"
+    r = subprocess.run([str(exe), str(mp3), str(destino), "--tasa", "%.4f" % MUSICA_TASA, "--hasta", str(hasta),
+                        "--vuelta", str(vuelta), "--alinear", "256"], capture_output=True, text=True, env=ENV)
+    if r.returncode:
+        sys.stderr.write(r.stdout + r.stderr)
+        raise SystemExit("falló mp3_dac con " + str(mp3))
+    info = json.loads(r.stdout.strip().splitlines()[-1])
+    datos = destino.read_bytes()
+    assert len(datos) == info["fin"] and info["nivel"] % 256 == 0 and info["fin"] % 256 == 0, info
+    ini, niv, fin = MUSICA_ROM, MUSICA_ROM + info["nivel"], MUSICA_ROM + info["fin"]
+    if fin > 8 << 20:
+        raise SystemExit("la música ocupa %d bytes: no cabe en una ROM de 8 MB desde $%X" % (len(datos), MUSICA_ROM))
+    print("música: %s, %.1f s a %.1f Hz (bucle desde %.1f s), ganancia %+.1f dB, %d recortes; $%06X-$%06X" % (
+        Path(mp3).name, info["fin"] / MUSICA_TASA, MUSICA_TASA, info["nivel"] / MUSICA_TASA, info["ganancia_db"],
+        info["recortes"], ini, fin))
+    # musica.s80: banco de 32 KB y dirección en la ventana del Z80 (FIN: la de detrás del último byte, #0000 si acaba
+    # con su banco)
+    def ba(p): return p >> 15, 0x8000 | (p & 0x7FFF)
+    fb, fa = (fin - 1) >> 15, (0x8000 + ((fin - 1) & 0x7FFF) + 1) & 0xFFFF
+    valores = {"INI_B": "%d" % ba(ini)[0], "INI_A": "#%04X" % ba(ini)[1], "NIV_B": "%d" % ba(niv)[0],
+               "NIV_A": "#%04X" % ba(niv)[1], "FIN_B": "%d" % fb, "FIN_A": "#%04X" % fa}
+    s80 = (PORT / "musica.s80").read_text(encoding="utf-8")
+    for k, v in valores.items():
+        viejo = [l for l in s80.splitlines() if l.startswith(k + " ") and " equ " in l]
+        if len(viejo) != 1:
+            raise SystemExit("port/musica.s80: no encuentro %s equ" % k)
+        s80 = s80.replace(viejo[0], "%-7s equ %s" % (k, v))
+    (obj / "musica.s80").write_text(s80, encoding="utf-8")
+    r = subprocess.run([str(bin_dir / "sjasm.exe"), "musica.s80", "musica_z80.bin", "musica_z80.lst"], cwd=obj,
+                       capture_output=True, text=True, env=ENV)
+    if r.returncode != 0 or "Errors: 0" not in r.stdout:
+        sys.stdout.write(r.stdout + r.stderr)
+        raise SystemExit("falló sjasm con port/musica.s80")
+    z80 = (obj / "musica_z80.bin").read_bytes()
+    if len(z80) > 0x0D00:
+        raise SystemExit("port/musica.s80: el programa (%d bytes) pisa sus variables (#0D00)" % len(z80))
+    return datos, niv, fin
 
 
 def run(cmd):
@@ -237,6 +321,9 @@ def main():
     ap.add_argument("--exacto", action="store_true",
                     help="el juego hace también el trabajo de su blitter (al ciclo con el Amiga, para comparar)")
     ap.add_argument("--sin-sonido", action="store_true", help="sin mezclar el sonido (para medir lo que cuesta)")
+    ap.add_argument("--mp3", help="música grabada: el MP3 de la canción (01-Megablast.mp3 de la carpeta music del "
+                    "port de PC); ROM de 8 MB")
+    ap.add_argument("--bucle", help="con --mp3: HASTA,VUELTA en muestras a 44100 Hz (si no, del ost.txt de su carpeta)")
     ap.add_argument("--ta", type=int, default=5, help="una muestra al DAC cada vez que el temporizador A cuenta N muestras FM "
                     "(5 = 10,6 kHz)")
     args = ap.parse_args()
@@ -248,6 +335,8 @@ def main():
     asflags = ["-Wa,--defsym,EXACTO=1"] if args.exacto else []
     if args.depurar:
         asflags.append("-Wa,--defsym,DEPURAR=1")
+    if args.mp3 and args.exacto:
+        raise SystemExit("--mp3 y --exacto no van juntos (la ROM exacta no tiene sonido)")
     bin_dir = Path(args.sgdk) / "bin"
     gcc, nm = bin_dir / "gcc.exe", bin_dir / "nm.exe"
     if not gcc.exists():
@@ -371,7 +460,13 @@ def main():
     tt, resumen, _ = tienda.generar(juego, cons["rom_base"]["level6"], obj)
     print(resumen)
     t.extend(tt)
-    t.extend(sonido_tablas(bin_dir, obj, cons, args.ta))
+    musica = None
+    if args.mp3:
+        musica = musica_generar(Path(args.mp3), args.bucle, bin_dir, out, obj)
+        CFLAGS.extend(["-DMUSICA", "-DMUSICA_INI=0x%XUL" % MUSICA_ROM, "-DMUSICA_NIV=0x%XUL" % musica[1],
+                       "-DMUSICA_FIN=0x%XUL" % musica[2]])
+        asflags.append("-Wa,--defsym,MUSICA=1")
+    t.extend(sonido_tablas(bin_dir, obj, cons, args.ta, obj / "musica_z80.bin" if musica else None))
     (obj / "tablas.s").write_text("\n".join(t) + "\n", encoding="ascii")
 
     objs = []
@@ -424,7 +519,7 @@ def main():
                 k += 1
         return b
     ganchos = []
-    for mod, amiga, antes, tramp, coste in GANCHOS:
+    for mod, amiga, antes, tramp, coste in GANCHOS + (MUSICA_GANCHOS if musica else []):
         if args.exacto and (tramp == "eng_ocio" or tramp.startswith("eng_dmacon")):
             continue                        # sin sonido: con estos enganches el juego se separa del Amiga en el banco
         if antes is None:                   # bsr.w a la rutina BSR_DESTINO[tramp]: se comprueba el desplazamiento
@@ -438,6 +533,8 @@ def main():
         assert n >= 6 or dest < 0x8000, "trampolín fuera del alcance de jsr abs.w"
         if antes[:2] == b"\x4e\xf9":                 # jmp abs.l: el trampolín vuelve con jmp
             nuevo = bytes.fromhex("4EF9") + dest.to_bytes(4, "big")
+        elif tramp in SALTOS:                       # se entra con jmp (el trampolín hace lo que se quitó y sigue)
+            nuevo = bytes.fromhex("4EF9") + dest.to_bytes(4, "big") + bytes.fromhex("4E71") * ((n - 6) // 2)
         else:
             nuevo = (bytes.fromhex("4EB8") + dest.to_bytes(2, "big")) if n == 4 else \
                     (bytes.fromhex("4EB9") + dest.to_bytes(4, "big")) + bytes.fromhex("4E71") * ((n - 6) // 2)
@@ -454,6 +551,13 @@ def main():
         rom[a:a + len(nuevo)] = nuevo
     if len(rom) & 1:
         rom.append(0)
+    if musica:
+        if len(rom) > MUSICA_ROM:
+            raise SystemExit("el juego y el controlador acaban en $%06X, después de donde va la música ($%06X)" % (
+                len(rom), MUSICA_ROM))
+        rom.extend(b"\xFF" * (MUSICA_ROM - len(rom)))
+        rom.extend(musica[0])
+        rom[0x100:0x110] = b"SEGA SSF        "     # mapa de Sega (más de 4 MB): así lo activan emuladores y flashcarts
     tam = 1 << max(17, (len(rom) - 1).bit_length())   # potencia de 2 (los cartuchos y emuladores lo prefieren)
     rom.extend(b"\xFF" * (tam - len(rom)))
     rom[0x1A4:0x1A8] = (len(rom) - 1).to_bytes(4, "big")

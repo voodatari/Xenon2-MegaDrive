@@ -159,6 +159,32 @@ int_imagen:
 | sombra, que es lo que mira el primer bucle de la espera del haz de $204E.
 int_linea:
     bset    #0,HW_BASE+5
+    .ifdef  MUSICA
+| Música grabada (musica.c): veto del bus del 68000 para el Z80 antes de los DMA del vblank. Bus del Z80 pedido el
+| menor rato posible y sin interrupciones (el RTE devuelve el SR de antes).
+    tst.b   HW_BASE+0x1A0           | musica.c: musica_listo, musica_aviso, musica_seguro
+    beq.s   9f
+    ori.w   #0x0700,%sr
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    lea     0xA11100,%a0
+    lea     0xA00D00,%a1            | AVISO: veto nuevo (bits 1-3 + 1, bit 0), la orden (bits 4-7) igual
+    move.b  HW_BASE+0x1A1,%d0
+    move.b  %d0,%d1
+    andi.b  #0xF0,%d1
+    addq.b  #2,%d0
+    andi.b  #0x0E,%d0
+    or.b    %d1,%d0
+    ori.b   #1,%d0
+    move.b  %d0,HW_BASE+0x1A1
+    clr.b   HW_BASE+0x1A2
+    move.w  #0x0100,(%a0)
+1:  btst    #0,(%a0)
+    bne.s   1b
+    move.b  %d0,(%a1)
+    move.w  #0,(%a0)
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+9:
+    .endif
     rte
 
 | ---------------------------------------------------------------------------------------------------------------

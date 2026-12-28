@@ -788,3 +788,29 @@ eng_estrellas_c:
     ENG_DMACON eng_dmacon_d2_c, %d2
     ENG_DMACON eng_dmacon_f_c, #0x000F
     ENG_DMACON eng_dmacon_2f_c, #0x002F
+
+| Música grabada (construir.py --mp3, musica.c): music_init ($19F9E) y music_stop ($19FBA) empiezan por
+| "movem.l ...,-(sp); bsr ...", 8 bytes que se cambian por "jmp eng_musica_X_c; nop". Se avisa a musica.c con la
+| vuelta de quien llama y se hace lo que se quitó.
+    .ifdef  MUSICA
+    .section .text
+    .globl  eng_musica_ini_c, eng_musica_fin_c
+eng_musica_ini_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  16(%sp),-(%sp)          | la vuelta de quien llama a music_init
+    jsr     musica_inicio
+    addq.l  #4,%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    .word   0x48E7, 0xF1FE          | movem.l d0/d3-d7/a0-a6,-(sp)
+    jsr     0x19FFC
+    jmp     0x19FA6
+eng_musica_fin_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  16(%sp),-(%sp)          | la vuelta de quien llama a music_stop
+    jsr     musica_fin
+    addq.l  #4,%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    .word   0x48E7, 0x0010          | movem.l a3,-(sp)
+    jsr     0x1A09A
+    jmp     0x19FC2
+    .endif

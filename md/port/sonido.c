@@ -115,7 +115,17 @@ static inline void z80_pedir(void) {
 }
 static inline void z80_soltar(void) { Z80_BUS = 0; }
 
+#ifdef MUSICA
+void musica_iniciar(void);          // musica.c: la música grabada ocupa el Z80 (sin Paula imitada)
+void musica_imagen(void);
+#endif
+
 void sonido_iniciar(int pal) {
+#ifdef MUSICA
+    (void)pal;
+    musica_iniciar();
+    return;
+#endif
     PSG = 0x9F; PSG = 0xBF; PSG = 0xDF; PSG = 0xFF;   // PSG callado
     for (int c = 0; c < 4; ++c) {
         CANAL[c] = (Canal){0};
@@ -142,6 +152,9 @@ void sonido_iniciar(int pal) {
 
 // Módulo cargado en $54E00 (para las muestras de la tienda y el final, que trae el módulo 6).
 void sonido_carga(uint32_t sector) {
+#ifdef MUSICA
+    return;
+#endif
     E.modulo = 0;
     for (int i = 0; sonido_modulos[i].sector != 0xFFFF; ++i)
         if (sonido_modulos[i].sector == sector)
@@ -160,6 +173,9 @@ static uint16_t tam_vuelta(uint16_t len) { return (len == 0 || len >= 0x4000) ? 
 // Escritura del juego a DMACON (enganches de enganches.s, con las interrupciones cortadas: el juego también las hace
 // fuera de la VBL, al parar la música).
 void sonido_dmacon(uint32_t v) {
+#ifdef MUSICA
+    return;
+#endif
     uint16_t bits = v & 0xF;
     for (int c = 0; c < 4; ++c) {
         if (!(bits & (1 << c))) continue;
@@ -343,6 +359,10 @@ static void cerrar(void) {
 
 // Al final de la interrupción de imagen.
 void sonido_imagen(void) {
+#ifdef MUSICA
+    musica_imagen();
+    return;
+#endif
 #ifdef SIN_SONIDO
     return;
 #endif
