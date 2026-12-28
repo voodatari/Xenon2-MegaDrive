@@ -24,6 +24,7 @@
 #include "vdp.h"
 #include "escena.h"
 
+#define VAR16(a) (*(volatile uint16_t*)(SOMBRA + (a)))
 #define VAR32(a) (*(volatile uint32_t*)(SOMBRA + (a)))
 #define OPERANDO16(pc) (*(volatile int16_t*)(int32_t)*(const int16_t*)(pc))   // variable abs.w de una instrucción
 
@@ -54,6 +55,8 @@ typedef struct {
     uint8_t letra;                              // 0: 16x22; 1: 16x16
     uint8_t z;                                  // 16 = entera
     uint8_t n;
+    uint8_t paso, ns;                           // reducida: celdas por letra y letras con sprite (sprites())
+    uint8_t zc;                                 // reducida: zoom de las celdas que sube patrones_zoom (0 = ninguna)
     uint8_t g[20];                              // letra + 1 de cada carácter (0 = nada)
 } Linea;
 typedef struct {
@@ -63,7 +66,22 @@ typedef struct {
 } Pantalla;
 typedef struct { int16_t x, y; uint16_t z8; } Estrella;   // z8 = z * 8 (z de $200 a $1FFF)
 typedef struct { uint16_t x; uint8_t y, c; } Punto;      // posición en pantalla y color (c = 0: no se ve)
-
+#define CRECEN 2
+#define DIST_MAX 16                             // letras distintas de una línea que crece (si no, va a saltos)
+// Línea reducida que crece o mengua (su zoom ha cambiado desde la pantalla anterior): se mueve en cada imagen.
+typedef struct {
+    int16_t yc2;                                // 2y + z: en el juego, el doble de su centro ([$7F7A])
+    int16_t dyz;                                // lo que se mueve yc2 por zoom (en 1/256): algunas suben al crecer
+    uint16_t c0;                                // primera celda (paso celdas por letra)
+    uint8_t z, l, paso, s0, ns;                 // zoom del paso, el de las celdas subidas, sprites s0.. (ns)
+    int8_t dz;                                  // zoom de este paso menos el del anterior
+    uint8_t dur;                                // hora de esta publicación menos la de la anterior (1/300 s)
+    int8_t de;                                  // la misma línea en las que crecían de la publicación anterior
+    int16_t zv;                                 // zoom que se ve, en 1/16 (-1: aún no se ha visto)
+    uint8_t nd;                                 // letras distintas (cada una tiene paso celdas desde c0)
+    uint8_t ranura[20];                         // la de cada carácter (0xFF = sin sprite)
+    uint8_t dist[DIST_MAX];                     // letra + 1 de cada ranura
+} Crece;
 typedef struct {
     Pantalla pant[2];
     uint16_t firma[2][2][32];                   // juego, plano, fila: suma de lo escrito (0 = vacía)
@@ -77,13 +95,20 @@ typedef struct {
     uint16_t azar;
     Estrella est[ESTRELLAS];
     Punto punto[ESTRELLAS];                     // dónde se ven en la imagen siguiente
+    const Pantalla* ult;                        // la última publicada (de ahí sale dz)
+    uint16_t sello[2];                          // hora del cambio de pantallas que publicó el juego j (1/300 s)
+    uint16_t sello_ult;                         // la de la última publicación
+    uint8_t dur;                                // desde la anterior (para las líneas que crecen)
+    uint8_t ult_j;                              // juego de planos de la última publicación
+    uint8_t ncrecen[2];
+    Crece crece[2][CRECEN];
 } Menu;
 // escena.c: la caché de los objetos (sin nivel no se usa). Con su alineación de verdad (una estructura): como uint8_t[]
 // a secas el compilador accede a M byte a byte, y la interrupción de imagen leía M.pub a medio escribir (un DMA con
 // origen y largo de basura tapaba toda la VRAM).
 extern uint8_t H[] __attribute__((aligned(2)));
 #define M (*(Menu*)H)
-_Static_assert(sizeof(Menu) <= 1472, "no cabe en la caché de los objetos");
+_Static_assert(sizeof(Menu) <= 1728, "no cabe en la caché de los objetos");
 
 uint8_t menu_activo;
 // H guarda lo de los menús (1) o es la caché de los objetos del nivel (0). Mientras hay nivel no se lee ni se escribe M.
@@ -258,6 +283,11 @@ static inline uint16_t divu(uint32_t a, uint16_t b) {
 }
 static inline uint8_t es_pal(void) { return (*(volatile uint8_t*)0xA10001 & 0x40) != 0; }
 
+// 2^24 / z para z de $3FF a $1FFF (la división costaba unos 140 ciclos por estrella y por imagen).
+extern const uint16_t estrella_inv[0x2000 - 0x3FF];
+__asm__(".section .rodata\n.balign 2\nestrella_inv:\n.set zz,0x3FF\n.rept 0x2000-0x3FF\n.word 0x1000000/zz\n"
+        ".set zz,zz+1\n.endr\n.text");
+
 // Una estrella nueva lejos ($1FFF), en una dirección al azar (a esa distancia cae a menos de 64 píxeles del centro).
 static void estrella_nacer(Estrella* e) {
     e->x = (int16_t)azar();
@@ -277,7 +307,7 @@ static void estrellas_mover(void) {
             if (e->z8 < 0x3FF * 8 + dz) estrella_nacer(e);
             else e->z8 = (uint16_t)(e->z8 - dz);
             uint16_t z = e->z8 >> 3;
-            uint16_t r = divu(0x1000000UL, z);                  // 2^24 / z: 2048-16400 ($8588: asl.l #4, divs)
+            uint16_t r = estrella_inv[z - 0x3FF];               // 2^24 / z: 2048-16400 ($8588: asl.l #4, divs)
             int16_t px = (int16_t)(160 + (int16_t)(((int32_t)e->x * (int16_t)r) >> 20));
             int16_t py = (int16_t)(100 + (int16_t)(((int32_t)e->y * (int16_t)r) >> 20));
             if ((uint16_t)px < 320 && (uint16_t)py < 200) {
@@ -308,13 +338,35 @@ static void estrellas_tabla(void) {
     if (!M.con_estrellas[j]) return;
     int n0 = M.nspr[j];
     int n = ESTRELLAS < 80 - n0 ? ESTRELLAS : 80 - n0;
+    if (n <= 0) return;
     VDP_CTRL32 = CMD_VRAM_W(base_sat[j] + n0 * 8);
-    for (int i = 0; i < n; ++i) {
-        const Punto* q = &M.punto[i];
-        uint16_t enlace = (uint16_t)(i + 1 < n ? n0 + i + 1 : 0);
-        VDP_DATA32 = (uint32_t)(q->c ? q->y + 128 : 0) << 16 | enlace;
-        VDP_DATA32 = (uint32_t)(CPUNTO - 1 + (q->c ? q->c : 1)) << 16 | (uint16_t)(q->x + 128);
+    // por estrella: (y + 128, o 0 si no se ve) << 16 | enlace; (CPUNTO - 1 + color) << 16 | x + 128. La última
+    // enlaza con 0. Unos 120 ciclos por estrella (el bucle en C, unos 200).
+    const Punto* q = M.punto;
+    uint16_t enlace = (uint16_t)(n0 + 1);
+    uint16_t cuenta = (uint16_t)(n - 2);
+    if (n > 1) {
+        uint32_t t0, t1, t2;
+        __asm__ volatile(
+            "lea 0xC00000,%%a1\n"
+            "1:\n"
+            "moveq #0,%3\n moveq #0,%4\n"
+            "move.w (%0)+,%5\n"                // x
+            "move.b (%0)+,%3\n"                // y
+            "move.b (%0)+,%4\n"                // color
+            "bne.s 2f\n"
+            "moveq #0,%3\n moveq #1,%4\n"     // no se ve: y = 0
+            "bra.s 3f\n"
+            "2: add.w #128,%3\n"
+            "3: swap %3\n move.w %1,%3\n move.l %3,(%%a1)\n"
+            "add.w %6,%4\n swap %4\n add.w #128,%5\n move.w %5,%4\n move.l %4,(%%a1)\n"
+            "addq.w #1,%1\n"
+            "dbra %2,1b\n"
+            : "+a"(q), "+d"(enlace), "+d"(cuenta), "=&d"(t0), "=&d"(t1), "=&d"(t2)
+            : "d"((uint16_t)(CPUNTO - 1)) : "a1", "cc", "memory");
     }
+    VDP_DATA32 = (uint32_t)(q->c ? q->y + 128 : 0) << 16;
+    VDP_DATA32 = (uint32_t)(CPUNTO - 1 + (q->c ? q->c : 1)) << 16 | (uint16_t)(q->x + 128);
 }
 
 uint8_t menu_apagada;                           // pantalla apagada desde que se sale hasta la primera imagen del juego
@@ -348,6 +400,8 @@ static void entrar(void) {
     M.listo = 0;
     M.pub = 0;
     M.con_estrellas[0] = M.con_estrellas[1] = 0;
+    M.ncrecen[0] = M.ncrecen[1] = 0;
+    M.ult = 0;
     estrellas_iniciar();
     menu_activo = 1;
     menu_apagada = 0;
@@ -489,14 +543,50 @@ static void spr(uint16_t sat, int n, int y, uint16_t tam, uint16_t attr, int x) 
 
 // Tabla de sprites del juego j: letras (encima: primero) y estrellas (prioridad baja: detrás de los planos).
 // Devuelve cuántos; las letras reducidas toman sus celdas desde CZOOM en este orden (el vblank copia sus patrones).
+static int8_t cambio_zoom(const Pantalla* p, const Linea* l, int z, int16_t* dyc);
+static inline uint8_t celdas_zoom(int z) {
+    const ZoomInfo* zi = &menu_zoom_info[(z > 15 ? 15 : z) - 1];
+    return (uint8_t)(zi->cw * zi->ch);
+}
+// Ranura de cada carácter de la línea: sus letras distintas, en el orden en que salen (cada una se sube una vez).
+static uint8_t ranuras(const uint8_t* g, int n, uint8_t* ranura, uint8_t* dist) {
+    uint8_t nd = 0;
+    for (int q = 0; q < 20; ++q) {
+        ranura[q] = 0xFF;
+        if (q >= n || !g[q]) continue;
+        uint8_t r = 0;
+        while (r < nd && dist[r] != g[q]) ++r;
+        if (r == nd) dist[nd++] = g[q];
+        ranura[q] = r;
+    }
+    return nd;
+}
 static int sprites(const Pantalla* p, int j) {
     uint16_t sat = base_sat[j];
     int n = 0;
+    M.ncrecen[j] = 0;
     uint16_t celda = CZOOM(j);
     for (int i = 0; i < p->nl && n < 80; ++i) {
-        const Linea* l = &p->l[i];
+        Linea* l = (Linea*)&p->l[i];            // (paso, ns y zc: para patrones_zoom)
         if (l->z == 16) continue;
-        if (l->z == 17) {                       // entera, en sprites
+        // reducida (z < 16) o entera que llega creciendo (18): ¿crece o mengua desde la pantalla anterior? Entonces
+        // se mueve en cada imagen (zoom_imagen), con sitio para las celdas de los zooms por los que pasa
+        int zt = l->z == 18 ? 16 : l->z;
+        int8_t dz = 0;
+        int16_t dyc = 0;
+        uint8_t paso = 0;
+        if (l->z != 17 && l->y < 200) {
+            dz = cambio_zoom(p, l, zt, &dyc);
+            int zs = zt - dz;
+            if (zs < 1 || zs > 16 || !M.dur || M.ncrecen[j] >= CRECEN) dz = 0;
+            uint8_t rr0[20], dd0[20];
+            if (ranuras(l->g, l->n, rr0, dd0) > DIST_MAX) dz = 0;
+            paso = celdas_zoom(dz > 0 ? zt + 1 : dz < 0 ? zs : zt);
+            int nd = ranuras(l->g, l->n, rr0, dd0);
+            if (dz && celda + nd * paso > CZOOM(j) + ZOOM_MAX) { dz = 0; paso = celdas_zoom(zt); }
+            if (celda + nd * paso > CZOOM(j) + ZOOM_MAX) paso = 0;   // no caben sus celdas: sin sprites
+        }
+        if (l->z == 17 || (l->z == 18 && !dz)) {   // entera, en sprites
             for (int q = 0; q < l->n && n < 80; ++q) {
                 if (!l->g[q]) continue;
                 int g = l->g[q] - 1;
@@ -505,16 +595,55 @@ static int sprites(const Pantalla* p, int j) {
             }
             continue;
         }
-        const ZoomInfo* zi = &menu_zoom_info[l->z - 1];
-        uint16_t ncel = (uint16_t)(zi->cw * zi->ch);
         if (l->y >= 200) continue;
-        for (int q = 0; q < l->n && n < 80; ++q) {
-            if (!l->g[q]) continue;
-            if (celda + ncel > CZOOM(j) + ZOOM_MAX) break;
-            spr(sat, n++, l->y, (uint16_t)((zi->cw - 1) << 2 | (zi->ch - 1)), (uint16_t)(0x8000 | celda),
-                l->x + l->z * q);
-            celda = (uint16_t)(celda + ncel);
+        int zs = zt - dz;                       // el zoom con que empieza (dz = 0: el del paso)
+        l->paso = paso;
+        l->zc = (uint8_t)(zs < 16 ? zs : 0);    // patrones_zoom sube este; 0 = las celdas de las enteras
+        uint16_t tam = 0x06;
+        if (zs < 16) {
+            const ZoomInfo* zi = &menu_zoom_info[zs - 1];
+            tam = (uint16_t)((zi->cw - 1) << 2 | (zi->ch - 1));
         }
+        uint8_t s0 = (uint8_t)n;
+        uint8_t rr[20], dd[20];
+        uint8_t nd = ranuras(l->g, l->n, rr, dd);
+        if (!paso) continue;
+        for (int q = 0; q < l->n && n < 80; ++q) {
+            if (rr[q] == 0xFF) continue;
+            uint16_t patron = zs < 16 ? (uint16_t)(celda + rr[q] * paso) : (uint16_t)(C22 + (l->g[q] - 1) * 6);
+            spr(sat, n++, (2 * l->y + zt - dyc - zs) >> 1, tam, (uint16_t)(0x8000 | patron), 160 - 10 * zs + zs * q);
+            ++l->ns;
+        }
+        if (dz && l->ns) {
+            Crece* c = &M.crece[j][M.ncrecen[j]++];
+            c->yc2 = (int16_t)(2 * l->y + zt - dyc);   // el de la anterior: de ahí sale
+            c->dyz = (int16_t)(dyc * 256 / dz);
+            c->c0 = celda;
+            c->z = (uint8_t)zt;
+            c->l = (uint8_t)(zs < 16 ? zs : 16);
+            c->paso = paso;
+            c->s0 = s0;
+            c->ns = l->ns;
+            c->dz = dz;
+            c->dur = M.dur;
+            c->zv = -1;
+            c->de = -1;
+            c->nd = nd;
+            for (int q = 0; q < 20; ++q) c->ranura[q] = rr[q];
+            for (int q = 0; q < nd; ++q) c->dist[q] = dd[q];
+            // la misma línea en la pantalla anterior, si también crecía (zoom_imagen sigue desde donde se veía)
+            if (M.ult_j != j)
+                for (int k = 0; k < M.ncrecen[M.ult_j]; ++k) {
+                    const Crece* a = &M.crece[M.ult_j][k];
+                    int16_t dy = (int16_t)(a->yc2 + a->dyz * a->dz / 256 - c->yc2);
+                    if (a->z != zs || a->dz != dz || dy < -2 || dy > 2) continue;
+                    int q = 0;
+                    while (q < 20 && a->ranura[q] == c->ranura[q] &&
+                           (c->ranura[q] == 0xFF || a->dist[a->ranura[q]] == c->dist[c->ranura[q]])) ++q;
+                    if (q == 20) { c->de = (int8_t)k; break; }
+                }
+        }
+        celda = (uint16_t)(celda + nd * paso);
     }
     M.con_estrellas[j] = p->np && n < 80;
     if (M.con_estrellas[j]) return n;           // la última enlaza con la primera estrella (estrellas_tabla)
@@ -527,20 +656,150 @@ static int sprites(const Pantalla* p, int j) {
 }
 
 // Patrones de las letras reducidas de la pantalla publicada en el juego j, en el orden de sprites() (en el vblank).
+// Las celdas de las letras distintas dist[0..nd-1] en el zoom z, paso celdas cada una desde celda.
+/* Copia n celdas (32 bytes cada una) al puerto de datos del VDP: 8 move.l (a0)+,(a1) por celda, ~21 ciclos por palabra
+ * larga frente a los 48 del bucle que genera el compilador. */
+static void celdas_copiar(const uint32_t* o, uint16_t n) {
+    if (!n) return;
+    const uint32_t* a0 = o;
+    uint16_t d0 = (uint16_t)(n - 1);
+    __asm__ volatile(
+        "lea 0xC00000,%%a1\n"
+        "1:\n"
+        "move.l (%0)+,(%%a1)\n move.l (%0)+,(%%a1)\n move.l (%0)+,(%%a1)\n move.l (%0)+,(%%a1)\n"
+        "move.l (%0)+,(%%a1)\n move.l (%0)+,(%%a1)\n move.l (%0)+,(%%a1)\n move.l (%0)+,(%%a1)\n"
+        "dbra %1,1b\n"
+        : "+a"(a0), "+d"(d0) : : "a1", "memory");
+}
+
+static void letras_subir(uint16_t celda, uint8_t paso, const uint8_t* dist, int nd, int z) {
+    const ZoomInfo* zi = &menu_zoom_info[z - 1];
+    uint16_t ncel = (uint16_t)(zi->cw * zi->ch);
+    for (int r = 0; r < nd; ++r) {
+        const uint32_t* o = (const uint32_t*)(menu_zoom + zi->off + (uint32_t)(uint16_t)((dist[r] - 1) * ncel) * 32);
+        VDP_CTRL32 = CMD_VRAM_W((uint16_t)(celda * 32));
+        celdas_copiar(o, ncel);
+        celda = (uint16_t)(celda + paso);
+    }
+}
+// (las celdas, en el orden de sprites(): cada línea con paso toma las de sus letras distintas)
 static void patrones_zoom(const Pantalla* p, int j) {
     uint16_t celda = CZOOM(j);
     for (int i = 0; i < p->nl; ++i) {
         const Linea* l = &p->l[i];
-        if (l->z >= 16 || l->y >= 200) continue;
-        const ZoomInfo* zi = &menu_zoom_info[l->z - 1];
-        uint16_t ncel = (uint16_t)(zi->cw * zi->ch);
-        for (int q = 0; q < l->n; ++q) {
-            if (!l->g[q]) continue;
-            if (celda + ncel > CZOOM(j) + ZOOM_MAX) return;
-            dma((uint16_t)(celda * 32), menu_zoom + zi->off + (uint32_t)(l->g[q] - 1) * ncel * 32, (uint32_t)ncel * 16);
-            celda = (uint16_t)(celda + ncel);
-        }
+        if (!l->paso) continue;
+        uint8_t rr[20], dd[20];
+        int nd = ranuras(l->g, l->n, rr, dd);
+        if (l->zc && l->ns) letras_subir(celda, l->paso, dd, nd, l->zc);
+        celda = (uint16_t)(celda + nd * l->paso);
     }
+}
+
+// Zoom z de la línea l de la pantalla que se publica menos el de la misma línea (las mismas letras; si hay varias,
+// la de centro más cercano) en la anterior publicada, y cuánto se ha movido su centro (dyc, en 2y + z); 0 si no
+// estaba o el salto es raro.
+static int8_t cambio_zoom(const Pantalla* p, const Linea* l, int z, int16_t* dyc) {
+    const Pantalla* a = M.ult;
+    *dyc = 0;
+    if (!a || a == p || l->letra) return 0;
+    int16_t c = (int16_t)(2 * l->y + z);
+    int mejor = 0x7FFF;
+    int8_t dz = 0;
+    for (int i = 0; i < a->nl; ++i) {
+        const Linea* e = &a->l[i];
+        if (e->letra || e->z > 16 || e->n != l->n) continue;
+        int16_t d = (int16_t)(c - (2 * e->y + e->z));
+        int ad = d < 0 ? -d : d;
+        if (ad > 64 || ad >= mejor) continue;
+        int k = 0;
+        while (k < l->n && e->g[k] == l->g[k]) ++k;
+        if (k < l->n) continue;
+        int v = z - e->z;
+        mejor = ad;
+        dz = (int8_t)(v >= -3 && v <= 3 ? v : 0);
+        *dyc = dz ? d : 0;
+    }
+    return dz;
+}
+
+// En cada imagen, al principio del vblank: las líneas que crecen o menguan del juego que se ve. El juego cambia el
+// zoom una vez por paso (en los menús, unas 5,7 imágenes, no siempre las mismas); aquí la línea va del zoom de la
+// pantalla anterior (zs) al de esta (z) en lo que duró el paso (dur, entre las dos publicaciones), desde una imagen
+// después de su publicación: un paso de retraso, sin adivinar el siguiente. Como los pasos no duran siempre lo
+// mismo, el zoom que se ve (zv) no salta a esa recta: avanza lo de una imagen y se le acerca un cuarto de lo que le
+// falta, sin volver atrás y sin pasarse más de medio zoom; al cambiar de pantalla sigue desde donde estaba. Las
+// letras son las del juego en cada zoom entero (el ancho en píxeles es el zoom); su sitio, el del zoom
+// fraccionario. Sus celdas se suben al cambiar de zoom entero (antes que nada en el vblank: se ven con la tabla de
+// sprites nueva).
+static int zoom_imagen(void) {
+    int d = M.juego;
+    int nc = M.ncrecen[d];
+    int subio = 0;
+    if (!nc) return 0;
+    int16_t t0 = (int16_t)(reloj_imagen() - M.sello[d]) - (es_pal() ? 6 : 5);
+    if (t0 < 0) t0 = 0;
+    uint16_t sat = base_sat[d];
+    int n0 = M.nspr[d];
+    for (int i = 0; i < nc; ++i) {
+        Crece* c = &M.crece[d][i];
+        int16_t zs = (int16_t)((c->z - c->dz) * 16), ze = (int16_t)(c->z * 16);
+        uint16_t t = (uint16_t)t0 < c->dur ? (uint16_t)t0 : c->dur;
+        int16_t obj = (int16_t)(zs + c->dz * (int16_t)divu((uint32_t)t * 16 + (c->dur >> 1), c->dur));   // 1/16
+        int16_t zv = c->zv;
+        if (zv < 0 && c->de >= 0) zv = M.crece[d ^ 1][c->de].zv;   // primera imagen: sigue a la anterior
+        if (zv < 0) zv = obj;
+        else {
+            int16_t paso = (int16_t)(c->dz * (int16_t)divu((uint32_t)(es_pal() ? 6 : 5) * 16 + (c->dur >> 1), c->dur));
+            int16_t v = (int16_t)(zv + paso);
+            v = (int16_t)(v + ((obj - v) >> 2));
+            if (c->dz > 0 ? v < zv : v > zv) v = zv;   // nunca hacia atrás
+            zv = v;
+        }
+        // (medio zoom de margen a cada lado, sin pasar de los zooms con celdas reservadas)
+        int16_t lo = (int16_t)(c->dz > 0 ? zs - 8 : ze - 8), hi = (int16_t)(c->dz > 0 ? ze + (c->z < 16 ? 8 : 0) : zs + 7);
+        if (zv < lo) zv = lo;
+        if (zv > hi) zv = hi;
+        c->zv = zv;
+        int z = (zv + 8) >> 4;
+        if (z < 1) z = 1;
+        int nuevo = z != c->l;                  // otro zoom entero: otras celdas, tamaño y patrones
+        uint16_t tam = 0x06;
+        if (z < 16) {
+            const ZoomInfo* zi = &menu_zoom_info[z - 1];
+            tam = (uint16_t)((zi->cw - 1) << 2 | (zi->ch - 1));
+            if (nuevo) { letras_subir(c->c0, c->paso, c->dist, c->nd, z); subio = 1; }
+        }
+        c->l = (uint8_t)z;
+        int32_t yc = (int32_t)c->yc2 * 16 + (((int32_t)(int16_t)(zv - zs) * c->dyz) >> 8);   // 2y + z, en 1/16
+        uint16_t y = (uint16_t)(zv < 8 ? 0 : (int16_t)((yc - zv) >> 5) + 128);
+        // la tabla de sprites con incremento 8: una pasada por campo (y; tamaño y patrón si cambian; x)
+        uint16_t base = (uint16_t)(sat + c->s0 * 8);
+        int ns = c->ns;
+        vdp_reg(0x0F, 8);
+        VDP_CTRL32 = CMD_VRAM_W(base);
+        for (int k = 0; k < ns; ++k) VDP_DATA = y;
+        if (nuevo) {
+            VDP_CTRL32 = CMD_VRAM_W(base + 2);
+            for (int k = 0, s = c->s0; k < ns; ++k, ++s)
+                VDP_DATA = (uint16_t)(tam << 8 | (s + 1 < n0 || M.con_estrellas[d] ? s + 1 : 0));
+            VDP_CTRL32 = CMD_VRAM_W(base + 4);
+            for (int q = 0, k = 0; q < 20 && k < ns; ++q) {
+                uint8_t r = c->ranura[q];
+                if (r == 0xFF) continue;
+                VDP_DATA = (uint16_t)(0x8000 | (z < 16 ? c->c0 + r * c->paso : C22 + (c->dist[r] - 1) * 6));
+                ++k;
+            }
+        }
+        VDP_CTRL32 = CMD_VRAM_W(base + 6);
+        int16_t x16 = (int16_t)(160 * 16 - 10 * zv + 8 + 128 * 16);
+        for (int q = 0, k = 0; q < 20 && k < ns; ++q, x16 = (int16_t)(x16 + zv)) {
+            if (c->ranura[q] == 0xFF) continue;
+            VDP_DATA = (uint16_t)(x16 >> 4);
+            ++k;
+        }
+        vdp_reg(0x0F, 2);
+    }
+    return subio;
 }
 
 // Cambio de pantallas del juego ($205E, escena_cambio): la pantalla terminada se escribe en el juego de atrás.
@@ -560,12 +819,23 @@ static void publicar(Pantalla* p) {
     M.pub = 0;
     M.listo = 0;                                // (un cambio que esperaba sus celdas, anulado: se vuelve a subir)
     int j = M.juego ^ 1;
-    // los planos se escriben antes que los sprites: las enteras que no caben pasan a z = 17 (en una copia: la pantalla
-    // sigue siendo la del juego si la vuelve a mostrar)
+    uint16_t ahora = (uint16_t)(3 * VAR16(0x41C)), dur = (uint16_t)(ahora - M.sello_ult);
+    M.dur = (uint8_t)(M.ult && dur && dur < 200 ? dur : 0);
+    M.sello_ult = M.sello[j] = ahora;
+    // las enteras que llegan creciendo (zoom 15 en la anterior) van en sprites mientras crecen (z = 18); las que no
+    // caben en los planos, también (z = 17). En una copia: la pantalla sigue siendo la del juego si la vuelve a mostrar
+    for (int i = 0; i < p->nl; ++i) {
+        Linea* l = &p->l[i];
+        l->zc = l->ns = l->paso = 0;
+        int16_t dyc;
+        if (!l->letra && l->z == 16 && M.dur && cambio_zoom(p, l, 16, &dyc) > 0) l->z = 18;
+    }
     escribir_planos(p, j);
     M.nspr[j] = (uint8_t)sprites(p, j);
     for (int i = 0; i < p->nl; ++i)
-        if (p->l[i].z == 17) p->l[i].z = 16;
+        if (p->l[i].z >= 17) p->l[i].z = 16;
+    M.ult = p;
+    M.ult_j = (uint8_t)j;
     M.pub = p;
 }
 
@@ -591,8 +861,11 @@ void menu_imagen(void) {
     int j = M.juego ^ 1;
     int cambio = M.listo;
     if (cambio) cambiar(j);
+    int subio = zoom_imagen();
     estrellas_tabla();
-    const Pantalla* p = cambio ? 0 : M.pub;
+    // (si ya se subieron letras en este vblank, la pantalla nueva espera a la imagen siguiente: las dos subidas no
+    // caben en un vblank y fuera de él el VDP admite muy poco)
+    const Pantalla* p = cambio || subio ? 0 : M.pub;
     if (p) {
         M.pub = 0;
         if (p->logo && p->logo != M.logo_vram[j]) {
@@ -605,6 +878,6 @@ void menu_imagen(void) {
         patrones_zoom(p, j);
         M.listo = 1;
     }
-    MUSICA_SOLTAR();                            // las estrellas son trabajo de la CPU (en NTSC acaba en la línea 50)
+    MUSICA_SOLTAR();                            // las estrellas son trabajo de la CPU (en NTSC acaba hacia la línea 40)
     estrellas_mover();
 }
