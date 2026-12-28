@@ -23,6 +23,20 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   pantallas, igual que el Amiga la enseña. Lo que dura el paso (3 o 4 imágenes en NTSC) se cuenta al enseñarlo, con
   las VBL que le faltan al juego (`imagenes_por_paso`). Antes se suponía y en NTSC fallaba en 1 de cada 4 pasos (los
   tirones de la partida). Medido en Genesis Plus GX: 0 fallos en NTSC y en PAL.
+  Desde 038132b la fracción del paso sale del tiempo (1/300 s, del contador de VBL del juego y del ciclo de 6 imágenes
+  de NTSC), no del número de imagen dentro del paso. Así los pasos de 3 y de 4 imágenes avanzan al mismo ritmo: la nave
+  a 3 px por paso queda a 0,42 px de una recta (antes 0,58). El scroll ya iba lo mejor que permiten los píxeles enteros.
+- **Solo NTSC**: la ROM será NTSC (decisión del usuario, 2026-12-28). PAL sigue funcionando, pero ya no se prueba.
+- **Intro del disco 1** (`intro.c`, `intro_s.s`, generador `gen/intro.py`): el código de la intro (de la copia
+  descifrada del jugador, `assets/intro.bin`) corre reubicado en la ROM; sus rutinas de dibujo van al controlador. El
+  texto son sprites de 16×16, el dibujo de arriba y los logotipos enteros van en los planos, y el logotipo del zoom se
+  escala en marcha a tamaños fraccionarios (vecino más cercano, código 68000 generado por fila), dibujado para la imagen
+  en que se ve. Así el zoom se mueve en cada imagen a 60 Hz, como las letras. El ritmo de los pasos es el del original
+  (5 VBL, la 8520 lee 0 en el bit 7 de CRA) y la primera parte va a 1,185×, como el port de PC con el MP3. Cualquier
+  botón la salta; el título sigue la canción sin empezarla otra vez. Comprobado en Genesis Plus GX y Picodrive:
+  secuencia igual que la del port de PC; la primera parte acaba a los 21,1 s (21,0 en el PC); pasos de 5 imágenes (6
+  de vez en cuando, por el 1,185×) y de 1 en las letras; tono puro en lugar de la música: sin saltos en toda la intro
+  ni al pasar al título.
 - **Título, menús, récords y fin de partida** (`menu.c`): logotipo, letras de 16×22, zoom y estrellas con planos y
   sprites. Planos, tabla de sprites y celdas van en dos juegos de la VRAM y se cambia de juego al principio del vblank
   siguiente, con todo subido. Así no parpadean los zooms: antes el trabajo del vblank acababa dentro de la imagen,
@@ -35,7 +49,10 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   infinito (`$C9A` = 9 999 999 en cada imagen) y nave sin inercia (al soltar, `$CDE` pasa a 0 en vez de bajar de 1
   en 1). Comprobado en partida: sin daño en 3000 imágenes, y la nave se para en el paso siguiente.
 - **Música grabada** (`--mp3`, `musica.c`, `musica.s80`): el MP3 del jugador pasa a PCM de 8 bits a 26,4 kHz, que el
-  Z80 lee de la ROM (8 MB, mapa de Sega) con los puntos del bucle de `ost.txt`.
+  Z80 lee de la ROM (8 MB, mapa de Sega) con los puntos del bucle de `ost.txt`. El veto del bus del 68000 se quita
+  justo después de los DMA del vblank (76c6c73: antes duraba media imagen en los menús NTSC y el anillo se vaciaba en
+  los zooms de texto). Un DMA fuera de la interrupción de imagen (el título al cargar, algún patrón nuevo en partida)
+  quita el veto al acabar; antes duraba hasta el vblank siguiente, y al pasar de la intro al título se oía un chasquido.
 - **Emuladores**: arranca y suena en BlastEm, Genesis Plus GX y Picodrive. Antes los dos últimos se quedaban en
   negro: el programa del Z80 se copiaba con el Z80 en reset y esas escrituras se pierden (en la consola real también).
   Ahora se suelta el reset, se pide el bus, se copia y se vuelve a reiniciar.
@@ -60,8 +77,9 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
 
 ## Cómo se construye y se prueba
 
-- Construir: `python -I md/construir.py --assets ../build/recompdata/assets [--depurar] [--exacto] [--sin-sonido]
-  [--ta N] [--out DIR]`. `--sin-sonido` no mezcla (para medir lo que cuesta); `--ta N` cambia la frecuencia del DAC
+- Construir: `python -I md/construir.py --assets ../build/recompdata/assets [--mp3 ../build/music/01-Megablast.mp3]
+  [--depurar] [--exacto] [--sin-sonido] [--ta N] [--out DIR]`. La intro entra si está `assets/intro.bin` (no con
+  `--exacto`). `--sin-sonido` no mezcla (para medir lo que cuesta); `--ta N` cambia la frecuencia del DAC
   (una muestra cada N muestras FM: 5 = 10,6 kHz, 6 = 8,8 kHz, 7 = 7,5 kHz).
   `--depurar` añade un puerto para el banco de pruebas (cobra al juego los ciclos que costaba el código original que
   el controlador hace por él, y avisa de los patrones convertidos en marcha). `--exacto` deja todo el código del juego
@@ -111,5 +129,6 @@ Imágenes por cambio de pantalla, de media (banco con `--cobrar-drv`, partidas `
 
 - Sonido: decidir qué hacer con la ralentización de la presentación, el menú y la tienda (bajar la frecuencia,
   acelerar esas escenas o rehacer la música en FM), y el sonido en partida (efectos y música en FM/PSG).
+- Intro sin `--mp3`: va a la velocidad del Amiga y sin música (su motor de Paula no está enganchado).
 - Objetos detrás del decorado (`$1438`), modo de dos jugadores (lista de sprites simple, menos sitio).
 - Generador de la ROM en el PC del jugador a partir de su ADF, y pruebas en BlastEm y en consola real.
