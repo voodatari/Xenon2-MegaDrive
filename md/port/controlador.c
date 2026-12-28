@@ -115,23 +115,13 @@ static void subir_paleta(void) {
     escena_paleta((volatile uint16_t*)(HW_BASE + COLOR00));
 }
 
-// Imágenes que va a durar el paso que empieza a verse en esta imagen (escena_imagen, después de imagen_entrada y antes
-// de la VBL del juego): las que pasen hasta que el juego reciba las VBL que le faltan para su cambio de pantalla
-// ($2034: espera a que $41C - $404 llegue a $410, y $41C va de 2 en 2), contando esta si la recibe. El cambio llega en
-// la imagen de la última y la escena siguiente se ve desde la de después. En NTSC el juego no recibe la VBL en una
-// imagen de cada 6 (imagen_entrada). Si el juego va tarde (le falta el tiempo de la CPU), el paso dura más: la imagen
-// se queda en la escena nueva hasta que llegue la otra.
-uint8_t imagenes_por_paso(void) {
-    int16_t paso = (int16_t)((VAR16(0x410) + 1) & ~1);
-    int16_t falta = (int16_t)((paso - (int16_t)(VAR16(0x41C) - VAR16(0x404)) + 1) >> 1);
-    if (vbl_esta) --falta;
-    uint8_t n = 1, k = cuenta_ntsc;
-    while (falta > 0 && n < 8) {
-        ++n;
-        if (!es_pal && ++k == 6) k = 0;
-        else --falta;
-    }
-    return n;
+// Hora de esta imagen en 1/300 s (escena_imagen, después de imagen_entrada y antes de la VBL del juego), contada con
+// el reloj del juego: cada VBL suma 2 a $41C (1/50 s = 6). En NTSC el juego recibe la VBL en 5 de cada 6 imágenes
+// (cuenta_ntsc 1-5; 0 en la que no): restando la cuenta, la hora avanza justo 5 por imagen (1/60 s). Con el mismo
+// reloj se marca cada escena en el cambio de pantallas del juego (escena_cambio), así que no se separan aunque el
+// juego toque $41C.
+uint16_t reloj_imagen(void) {
+    return (uint16_t)(3 * VAR16(0x41C) + (vbl_esta ? 6 : 0) - (es_pal ? 0 : cuenta_ntsc));
 }
 
 void imagen_vdp(void) {

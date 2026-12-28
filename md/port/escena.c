@@ -38,7 +38,7 @@ extern const Nivel niveles[];
 
 // Interpolación (construir.py): fila (N, f) = round(d * (N - f) / N) para d = -128..127, N = 3 (f = 1, 2) y
 // N = 4 (f = 1, 2, 3).
-extern const int8_t interp_tablas[5][256];
+extern const int8_t interp_tablas[19][256];
 
 // ---- objetos de cada paso --------------------------------------------------------------------------------------
 // Objeto dibujado: gráfico | tipo << 24 y punto de anclaje. Tipo: bits 0-1 modo (0 normal, 1 destello, 2 detrás);
@@ -426,10 +426,10 @@ static uint8_t plano_a_vacio;
 // Lo que ve la interrupción de imagen: la escena preparada (pub) pasa a la que se ve (vis) en el vblank siguiente.
 typedef struct {
     const Spr* spr;
-    uint8_t n;                 // sprites
-    uint8_t fases;             // imágenes que dura el paso (3 en PAL; 3 o 4 en NTSC; más si el juego va tarde)
-    uint8_t hay_lej, hay_map;
+    uint16_t sello;            // hora del cambio de pantalla del juego que la enseña (3 * $41C, en 1/300 s)
     int16_t lej_v, map_s;      // scroll de la escena nueva
+    uint8_t n;                 // sprites
+    uint8_t hay_lej, hay_map;
     int8_t lej_d, map_d;       // el de la anterior, menos este
     uint8_t ncola;
 } Vista;
@@ -1094,7 +1094,7 @@ static void preparar(Escena* e) {
     Vista v;
     v.spr = zona ? lista_llenar() : 0;
     v.n = nspr;
-    v.fases = 3;                                // (se cuenta al empezar a verse: escena_imagen)
+    v.sello = 0;                                // (se pone en el cambio de pantalla: escena_cambio)
     v.ncola = ncola;
     v.hay_lej = e->lejana_img != 0;
     v.lej_v = (int16_t)e->lejana_fila;
@@ -1137,7 +1137,10 @@ void escena_cambio(void) {
     juego_dibujado = 0;
     if (!lista_hecha) escena_lista();
     lista_hecha = 0;
-    if (estado_spr == 3) estado_spr = 2;
+    if (estado_spr == 3) {
+        pub.sello = (uint16_t)(3 * *(volatile uint16_t*)(SOMBRA + 0x41C));
+        estado_spr = 2;
+    }
 }
 
 // La tienda (tienda.c) usa la RAM de la zona de las escenas y el VDP: sin escenas hasta que se cargue un nivel.
@@ -1216,7 +1219,6 @@ void escena_imagen(void) {
         if (vis_on) *(volatile uint8_t*)0xA1FF0A = fase;   // puerto del banco: imágenes que se ha visto la anterior
 #endif
         vis = pub;
-        vis.fases = imagenes_por_paso();
         fase = 0;
         vis_on = 1;
         estado_spr = 0;
@@ -1225,9 +1227,15 @@ void escena_imagen(void) {
     MUSICA_SOLTAR();                            // los DMA de este vblank están hechos
     if (!vis_on || !nivel) return;
     if (fase < 250) ++fase;
+    // Interpolación por la hora: la escena nueva se alcanza 18/300 s (un paso de 3 VBL) después de su cambio de
+    // pantalla; hasta entonces se ve la parte r/18 que falta de lo que se ha movido desde la anterior. Así cada imagen
+    // avanza lo mismo (5/18 de paso en NTSC, 6/18 en PAL) aunque en NTSC los pasos duren 3 o 4 imágenes; repartir
+    // cada paso entre sus imágenes hacía que lo rápido fuera a 1/3 de paso por imagen en unos y a 1/4 en otros.
+    // En NTSC la primera imagen de la escena llega 0-4/300 s después de su hora; en PAL, 6. Si el juego va tarde, se
+    // queda en la escena nueva.
     const int8_t* t = 0;
-    if (fase < vis.fases && vis.fases <= 4)    // tablas de N = 3 (f = 1, 2) y N = 4 (f = 1-3; la de 2 es N = 4, f = 2)
-        t = interp_tablas[vis.fases == 3 ? fase - 1 : vis.fases == 4 ? fase + 1 : 3] + 128;
+    int16_t q = (int16_t)(reloj_imagen() - vis.sello);
+    if (q < 18) t = interp_tablas[q < 0 ? 18 : 18 - q] + 128;
     if (estado_spr == 0 || (spr_buf & 0x80)) sat_escribir(t);   // (con una lista, no mientras se llena)
     else ++dbg_spr_ocupada;
     if (vis.hay_lej) {

@@ -451,8 +451,8 @@ def main():
     # Interpolación (escena.c): round(d * (N - f) / N) para d = -128..127, N = 3 (f = 1, 2) y N = 4 (f = 1, 2, 3).
     t.append("    .globl interp_tablas")
     t.append("interp_tablas:")
-    for n, f in ((3, 1), (3, 2), (4, 1), (4, 2), (4, 3)):
-        fila = [(1 if d >= 0 else -1) * ((abs(d) * (n - f) * 2 + n) // (2 * n)) for d in range(-128, 128)]
+    for r in range(19):                 # r/18 de d (escena.c: lo que falta del paso)
+        fila = [(1 if d >= 0 else -1) * ((abs(d) * r * 2 + 18) // 36) for d in range(-128, 128)]
         t.extend("    .byte %s" % ", ".join(str(v) for v in fila[i:i + 16]) for i in range(0, 256, 16))
     t.append("    .balign 32")
     t.append("catalogo:")

@@ -11,7 +11,7 @@ void escena_grafico(uint32_t grafico, int32_t x, int32_t y, uint32_t modo);
 void escena_tiles(uint32_t tiles, int32_t d0, int32_t d1, int32_t d2, int32_t d3, uint32_t modo);
 void escena_imagen(void);
 void escena_copia_mapa(void);
-uint8_t imagenes_por_paso(void);
+uint16_t reloj_imagen(void);
 void escena_cada_imagen(void);
 void escena_paleta(const volatile uint16_t* color);
 void escena_soltar(void);
