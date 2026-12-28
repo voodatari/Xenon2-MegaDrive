@@ -737,6 +737,7 @@ typedef struct {
     uint8_t u0[HUECOS], nu[HUECOS];             // primera unidad y cuántas
     uint8_t indice[256];                        // dispersión de la clave -> hueco + 1 (dos posiciones: h y h ^ 128)
     uint8_t unidad_paso[UNIDADES_MAX];          // última preparación que usó cada unidad
+    uint8_t unidad_dueno[UNIDADES_MAX];         // hueco + 1 que la tiene (0 = ninguno); al final: menu.c usa H entera
 } Huecos;
 Huecos H;
 _Static_assert(__builtin_offsetof(Huecos, celda) == 384 && __builtin_offsetof(Huecos, paso) == 576 &&
@@ -752,7 +753,7 @@ _Static_assert(__builtin_offsetof(Huecos, celda) == 384 && __builtin_offsetof(Hu
 #define hueco_nu H.nu
 #define indice H.indice
 #define unidad_paso H.unidad_paso
-static uint8_t unidad_dueno[UNIDADES_MAX];      // hueco + 1 que la tiene (0 = ninguno)
+#define unidad_dueno H.unidad_dueno
 static uint16_t zona_celda[3], zona_u0[4];      // zona z: unidades zona_u0[z]..zona_u0[z+1]-1 desde la celda zona_celda[z]
 static uint16_t n_unidades, rover;
 static uint8_t turno;

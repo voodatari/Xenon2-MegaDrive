@@ -39,7 +39,7 @@ import intro  # noqa: E402
 
 CFLAGS = ["-m68000", "-O2", "-g", "-fomit-frame-pointer", "-ffreestanding", "-fno-builtin", "-nostdlib",
           "-Wall", "-Wextra", "-std=gnu11", "-ffunction-sections", "-fdata-sections"]
-CONTROLADOR_ROM_ALIGN = 0x10000
+CONTROLADOR_ROM_ALIGN = 0x1000      # (antes 64 KB: sobraban 64 KB de ceros antes de la música, en $280000)
 ZONA_1P = 0xFF00AC              # copia del mapa del segundo jugador (Amiga $3BCAC, 12000 bytes; ver escena.c)
 ORIGINAL = (0x400, 0x9660)      # bytes originales del residente (para los TRAP que leen código como dato)
 SECTOR0 = 1                     # sectores del disco 2 que el juego lee tal cual (comprobación del disco)
