@@ -89,6 +89,19 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   justo después de los DMA del vblank (76c6c73: antes duraba media imagen en los menús NTSC y el anillo se vaciaba en
   los zooms de texto). Un DMA fuera de la interrupción de imagen (el título al cargar, algún patrón nuevo en partida)
   quita el veto al acabar; antes duraba hasta el vblank siguiente, y al pasar de la intro al título se oía un chasquido.
+- **Efectos de sonido con la música grabada** (`efectos.c`, generador `gen/efectos.py`): en lugar de las muestras de
+  Paula, el FM del YM2612 (AUD1 al canal 1, AUD2 al 2) y el ruido del PSG (el YM2612 no tiene ruido), con un guion
+  por efecto que imita imagen a imagen lo que haría el controlador del juego. El 68000 deja las escrituras al FM en
+  una cola de la RAM del Z80 (`FMCOLA`) dentro de la misma petición del bus de `musica_imagen`, y el Z80 las hace
+  entre muestra y muestra. Medido:
+  - con la ROM de prueba (`--efectos-prueba`, los 41 efectos uno tras otro) contra el original: envolvente con
+    correlación 0,85-0,99 en casi todos (0,57-0,74 en `$0A`, `$8D`, `$8F`), brillo (cruces por cero) 0,7-1,2× salvo
+    `$14` (1,75×) y `$8D` (1,6×), tono exacto en los tonos. Nivel parejo entre efectos (±2 dB) salvo `$11`, 4-5 dB
+    más fuerte. Frente a la música, como en el port de PC (el MP3 a 0,75; un canal de Paula a tope, a media escala);
+  - en partida (Genesis Plus GX, 2300 imágenes disparando): 0 escrituras perdidas, sin saturar (pico 9579 de 32767);
+  - la música con la cola: el banco del Z80 (`z80_musica.py --fm N`) da 0,44 % de muestras desplazadas con 6
+    escrituras por imagen y 0,62 % con 12 (0,02 % sin efectos). Latencia de una escritura: mediana 5,6 ms, p90 15 ms.
+  - Con el controlador de la tienda (otro, con sus muestras) no suena nada todavía.
 - **Emuladores**: arranca y suena en BlastEm, Genesis Plus GX y Picodrive. Antes los dos últimos se quedaban en
   negro: el programa del Z80 se copiaba con el Z80 en reset y esas escrituras se pierden (en la consola real también).
   Ahora se suelta el reset, se pide el bus, se copia y se vuelve a reiniciar.
@@ -179,7 +192,7 @@ Imágenes por cambio de pantalla, de media (banco con `--cobrar-drv`, partidas `
 ## Qué falta
 
 - Sonido: decidir qué hacer con la ralentización de la presentación, el menú y la tienda (bajar la frecuencia,
-  acelerar esas escenas o rehacer la música en FM), y el sonido en partida (efectos y música en FM/PSG).
+  acelerar esas escenas o rehacer la música en FM), y los efectos de la tienda con la música grabada.
 - Zoom de los textos: compartir las celdas de las letras entre los dos juegos de planos (la pantalla nueva empieza
   en el zoom que ya tiene subido la que se ve), para quitar la subida de 2 KB fuera del vblank al publicar.
 - Intro sin `--mp3`: va a la velocidad del Amiga y sin música (su motor de Paula no está enganchado).
