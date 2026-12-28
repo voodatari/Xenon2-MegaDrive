@@ -1078,13 +1078,50 @@ int bob_hueco_lento(uint32_t k, const Bob* b) {
     return j;
 }
 
-void objetos_lista(const Escena* e, Spr* spr);   // objetos.s: el último que dibuja el juego, encima: primero
+// objetos.s: el último que dibuja el juego, encima: primero. nave = x << 16 | y de la nave en esta escena y
+// naved = su dy << 8 | dx (0 = no se sabe): lo que aparece junto a ella (sus disparos) se mueve con ella en ese paso.
+void objetos_lista(const Escena* e, Spr* spr, uint32_t nave, uint32_t naved);
+
+// El registro de la nave: en la primera lista, el que tiene su rutina ($5EFE, tras la del movimiento $5EC4; no siempre
+// el primero: un disparo nuevo va delante). 0 si no está.
+#define NAVE_RUTINA 0x5EFE
+static uint16_t nave_registro(void) {
+    uint32_t r = VAR32(0xA88) & 0xFFFFFF;
+    for (int16_t k = 0; k < 48 && r && *(volatile uint16_t*)r; ++k) {
+        if ((*(volatile uint32_t*)(r + 2) & 0xFFFFFF) == NAVE_RUTINA) return (uint16_t)r;
+        r = *(volatile uint32_t*)(r + 0x12) & 0xFFFFFF;
+    }
+    return 0;
+}
+
+// Su primer dibujo en la escena e (con el objeto aún sin convertir: +8 = la palabra baja de su registro) y en la
+// anterior (ya convertida: id y ord 0); el movimiento como lo apunta objetos.s (anterior - ahora), o 0.
+static uint32_t nave_mover(const Escena* e, uint32_t* nave) {
+    uint16_t w = nave_registro();
+    if (!w) return 0;
+    const Bob* fin = e->nbobs == bobs_cap ? e->tope : e->libre;
+    const Bob* b = e->bobs;
+    while (b < fin && (*(const uint16_t*)&b->id != w || (b->gfx & 0x04000000))) ++b;
+    if (b >= fin) return 0;
+    const Escena* o = e->otra;
+    if (o->gen != gen) return 0;
+    uint8_t id = (uint8_t)(w >> 1);
+    const Bob* q = o->bobs;
+    const Bob* qf = o->nbobs == bobs_cap ? o->tope : o->libre;
+    while (q < qf && (q->id != id || q->ord || (q->gfx & 0x04000000))) ++q;
+    if (q >= qf) return 0;
+    int16_t dx = (int16_t)(q->x - b->x), dy = (int16_t)(q->y - b->y);
+    if (dx < -64 || dx > 64 || dy < -64 || dy > 64 || (!dx && !dy)) return 0;
+    *nave = (uint32_t)(uint16_t)b->x << 16 | (uint16_t)b->y;
+    return (uint32_t)((uint8_t)dy << 8 | (uint8_t)dx);
+}
 
 static void objetos_preparar(const Escena* e) {
     nspr = 0;
     if (!zona || !vale(e)) return;
     Spr* l = lista_llenar();
-    objetos_lista(e, l);
+    uint32_t nave = 0, naved = nave_mover(e, &nave);
+    objetos_lista(e, l, nave, naved);
     if (nspr) l[nspr - 1].tam &= 0xFF00;        // la última acaba la lista
 }
 

@@ -33,10 +33,12 @@
     .set    L_TAM, 20
     .set    ARG_E, L_TAM+48             | 11 registros guardados + la vuelta
     .set    ARG_SPR, L_TAM+52
+    .set    ARG_NAVE, L_TAM+56          | x << 16 | y de la nave
+    .set    ARG_NAVED, L_TAM+60         | su dy << 8 | dx en la palabra baja (0 = no se sabe)
 
     .section .text
     .globl  objetos_lista
-| void objetos_lista(const Escena* e, Spr* spr): del último objeto apuntado al primero (el de encima, primero), hasta
+| void objetos_lista(const Escena* e, Spr* spr, uint32_t nave, uint32_t naved): del último objeto apuntado al primero (el de encima, primero), hasta
 | SPR_MAX sprites; deja en nspr cuántos ha puesto.
 | Registros: a2 = objeto, a3 = cursor en la escena anterior (el siguiente que se mira), a5 = siguiente sprite,
 | a6 = H, d6 = sprites puestos, d7 = objetos que quedan; al empezar cada objeto, a0 = el de encima.
@@ -143,6 +145,20 @@ objetos_lista:
     move.b  %d1,11(%a2)
     bra.s   31f
 30: clr.w   10(%a2)
+    | sin pareja: si está junto a la nave (x - 48..+48, y - 64..+32: lo que acaba de disparar), se mueve con ella
+    move.w  ARG_NAVED+2(%sp),%d1
+    beq.s   31f
+    move.w  4(%a2),%d2
+    sub.w   ARG_NAVE(%sp),%d2
+    addi.w  #48,%d2
+    cmpi.w  #96,%d2
+    bhi.s   31f
+    move.w  6(%a2),%d2
+    sub.w   ARG_NAVE+2(%sp),%d2
+    addi.w  #64,%d2
+    cmpi.w  #96,%d2
+    bhi.s   31f
+    move.w  %d1,10(%a2)
     | el sprite
 31: btst    #26,%d0
     bne     80f                         | bloque de tiles
