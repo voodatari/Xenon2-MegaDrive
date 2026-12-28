@@ -9,7 +9,10 @@
 //  - líneas enteras: plano A o B, con las celdas de las letras; cada plano tiene un scroll vertical de 0-7 para que la
 //    línea empiece en una fila de celdas (las que no caben van a sprites);
 //  - líneas reducidas: un sprite por letra, con el patrón de ese zoom (DMA en el vblank);
-//  - estrellas: sprites de una celda detrás de los planos (el juego solo las pinta donde la pantalla está a 0).
+//  - estrellas: las del juego ($854C) avanzan una vez por paso (cada 3 imágenes); aquí solo dicen qué pantallas las
+//    llevan, y un campo de estrellas propio con las mismas reglas (48, z baja $200 por paso, posición 160 + 16x/z,
+//    100 + 16y/z, color por profundidad) se mueve en cada imagen. Sprites de una celda detrás de los planos (el juego
+//    solo las pinta donde la pantalla está a 0), al final de la tabla de sprites que se ve.
 // Los planos, la tabla de sprites y las celdas del logotipo y de las letras reducidas van en dos juegos en la VRAM: el
 // cambio de pantallas escribe los planos y los sprites del de atrás, el vblank sube sus celdas (en NTSC el logotipo y
 // una línea reducida pueden no caber en un vblank) y el juego se cambia al principio de un vblank con todo subido,
@@ -45,7 +48,7 @@ _Static_assert(CFIN * 32 <= 0x8000, "las celdas pisan el segundo juego de planos
 static const uint16_t base_a[2] = {0xC000, 0x8000}, base_b[2] = {0xE000, 0xA000}, base_sat[2] = {0xD000, 0xD800};
 
 #define LINEAS 12
-#define PUNTOS 48
+#define ESTRELLAS 48
 typedef struct {
     int16_t x, y;
     uint8_t letra;                              // 0: 16x22; 1: 16x16
@@ -53,13 +56,13 @@ typedef struct {
     uint8_t n;
     uint8_t g[20];                              // letra + 1 de cada carácter (0 = nada)
 } Linea;
-typedef struct { uint16_t x; uint8_t y, c; } Punto;
 typedef struct {
     uint32_t clave;
-    uint8_t usada, logo, nl, np;
+    uint8_t usada, logo, nl, np;                // np: el juego ha pintado estrellas
     Linea l[LINEAS];
-    Punto p[PUNTOS];
 } Pantalla;
+typedef struct { int16_t x, y; uint16_t z8; } Estrella;   // z8 = z * 8 (z de $200 a $1FFF)
+typedef struct { uint16_t x; uint8_t y, c; } Punto;      // posición en pantalla y color (c = 0: no se ve)
 
 typedef struct {
     Pantalla pant[2];
@@ -69,7 +72,11 @@ typedef struct {
     uint8_t listo;                              // el juego de atrás tiene ya sus celdas: cambiar en el vblank
     uint8_t logo_vram[2];                       // zoom del logotipo en CLOGO(j) (0 = ninguno)
     uint8_t vs[2];                              // scroll vertical de cada plano en el juego de atrás
-    uint8_t nspr[2];                            // sprites de la tabla de cada juego (vdp_sat_cache)
+    uint8_t nspr[2];                            // sprites de la tabla de cada juego (vdp_sat_cache), sin las estrellas
+    uint8_t con_estrellas[2];                   // la pantalla del juego j lleva estrellas
+    uint16_t azar;
+    Estrella est[ESTRELLAS];
+    Punto punto[ESTRELLAS];                     // dónde se ven en la imagen siguiente
 } Menu;
 // escena.c: la caché de los objetos (sin nivel no se usa). Con su alineación de verdad (una estructura): como uint8_t[]
 // a secas el compilador accede a M byte a byte, y la interrupción de imagen leía M.pub a medio escribir (un DMA con
@@ -230,16 +237,85 @@ void menu_fila16(const uint8_t* s, uint32_t pos) {
 void menu_punto(uint32_t x, uint32_t y, uint32_t z) {
     Pantalla* p = actual();
     p->usada = 1;
-    if (p->np >= PUNTOS) return;
-    uint8_t c = menu_color_estrella[((uint16_t)z >> 10) & 7];
-    if (!c) return;
-    Punto* q = &p->p[p->np++];
-    q->x = (uint16_t)x;
-    q->y = (uint8_t)y;
-    q->c = c;
+    (void)x; (void)y; (void)z;
+    p->np = 1;
 }
 
 // ---- entrar y salir --------------------------------------------------------------------------------------------
+
+// ---- estrellas ------------------------------------------------------------------------------------------------
+
+static uint16_t azar(void) {                    // xorshift de 16 bits
+    uint16_t a = M.azar;
+    a ^= (uint16_t)(a << 7);
+    a ^= (uint16_t)(a >> 9);
+    a ^= (uint16_t)(a << 8);
+    return M.azar = a;
+}
+static inline uint16_t divu(uint32_t a, uint16_t b) {
+    __asm__("divu.w %1,%0" : "+d"(a) : "d"(b) : "cc");
+    return (uint16_t)a;
+}
+static inline uint8_t es_pal(void) { return (*(volatile uint8_t*)0xA10001 & 0x40) != 0; }
+
+// Una estrella nueva lejos ($1FFF), en una dirección al azar (a esa distancia cae a menos de 64 píxeles del centro).
+static void estrella_nacer(Estrella* e) {
+    e->x = (int16_t)azar();
+    e->y = (int16_t)azar();
+    e->z8 = 0x1FFF * 8;
+}
+
+// Avanza una imagen y calcula dónde se ven. El juego baja z $200 por paso (16,67 pasos por segundo): $200 / 3 por
+// imagen en PAL, $200 * 50 / 3 / 60 en NTSC. z8 lleva 3 bits de fracción.
+static void estrellas_mover(void) {
+    uint16_t dz = es_pal() ? 0x200 * 8 / 3 : 0x200 * 8 * 50 / 180;
+    for (int i = 0; i < ESTRELLAS; ++i) {
+        Estrella* e = &M.est[i];
+        Punto* q = &M.punto[i];
+        for (int intento = 0; intento < 2; ++intento) {
+            // el juego: z de $1FFF a $3FF y nace otra (z - $200 <= $200); aquí lo mismo, de imagen en imagen
+            if (e->z8 < 0x3FF * 8 + dz) estrella_nacer(e);
+            else e->z8 = (uint16_t)(e->z8 - dz);
+            uint16_t z = e->z8 >> 3;
+            uint16_t r = divu(0x1000000UL, z);                  // 2^24 / z: 2048-16400 ($8588: asl.l #4, divs)
+            int16_t px = (int16_t)(160 + (int16_t)(((int32_t)e->x * (int16_t)r) >> 20));
+            int16_t py = (int16_t)(100 + (int16_t)(((int32_t)e->y * (int16_t)r) >> 20));
+            if ((uint16_t)px < 320 && (uint16_t)py < 200) {
+                q->x = (uint16_t)px;
+                q->y = (uint8_t)py;
+                q->c = menu_color_estrella[(z >> 10) & 7];
+                break;
+            }
+            e->z8 = 0;                                          // fuera de la pantalla: otra
+        }
+    }
+}
+
+// Al entrar: repartidas en profundidad, como si llevaran rato.
+static void estrellas_iniciar(void) {
+    if (!M.azar) M.azar = 0x2A2A;
+    for (int i = 0; i < ESTRELLAS; ++i) {
+        estrella_nacer(&M.est[i]);
+        M.est[i].z8 = (uint16_t)(0x3FF * 8 + 8 + (uint16_t)(((uint32_t)azar() * (0x1C00 * 8 - 16)) >> 16));
+    }
+    estrellas_mover();
+}
+
+// Al principio del vblank: las estrellas en la tabla de sprites que se ve, detrás de sus letras (la última letra ya
+// enlaza con la primera estrella). Las que no se ven (color 0) van arriba, fuera de la pantalla.
+static void estrellas_tabla(void) {
+    int j = M.juego;
+    if (!M.con_estrellas[j]) return;
+    int n0 = M.nspr[j];
+    int n = ESTRELLAS < 80 - n0 ? ESTRELLAS : 80 - n0;
+    VDP_CTRL32 = CMD_VRAM_W(base_sat[j] + n0 * 8);
+    for (int i = 0; i < n; ++i) {
+        const Punto* q = &M.punto[i];
+        uint16_t enlace = (uint16_t)(i + 1 < n ? n0 + i + 1 : 0);
+        VDP_DATA32 = (uint32_t)(q->c ? q->y + 128 : 0) << 16 | enlace;
+        VDP_DATA32 = (uint32_t)(CPUNTO - 1 + (q->c ? q->c : 1)) << 16 | (uint16_t)(q->x + 128);
+    }
+}
 
 uint8_t menu_apagada;                           // pantalla apagada desde que se sale hasta la primera imagen del juego
 static inline uint8_t reg1(int encendida) {
@@ -271,6 +347,8 @@ static void entrar(void) {
     M.logo_vram[0] = M.logo_vram[1] = 0;
     M.listo = 0;
     M.pub = 0;
+    M.con_estrellas[0] = M.con_estrellas[1] = 0;
+    estrellas_iniciar();
     menu_activo = 1;
     menu_apagada = 0;
     vdp_reg(0x01, reg1(1));
@@ -438,10 +516,8 @@ static int sprites(const Pantalla* p, int j) {
             celda = (uint16_t)(celda + ncel);
         }
     }
-    for (int i = 0; i < p->np && n < 80; ++i) {
-        const Punto* q = &p->p[i];
-        spr(sat, n++, q->y, 0, (uint16_t)(CPUNTO - 1 + q->c), q->x);
-    }
+    M.con_estrellas[j] = p->np && n < 80;
+    if (M.con_estrellas[j]) return n;           // la última enlaza con la primera estrella (estrellas_tabla)
     uint16_t sr = vdp_tomar();
     VDP_CTRL32 = CMD_VRAM_W(sat + (n ? n - 1 : 0) * 8 + 2);   // el último acaba la lista
     VDP_DATA = n ? (uint16_t)(spr_tam << 8) : 0;
@@ -506,26 +582,28 @@ static void cambiar(int j) {
     M.listo = 0;
 }
 
-// En cada imagen (interrupción de imagen). Si el juego de atrás ya tenía sus celdas, se cambia lo primero. Si hay una
-// pantalla nueva, sus celdas van al juego de atrás (aunque el DMA se salga del vblank: no se ven) y se cambia al
-// principio del vblank siguiente. Siempre una imagen después (aunque no haya nada que subir): así todas las pantallas
-// duran lo que en el juego, y el cambio, con la caché de los sprites, cabe en el vblank.
+// En cada imagen (interrupción de imagen). Si el juego de atrás ya tenía sus celdas, se cambia lo primero; luego las
+// estrellas de esta imagen. Si hay una pantalla nueva, sus celdas van al juego de atrás (aunque el DMA se salga del
+// vblank: no se ven) y se cambia al principio del vblank siguiente. Siempre una imagen después (aunque no haya nada
+// que subir): así todas las pantallas duran lo que en el juego, y el cambio, con la caché de los sprites, cabe en el
+// vblank. Al final, las estrellas de la imagen siguiente.
 void menu_imagen(void) {
     int j = M.juego ^ 1;
-    if (M.listo) {
-        cambiar(j);
-        return;
+    int cambio = M.listo;
+    if (cambio) cambiar(j);
+    estrellas_tabla();
+    const Pantalla* p = cambio ? 0 : M.pub;
+    if (p) {
+        M.pub = 0;
+        if (p->logo && p->logo != M.logo_vram[j]) {
+            const LogoInfo* li = &menu_logo_info[p->logo - 1];
+            uint16_t n = li->n < LOGO_MAX ? li->n : LOGO_MAX;
+            dma((uint16_t)(CLOGO(j) * 32), menu_logo_celdas + (uint32_t)li->celda0 * 32, (uint32_t)n * 16);
+            M.logo_vram[j] = p->logo;
+        }
+        // (las líneas reducidas: z < 16; las enteras que fueron a sprites tienen sus celdas fijas)
+        patrones_zoom(p, j);
+        M.listo = 1;
     }
-    const Pantalla* p = M.pub;
-    if (!p) return;
-    M.pub = 0;
-    if (p->logo && p->logo != M.logo_vram[j]) {
-        const LogoInfo* li = &menu_logo_info[p->logo - 1];
-        uint16_t n = li->n < LOGO_MAX ? li->n : LOGO_MAX;
-        dma((uint16_t)(CLOGO(j) * 32), menu_logo_celdas + (uint32_t)li->celda0 * 32, (uint32_t)n * 16);
-        M.logo_vram[j] = p->logo;
-    }
-    // (las líneas reducidas: z < 16; las enteras que fueron a sprites tienen sus celdas fijas)
-    patrones_zoom(p, j);
-    M.listo = 1;
+    estrellas_mover();
 }
