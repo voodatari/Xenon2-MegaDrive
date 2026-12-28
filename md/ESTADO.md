@@ -26,6 +26,11 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   Desde 038132b la fracción del paso sale del tiempo (1/300 s, del contador de VBL del juego y del ciclo de 6 imágenes
   de NTSC), no del número de imagen dentro del paso. Así los pasos de 3 y de 4 imágenes avanzan al mismo ritmo: la nave
   a 3 px por paso queda a 0,42 px de una recta (antes 0,58). El scroll ya iba lo mejor que permiten los píxeles enteros.
+- **Fondo lejano sin cortes al repetirse** (`escena.c`, `lejana_presentar`): la imagen de 192 líneas va en el plano B
+  de 256 con un scroll que no da la vuelta con ella, así que al moverse solo se escribe la fila que entra. Antes, al
+  dar la vuelta la imagen (en el primer paso de cada nivel y cada vez que se repite) se reescribían 24 filas, que no
+  cabían en el vblank: salía una imagen con malla de más arriba. Medido en el nivel 1: como mucho 38 entradas del
+  plano B por imagen en partida.
 - **Solo NTSC**: la ROM será NTSC (decisión del usuario, 2026-12-28). PAL sigue funcionando, pero ya no se prueba.
 - **Intro del disco 1** (`intro.c`, `intro_s.s`, generador `gen/intro.py`): el código de la intro (de la copia
   descifrada del jugador, `assets/intro.bin`) corre reubicado en la ROM; sus rutinas de dibujo van al controlador. El
