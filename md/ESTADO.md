@@ -44,6 +44,20 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   (`$854C`: 48 estrellas, 160 + 16x/z, color por profundidad). En los créditos, el título entero y el de zoom 15
   salían mezclados una imagen al cambiar de fase. Según el código (`$82AA`) es así en el original; aquí se enseña
   solo el reducido.
+- **Zoom de los textos** (`menu.c`, `zoom_imagen`): el juego cambia el zoom de una línea una vez por paso (4-12
+  imágenes en los créditos). Aquí la línea va en cada imagen del zoom de la pantalla anterior al de esta, en lo que
+  duró el paso, con un paso de retraso y un filtro que nunca vuelve atrás. Las letras son las del juego en cada zoom
+  entero; su sitio, el del zoom fraccionario. Las líneas se emparejan por sus letras, así que SELECT sube mientras
+  crece. Medido en los créditos (Genesis Plus GX): THE BITMAP BROTHERS crece 1-6 px en cada imagen y su zoom dura
+  111 imágenes (112-117 antes, a saltos); tono puro en lugar de la música: sin saltos.
+- **Coste del vblank en los menús** (NTSC, líneas): zoom por imagen ~4; tabla de estrellas ~19 (en ensamblador;
+  antes ~33); movimiento de las estrellas hasta la línea ~40 de la imagen (recíproco en tabla; antes hasta la ~59).
+  Al publicar una pantalla, las letras del juego de atrás (2 KB en los créditos grandes) se suben después de las
+  estrellas y caen fuera del vblank: unas 120 líneas en las que el VDP admite 18 bytes por línea y la CPU espera.
+  Si en esa imagen ya se subieron letras por un cambio de zoom, la pantalla nueva espera a la siguiente. Repartir
+  esa subida en varios vblank no sirve: el juego publica cada 4 imágenes y tapa la que aún no se ha subido.
+  Copias medidas en el vblank: CPU con `move.l (a0)+,(a1)` ~80 bytes por línea; DMA en este emulador ~1 KB en 7
+  líneas, con ~2 líneas por orden.
 - **Opciones** (`opciones.s`, no están en el original): cuarta línea OPTIONS en el menú principal, con inmunidad
   (los `tst.w $CA4` de la muerte `$5D00` y del daño `$5D6E` responden como con el escudo de reaparecer), dinero
   infinito (`$C9A` = 9 999 999 en cada imagen) y nave sin inercia (al soltar, `$CDE` pasa a 0 en vez de bajar de 1
@@ -129,6 +143,8 @@ Imágenes por cambio de pantalla, de media (banco con `--cobrar-drv`, partidas `
 
 - Sonido: decidir qué hacer con la ralentización de la presentación, el menú y la tienda (bajar la frecuencia,
   acelerar esas escenas o rehacer la música en FM), y el sonido en partida (efectos y música en FM/PSG).
+- Zoom de los textos: compartir las celdas de las letras entre los dos juegos de planos (la pantalla nueva empieza
+  en el zoom que ya tiene subido la que se ve), para quitar la subida de 2 KB fuera del vblank al publicar.
 - Intro sin `--mp3`: va a la velocidad del Amiga y sin música (su motor de Paula no está enganchado).
 - Objetos detrás del decorado (`$1438`), modo de dos jugadores (lista de sprites simple, menos sitio).
 - Generador de la ROM en el PC del jugador a partir de su ADF, y pruebas en BlastEm y en consola real.
