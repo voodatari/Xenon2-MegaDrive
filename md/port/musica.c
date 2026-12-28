@@ -136,8 +136,23 @@ static void ordenar(uint8_t orden) {
 // Enganches de la música del juego (enganches.s): music_init ($19F9E) y music_stop ($19FBA), con la dirección de
 // vuelta de quien las llama. El título ($8230: vuelve a $8236) empieza la canción desde el principio; los niveles,
 // desde el principio del bucle. music_init llama a music_stop ($1A008, vuelve a $1A00C): esa no cuenta.
-void musica_inicio(uint32_t vuelta) { ordenar((vuelta & 0xFFFFFF) == 0x8236 ? 1 : 2); }
+// La intro (intro.c) empieza la canción desde el principio y el título la deja seguir: hasta que el título la pide,
+// las paradas del juego no cuentan.
+#define musica_seguir (*(volatile uint8_t*)(HW_BASE + 0x1A5))
+void musica_intro(void) {
+    ordenar(1);
+    musica_seguir = 1;
+}
+void musica_inicio(uint32_t vuelta) {
+    int titulo = (vuelta & 0xFFFFFF) == 0x8236;
+    if (musica_seguir) {
+        musica_seguir = 0;
+        if (titulo) return;
+    }
+    ordenar(titulo ? 1 : 2);
+}
 void musica_fin(uint32_t vuelta) {
+    if (musica_seguir) return;
     if ((vuelta & 0xFFFFFF) != 0x1A00C) ordenar(0);
 }
 

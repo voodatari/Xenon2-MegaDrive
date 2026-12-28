@@ -35,6 +35,7 @@ import graficos  # noqa: E402
 import catalogo  # noqa: E402
 import menus  # noqa: E402
 import tienda  # noqa: E402
+import intro  # noqa: E402
 
 CFLAGS = ["-m68000", "-O2", "-g", "-fomit-frame-pointer", "-ffreestanding", "-fno-builtin", "-nostdlib",
           "-Wall", "-Wextra", "-std=gnu11", "-ffunction-sections", "-fdata-sections"]
@@ -227,6 +228,21 @@ def musica_bucle(mp3, bucle):
                     print("aviso: en %s los niveles empiezan en %d y el bucle vuelve a %d: se usa %d" % (ost, ini, v, v))
                 return h, v
     raise SystemExit("no sé dónde está el bucle de %s: falta --bucle HASTA,VUELTA (muestras a 44100 Hz)" % mp3)
+
+
+def intro_velocidad(f):
+    """music/introspeed.txt del port de PC: cuánto más deprisa va la primera parte de la intro con el MP3 (para que
+    los logotipos caigan con la música). 1 si no está."""
+    if not f.exists():
+        return 1.0
+    for linea in f.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        linea = linea.split("#")[0].strip()
+        if linea:
+            try:
+                return min(4.0, max(0.25, float(linea)))
+            except ValueError:
+                return 1.0
+    return 1.0
 
 
 def musica_generar(mp3, bucle, bin_dir, out, obj):
@@ -476,6 +492,23 @@ def main():
                        "-DMUSICA_FIN=0x%XUL" % musica[2]])
         asflags.append("-Wa,--defsym,MUSICA=1")
     t.extend(sonido_tablas(bin_dir, obj, cons, args.ta, obj / "musica_z80.bin" if musica else None))
+    # La intro del disco 1 (gen/intro.py), si el importador la ha dejado junto a los demás datos
+    intro_arreglos = None
+    intro_bin = Path(args.assets, "intro.bin")
+    if intro_bin.exists() and not args.exacto:
+        it, intro_arreglos, resumen = intro.generar(intro_bin, obj)
+        print(resumen)
+        t.extend(it)
+        if musica:                      # con el MP3: la primera parte al ritmo de music/introspeed.txt del port de PC
+            v = intro_velocidad(Path(args.mp3).with_name("introspeed.txt"))
+            CFLAGS.append("-DINTRO_RITMO1=%d" % round(v * 50 / 60 * 65536))
+            print("intro: primera parte a %.3fx" % v)
+    else:
+        t += ["    .section .rodata", "    .even",
+              "    .globl intro_codigo, intro_letras, intro_enteras, intro_tabla, intro_ntabla, intro_celdas_enteras",
+              "    .globl intro_esparcir",
+              "intro_codigo:", "intro_letras:", "intro_enteras:", "intro_tabla:", "intro_esparcir:",
+              "intro_ntabla: .word 0", "intro_celdas_enteras: .word 0"]
     (obj / "tablas.s").write_text("\n".join(t) + "\n", encoding="ascii")
 
     objs = []
@@ -527,6 +560,8 @@ def main():
                 b += bytes.fromhex(antes[k])
                 k += 1
         return b
+    if intro_arreglos is not None:
+        intro.aplicar(rom, sym["intro_codigo"], intro_arreglos, sym, cons["sombra"], cons["hw"])
     ganchos = []
     for mod, amiga, antes, tramp, coste in GANCHOS + (MUSICA_GANCHOS if musica else []):
         if args.exacto and (tramp == "eng_ocio" or tramp.startswith("eng_dmacon")):

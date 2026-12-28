@@ -157,6 +157,11 @@ static void vdp_iniciar(void) {
     vdp_reg(0x01, 0x74 | (es_pal ? 0x08 : 0));  // pantalla encendida
 }
 
+// Para la intro (intro.c): el mando, la región y el VDP como al arrancar (al volver de ella).
+uint8_t mando_leer(void) { return leer_mando(); }
+uint8_t consola_pal(void) { return es_pal; }
+void controlador_vdp(void) { vdp_iniciar(); }
+
 void controlador_iniciar(void) {
     es_pal = (*(volatile uint8_t*)0xA10001 & 0x40) != 0;
     *(volatile uint8_t*)0xA10009 = 0x40;   // TH del puerto 1 como salida

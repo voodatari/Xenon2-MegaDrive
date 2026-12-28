@@ -64,7 +64,34 @@ _start:
     moveq   #0,%d1
 2:  move.l  %d1,(%a0)+
     dbra    %d0,2b
-    lea     tabla_init,%a0          | valores iniciales: (origen en ROM, destino en RAM, bytes)
+    bsr     valores_iniciales
+    lea     __data_load,%a0         | .data del controlador
+    lea     __data_start,%a1
+    move.l  #__data_size,%d0
+    bra.s   7f
+6:  move.b  (%a0)+,(%a1)+
+7:  subq.l  #1,%d0
+    bpl.s   6b
+    lea     pila_controlador_fin,%sp
+    jsr     controlador_iniciar     | VDP, mando, registros del Amiga en RAM
+    jsr     intro_correr            | la intro del disco 1 (intro_s.s), si la hay
+    tst.w   %d0
+    beq.s   8f
+    lea     0x00FF0000,%a0          | lo que ha usado la intro (RAM del juego) como al arrancar
+    move.w  #(HW_BASE-0xFF0000)/2-1,%d0
+    moveq   #0,%d1
+81: move.w  %d1,(%a0)+
+    dbra    %d0,81b
+    bsr     valores_iniciales
+    jsr     controlador_vdp
+8:
+    move.l  #JUEGO_SSP,%sp
+    move.w  #0x2700,%sr             | como en el Amiga: el juego activa las interrupciones cuando quiere
+    jmp     JUEGO_PC
+
+| Valores iniciales del juego: (origen en ROM, destino en RAM, bytes), hasta un origen 0.
+valores_iniciales:
+    lea     tabla_init,%a0
 3:  move.l  (%a0)+,%a1
     move.l  %a1,%d0
     beq.s   5f
@@ -75,19 +102,7 @@ _start:
 4:  subq.l  #1,%d0
     bpl.s   40b
     bra.s   3b
-5:
-    lea     __data_load,%a0         | .data del controlador
-    lea     __data_start,%a1
-    move.l  #__data_size,%d0
-    bra.s   7f
-6:  move.b  (%a0)+,(%a1)+
-7:  subq.l  #1,%d0
-    bpl.s   6b
-    lea     pila_controlador_fin,%sp
-    jsr     controlador_iniciar     | VDP, mando, registros del Amiga en RAM
-    move.l  #JUEGO_SSP,%sp
-    move.w  #0x2700,%sr             | como en el Amiga: el juego activa las interrupciones cuando quiere
-    jmp     JUEGO_PC
+5:  rts
 
 | ---------------------------------------------------------------------------------------------------------------
 | Excepciones no esperadas: pantalla de color con el número y la dirección (en la RAM, para el depurador).
@@ -123,6 +138,11 @@ exc_comun:
 | Después, con la pila del controlador, el trabajo del VDP.
 
 int_imagen:
+    .ifdef  MUSICA
+    st      HW_BASE+0x1A6           | EN_IMAGEN (vdp.h): los DMA de aquí dejan el veto hasta MUSICA_SOLTAR
+    .endif
+    tst.b   intro_activa            | mientras dura la intro, su propia interrupción (intro_s.s)
+    bne     int_intro
     movem.l %d0-%d7/%a0-%a6,-(%sp)
     move.l  %sp,pila_juego_guardada
     lea     pila_controlador_fin,%sp
@@ -153,6 +173,9 @@ int_imagen:
     jsr     sonido_imagen           | Paula imitada: la mezcla de esta imagen al anillo del Z80
     move.l  pila_juego_guardada,%sp
     movem.l (%sp)+,%d0-%d7/%a0-%a6
+    .ifdef  MUSICA
+    sf      HW_BASE+0x1A6
+    .endif
     rte
 
 | Interrupción de línea (una por imagen, en la línea que equivale a la 256 del Amiga): pone el bit V8 de VPOSR en la
@@ -324,5 +347,5 @@ pila_juego_guardada: .space 4
 exc_numero:  .space 2
 exc_pila:    .space 4
 exc_regs:    .space 60
-pila_controlador: .space 248             | medido: 229 bytes como mucho (banco.exe --pila, con el sonido)
+pila_controlador: .space 244             | medido: 229 bytes como mucho (banco.exe --pila, con el sonido)
 pila_controlador_fin:
