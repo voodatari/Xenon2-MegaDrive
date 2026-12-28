@@ -122,6 +122,8 @@ GANCHOS = [
     ("game", 0x5D00, bytes.fromhex("4a788ca4"), "eng_inmune", 12),            # tst.w $CA4.w: muerte
     ("game", 0x5D6E, bytes.fromhex("4a788ca4"), "eng_inmune", 12),            # tst.w $CA4.w: daño
     ("game", 0x5E08, bytes.fromhex("30388cde6732"), "eng_inercia", 22),       # move.w $CDE.w,d0; beq (sin mando)
+    ("game", 0x7852, bytes.fromhex("6100192a"), "eng_tramo_nivel", 18),      # bsr $917E: partida nueva, carga el nivel
+    ("game", 0x785A, bytes.fromhex("6100f738"), "eng_tramo_punto", 18),      # bsr $6F94: prepara el nivel
 ] + [("level6", a, None, "eng_tienda_tira", 18)       # bsr $56912 (tira de 7 palabras por línea)
      for a in (0x5663A, 0x5664E, 0x5667A, 0x566B8, 0x566DC, 0x5690C)] + \
     [("level6", a, None, "eng_tienda_negro", 18)      # bsr $553F2 (borrado en negro)
