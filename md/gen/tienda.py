@@ -4,7 +4,8 @@
 a planos y sprites. Se ejecuta en el PC del jugador desde sus discos (lo llama construir.py); no guarda nada del juego
 en el repositorio.
 
-- Fondo (plano B): lo que la tienda dibuja al empezar ($54E32-$54EB6: rejilla de casillas, marcos y paneles) más la
+- Fondo (plano B): lo que la tienda dibuja al empezar ($54E32-$54EB6: rejilla de casillas, marcos y paneles), las
+  persianas cerradas de las casillas (como sprites, 5 por línea más la puerta del vendedor pasan de 320 puntos) y la
   cara del vendedor ($56912: frente, boca y barbilla). La boca tiene 4 imágenes: el mapa del plano cambia sus filas.
 - Sprites: el resto de bobs de la tienda, cada objeto ya puesto sobre el fondo de su casilla (una casilla = un sprite,
   si no, cinco casillas en una línea llenan los 320 puntos de sprites de la línea), las persianas en cada posición
@@ -111,6 +112,7 @@ CARA = (0x5F43E, 9, 52)                  # frente: (imagen, y, líneas)
 BOCA = (0x601CE, 61, 34, 1904)           # 4 imágenes seguidas
 BARBILLA = (0x5FF9E, 95, 10)
 TIRA_X = 215
+PERSIANA = 0x59F88                       # casilla cerrada (estado -9): 32x28 opacos, sin sprite
 FONDO_CASILLA = 0x57924                  # $56ABA: fondo de las casillas con objeto
 LETRAS = 0x63FEE                         # 8x8, desde ' '
 CIFRAS = 0x1981E                         # 8x8, 0-9 (residente)
@@ -126,6 +128,9 @@ def fondo(m, boca=0, dos=False):
     while larga(m, a):
         copia(m, img, larga(m, a), palabra(m, a + 4), palabra(m, a + 6) + 1, palabra(m, a + 8) + 1)
         a += 10
+    for y in range(0, 0xA4, 0x29):              # (los paneles pisan la última columna; un sprite opaco tapa las abiertas)
+        for x in range(0, 0xCD, 0x29):
+            bob(m, img, md(PERSIANA), x + 4, y + 4)
     if dos:
         bob(m, img, md(BOB_2J[0]), BOB_2J[1], BOB_2J[2])
     for src, y, n in (CARA, BARBILLA):
@@ -356,7 +361,7 @@ def generar(rom, base6, carpeta):
     t += ["    .byte " + ", ".join(str(b) for b in cifras[i:i + 32]) for i in range(0, len(cifras), 32)]
     t += ["    .balign 2", "tienda_fondo_celdas:", '    .incbin "%s"' % (carpeta / "tienda_fondo.bin").as_posix(),
           "    .balign 2", "tienda_spr_celdas:", '    .incbin "%s"' % (carpeta / "tienda_spr.bin").as_posix()]
-    assert len(lista) <= 512, "port/tienda.c: NGID"
+    assert len(lista) <= 400, "port/tienda.c: NGID"
     mayor = max(g[1] for g in gid_t)
     resumen = ("tienda: fondo %d celdas (bocas %s, 2 jugadores %d), %d sprites en %d celdas (el mayor %d), "
                "trío %s, %d sin negro opaco" % (len(cel.lista), [len(p) for p in parches[:3]], len(parches[3]),

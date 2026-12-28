@@ -641,36 +641,63 @@ eng_menu_fila16_c:
     lea     0xB666,%a3
     rts
 
-| ---- la tienda (tienda.c): se mira lo que dibuja y su rutina sigue igual -----------------------------------------
+| ---- la tienda (tienda.c) ---------------------------------------------------------------------------------------
+| Se apunta lo que dibuja y se salta su dibujo en la pantalla del Amiga, que aquí no existe (solo el ruido de las 20
+| casillas y las tiras de la cara eran más de la mitad de cada paso). Se queda lo que cambia algo más: la tirada de azar
+| del ruido ($1F50) y el avance del cursor del texto ($4F6). Con EXACTO o DEPURAR sigue todo, para que el juego cueste
+| lo mismo que en el Amiga.
     .set    T6, TIENDA_ROM - 0x54E00    | dirección del Amiga + T6 = dirección en la ROM
+.ifndef EXACTO
+.ifndef DEPURAR
+    .set    TIENDA_CORTA, 1
+.endif
+.endif
 eng_tienda_entrar_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
     jsr     tienda_entrar
     movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifdef TIENDA_CORTA
+    addi.l  #0x54E42-0x54E36,(%sp)      | sin borrar la pantalla
+.endif
     movea.l SOMBRA+0x406,%a0
     rts
 eng_tienda_hecho_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
     jsr     tienda_inicio_hecho
     movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifdef TIENDA_CORTA
+    addi.l  #0x54EC8-0x54EBA,(%sp)      | sin copiarla en la otra
+.endif
     movea.l SOMBRA+0x406,%a0
     rts
 eng_tienda_marco_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
     jsr     tienda_marco
     movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifdef TIENDA_CORTA
+    addq.l  #4,%sp
+    rts
+.endif
     movea.l SOMBRA+0x406,%a0
     rts
 eng_tienda_vaciar_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
     jsr     tienda_vaciar
     movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifdef TIENDA_CORTA
+    addq.l  #4,%sp
+    rts
+.endif
     movea.l SOMBRA+0x406,%a0
     rts
 eng_tienda_cifras_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
     jsr     tienda_cifras
     movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifdef TIENDA_CORTA
+    addq.l  #4,%sp
+    rts
+.endif
     move.l  SOMBRA+0xC9A,%d0
     rts
 eng_tienda_ruido_c:
@@ -679,6 +706,10 @@ eng_tienda_ruido_c:
     jsr     tienda_ruido
     addq.l  #4,%sp
     movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifdef TIENDA_CORTA
+    addq.l  #4,%sp
+    jmp     0x1F50                      | el número al azar que gastaba el ruido
+.endif
     move.w  2(%a1),%d0
     rts
 | (en lugar del bsr: la vuelta ya está en la pila; se sigue en la rutina del juego)
@@ -690,6 +721,9 @@ eng_tienda_tira_c:
     jsr     tienda_tira
     lea     12(%sp),%sp
     movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifdef TIENDA_CORTA
+    rts
+.endif
     jmp     T6+0x56912
 eng_tienda_negro_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
@@ -698,6 +732,9 @@ eng_tienda_negro_c:
     jsr     tienda_negro
     addq.l  #8,%sp
     movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifdef TIENDA_CORTA
+    rts
+.endif
     jmp     T6+0x553F2
 | $56D94 lea $4C700,a0 (6 bytes): la letra d0
 eng_tienda_letra_c:
@@ -706,6 +743,9 @@ eng_tienda_letra_c:
     jsr     tienda_letra
     addq.l  #4,%sp
     movem.l (%sp)+,%d0-%d1/%a0-%a1
+.ifdef TIENDA_CORTA
+    move.l  #T6+0x56E3E,(%sp)           | addq.w #1,$4F6; rts
+.endif
     lea     0x4C700,%a0
     rts
 
