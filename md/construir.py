@@ -57,6 +57,9 @@ PARCHES = [
     ("game", 0x22EE, bytes.fromhex("3A3B50C8"), bytes.fromhex("4E404E71")),
     ("level3", 0x5636A, bytes.fromhex("4A51"), bytes.fromhex("4E41")),
     ("level3", 0x5638C, bytes.fromhex("4A713000"), bytes.fromhex("4E424E71")),
+    # menú principal con cuatro líneas (la cuarta, OPTIONS: port/opciones.s): move.w #2,(sp) -> #3; cmpi.w #3,(sp) -> #4
+    ("game", 0x8D6C, bytes.fromhex("3EBC0002"), bytes.fromhex("3EBC0003")),
+    ("game", 0x8D88, bytes.fromhex("0C570003"), bytes.fromhex("0C570004")),
 ]
 
 # Enganches en las rutinas de dibujo (md/port/enganches.s): (módulo, dirección, bytes que tiene que haber,
@@ -112,6 +115,12 @@ GANCHOS = [
     ("level6", 0x56CB2, bytes.fromhex("20388c9a"), "eng_tienda_cifras", 16),   # move.l $C9A.w,d0: el dinero
     ("level6", 0x56C02, bytes.fromhex("30290002"), "eng_tienda_ruido", 12),    # move.w 2(a1),d0: ruido
     ("level6", 0x56D94, bytes.fromhex("41f90004c700"), "eng_tienda_letra", 12),   # lea $4C700,a0: una letra
+    # menú de opciones y trucos (port/opciones.s)
+    ("game", 0x8D48, bytes.fromhex("6100020c"), "eng_opciones_linea", 18),    # bsr $8F56: tras la línea de la música
+    ("game", 0x8DB6, bytes.fromhex("301f5240"), "eng_opciones_elegir", 12),   # move.w (sp)+,d0; addq.w #1,d0
+    ("game", 0x5D00, bytes.fromhex("4a788ca4"), "eng_inmune", 12),            # tst.w $CA4.w: muerte
+    ("game", 0x5D6E, bytes.fromhex("4a788ca4"), "eng_inmune", 12),            # tst.w $CA4.w: daño
+    ("game", 0x5E08, bytes.fromhex("30388cde6732"), "eng_inercia", 22),       # move.w $CDE.w,d0; beq (sin mando)
 ] + [("level6", a, None, "eng_tienda_tira", 18)       # bsr $56912 (tira de 7 palabras por línea)
      for a in (0x5663A, 0x5664E, 0x5667A, 0x566B8, 0x566DC, 0x5690C)] + \
     [("level6", a, None, "eng_tienda_negro", 18)      # bsr $553F2 (borrado en negro)
@@ -137,7 +146,7 @@ MUSICA_GANCHOS = [
     ("game", 0x19F9E, bytes.fromhex("48E7F1FE61000058"), "eng_musica_ini", 114),   # movem.l ...,-(sp); bsr $19FFC
     ("game", 0x19FBA, bytes.fromhex("48E70010610000DA"), "eng_musica_fin", 34),    # movem.l a3,-(sp); bsr $1A09A
 ]
-SALTOS = {"eng_musica_ini", "eng_musica_fin"}
+SALTOS = {"eng_musica_ini", "eng_musica_fin", "eng_inercia"}
 ZIG = ROOT.parent / "deps" / "zig" / "zig.exe"
 
 ENV = dict(os.environ)

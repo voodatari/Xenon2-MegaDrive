@@ -13,6 +13,9 @@
 #define CIAA(r) HW8(0x200 + (r))
 #define CIAB(r) HW8(0x210 + (r))
 #define VAR16(a) (*(volatile uint16_t*)(SOMBRA + (a)))   // variables del juego ($000-$FFF del Amiga)
+#define VAR32(a) (*(volatile uint32_t*)(SOMBRA + (a)))
+extern uint8_t opciones[4];      // opciones.s: inmunidad, dinero infinito, sin inercia
+#define DINERO_MAX 9999999       // el dinero [$C9A] se ve con 7 cifras
 
 enum { JOY1DAT = 0x00C, VPOSR = 0x004, VHPOSR = 0x006, DMACONR = 0x002, INTREQR = 0x01E, INTENA = 0x09A, INTREQ = 0x09C,
        COLOR00 = 0x180 };
@@ -56,6 +59,7 @@ static void poner_tecla(uint8_t codigo, int suelta) {
 int imagen_entrada(void) {
     ++dbg_imagenes;
     vbl_esta = 0;
+    if (opciones[1] && VAR32(0xC9A) != DINERO_MAX) VAR32(0xC9A) = DINERO_MAX;
     HW16(VPOSR) = 0;                       // el haz del Amiga vuelve a la línea 0
     mando_antes = mando;
     mando = leer_mando();
