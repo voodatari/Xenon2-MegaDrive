@@ -596,7 +596,9 @@ static void mapa_escribir_fila(int slot, const uint16_t* w, uint16_t m, uint16_t
 }
 
 // Los tiles de la caché que están en el plano A se marcan en cada presentación (así su hueco no se reutiliza); si
-// alguno ya no estaba (el índice lo perdió y se ha vuelto a subir en otro hueco), su fila se reescribe.
+// alguno ya no estaba (el índice lo perdió y se ha vuelto a subir en otro hueco), su fila se reescribe. También si
+// el plano A apunta a otro hueco que el de ahora: el tile se volvió a subir desde otra fila o desde un objeto, y el
+// hueco viejo, que ya nadie marca, se daría a otro gráfico con la fila enseñándolo (se lee la entrada de la VRAM).
 static void mapa_marcar_dinamicas(const Escena* e) {
     for (int slot = 0; slot < 16; ++slot) {
         if (!(mapa_dinamicas & (1u << slot)) || !mapa_fila_en[slot]) continue;
@@ -607,8 +609,11 @@ static void mapa_marcar_dinamicas(const Escena* e) {
             if (!tid || nivel->til_directa[(tid & 0x1FFF) + (tid < 0 ? 8192 : 0)]) continue;
             uint16_t ent[4];
             uint16_t antes = dbg_conversiones;
-            tile_hueco(tid, ent);
+            int ok = tile_hueco(tid, ent);
             if (dbg_conversiones != antes) { mapa_fila_en[slot] = 0; break; }
+            if (!ok) continue;
+            VDP_CTRL32 = CMD_VRAM_R(VRAM_PLANE_A + slot * 2 * 128 + x * 4);
+            if (VDP_DATA != ent[0]) { mapa_fila_en[slot] = 0; break; }
         }
     }
 }
