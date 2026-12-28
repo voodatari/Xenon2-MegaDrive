@@ -65,7 +65,10 @@ typedef struct {
     uint8_t logo_vram;                          // zoom del logotipo que hay en CLOGO (0 = ninguno)
     uint8_t vs[2];                              // scroll vertical de cada plano en el juego de atrás
 } Menu;
-extern uint8_t H[];                             // escena.c: la caché de los objetos (sin nivel no se usa)
+// escena.c: la caché de los objetos (sin nivel no se usa). Con su alineación de verdad (una estructura): como uint8_t[]
+// a secas el compilador accede a M byte a byte, y la interrupción de imagen leía M.pub a medio escribir (un DMA con
+// origen y largo de basura tapaba toda la VRAM).
+extern uint8_t H[] __attribute__((aligned(2)));
 #define M (*(Menu*)H)
 _Static_assert(sizeof(Menu) <= 1472, "no cabe en la caché de los objetos");
 
