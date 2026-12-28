@@ -401,7 +401,7 @@ static uint16_t tiles_celda;                    // primera celda de los tiles de
 static uint8_t lejana_fila_en[32];              // fila de celdas de la imagen que tiene cada fila del plano B
 static uint16_t mapa_fila_en[16];               // fila del mapa que tiene cada par de filas del plano A (+1; 0 = nada)
 static uint16_t mapa_suma_en[16];               // suma de sus 20 palabras (el juego cambia el mapa de trabajo)
-static int16_t lejana_v = -1;                   // scroll que tiene el plano B
+static uint16_t lejana_vs = 0xFFFF;             // línea de la imagen arriba (byte bajo, $FF = ninguna) y scroll del plano B
 
 // DMA de la ROM a la VRAM partiendo en los límites de 128 KB de la fuente.
 static void dma_vram(uint16_t vram, const void* src, uint32_t palabras) {
@@ -450,7 +450,7 @@ static void nivel_cargar(const Nivel* n) {
     for (int i = 0; i < 32; ++i) lejana_fila_en[i] = 0xFF;
     for (int i = 0; i < 16; ++i) mapa_fila_en[i] = 0;
     mapa_dinamicas = 0;
-    lejana_v = -1;
+    lejana_vs = 0xFFFF;
     VDP_CTRL32 = CMD_VRAM_W(VRAM_SPRITES);      // sin sprites
     VDP_DATA32 = 0;
     VDP_DATA32 = 0;
@@ -525,22 +525,36 @@ static void lejana_escribir_fila(int q, int c) {
 }
 
 // La pantalla (192 líneas de juego) muestra las filas de la imagen v..v+191 (con vuelta en 192). El plano B tiene 256
-// líneas y scroll vertical = v: la línea y de la pantalla es la fila (v + y) mod 256 del plano. Cada fila de celdas
-// del plano lleva la fila de la imagen que le toca en la parte que se ve; como solo se ven 192 de las 256 líneas, la
-// que cambia se reescribe mientras está oculta. (En la interrupción de imagen, con el v interpolado.)
+// líneas y su scroll vertical s sigue a v sin vueltas (cambia lo mismo que v; s y v coinciden módulo 8): la línea y de
+// la pantalla es la fila (s + y) mod 256 del plano, y la fila de celdas q del plano, que empieza en la línea
+// (8q - s) mod 256 de la pantalla, lleva la fila de la imagen que cae ahí. Al moverse solo cambia la fila que entra;
+// como solo se ven 192 de las 256 líneas, se reescribe mientras está oculta. Antes el scroll era v (0-191) y al dar la
+// vuelta la imagen cambiaban de sitio casi todas las filas: 24 filas en un vblank, que no caben y salía una imagen
+// mezclada (al empezar a jugar y cada vez que se repite el fondo). (En la interrupción de imagen, con el v
+// interpolado.)
 static void lejana_presentar(int v) {
-    lejana_v = (int16_t)v;
-    static const uint8_t mod24[32] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                                      23, 0, 1, 2, 3, 4, 5, 6, 7};
+    uint8_t lejana_s = (uint8_t)(lejana_vs >> 8);
+    int v0 = lejana_vs & 0xFF;
+    if (v0 == 0xFF) lejana_s = (uint8_t)v;
+    else {
+        int d = v - v0;
+        if (d >= 96) d -= 192;
+        else if (d < -96) d += 192;
+        lejana_s = (uint8_t)(lejana_s + d);
+    }
+    lejana_vs = (uint16_t)(lejana_s << 8 | v);
     for (int q = 0; q < 32; ++q) {
-        int u = q * 8;                          // la fila q del plano como línea sin vuelta (o + 256)
-        int c = mod24[q];
-        if (u + 7 < v) { u += 256; c = q < 16 ? q + 8 : q - 16; }   // (q + 32) mod 24
-        if (u > v + 191) continue;              // no se ve: se queda como esté
+        int y = (uint8_t)(q * 8 - lejana_s);    // línea de la pantalla en la que empieza la fila q
+        if (y > 248) y -= 256;                  // (asoma por arriba)
+        else if (y > 191) continue;             // no se ve: se queda como esté
+        int r = v + y;                          // línea de la imagen (múltiplo de 8)
+        if (r < 0) r += 192;
+        else if (r >= 192) r -= 192;
+        int c = r >> 3;
         if (lejana_fila_en[q] != c) lejana_escribir_fila(q, c);
     }
     VDP_CTRL32 = CMD_VSRAM_W(2);
-    VDP_DATA = (uint16_t)v;
+    VDP_DATA = lejana_s;
 }
 
 // ---- mapa: plano A --------------------------------------------------------------------------------------------
@@ -1243,7 +1257,7 @@ void escena_imagen(void) {
         int v = vis.lej_v + (t ? t[vis.lej_d] : 0);
         if (v < 0) v += 192;
         else if (v >= 192) v -= 192;
-        if (v != lejana_v) lejana_presentar(v);  // (nivel_cargar pone lejana_v = -1)
+        if (v != (lejana_vs & 0xFF)) lejana_presentar(v);  // (nivel_cargar pone lejana_vs = $FFFF)
     }
     if (vis.hay_map) {
         VDP_CTRL32 = CMD_VSRAM_W(0);
