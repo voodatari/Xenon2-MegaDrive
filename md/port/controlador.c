@@ -160,6 +160,7 @@ static void vdp_iniciar(void) {
 // Para la intro (intro.c): el mando, la región y el VDP como al arrancar (al volver de ella).
 uint8_t mando_leer(void) { return leer_mando(); }
 uint8_t consola_pal(void) { return es_pal; }
+uint8_t imagen_con_vbl(void) { return vbl_esta; }       // efectos.c: la VBL del juego ha ido en esta imagen
 void controlador_vdp(void) { vdp_iniciar(); }
 
 void controlador_iniciar(void) {

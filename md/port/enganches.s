@@ -813,4 +813,20 @@ eng_musica_fin_c:
     .word   0x48E7, 0x0010          | movem.l a3,-(sp)
     jsr     0x1A09A
     jmp     0x19FC2
+
+| Efectos de sonido con el FM (efectos.c): la VBL del juego lee las órdenes de $414 (AUD2) y $418 (AUD1) en $2170 y
+| $2186 (move.w $41X.w,d0; bmi): se apuntan (-1 = ninguna) y quedan N y Z como con el move.w.
+    .section .text.enganches,"ax"
+    .globl  eng_efecto_aud2, eng_efecto_aud1
+eng_efecto_aud2: jmp eng_efecto_aud2_c  | $2170 move.w $414,d0
+eng_efecto_aud1: jmp eng_efecto_aud1_c  | $2186 move.w $418,d0
+    .section .text
+eng_efecto_aud2_c:
+    move.w  SOMBRA+0x414,%d0
+    move.w  %d0,HW_BASE+0x1DA       | EF.orden[1]
+    rts
+eng_efecto_aud1_c:
+    move.w  SOMBRA+0x418,%d0
+    move.w  %d0,HW_BASE+0x1D8       | EF.orden[0]
+    rts
     .endif

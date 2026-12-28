@@ -36,6 +36,7 @@ import catalogo  # noqa: E402
 import menus  # noqa: E402
 import tienda  # noqa: E402
 import intro  # noqa: E402
+import efectos  # noqa: E402
 
 CFLAGS = ["-m68000", "-O2", "-g", "-fomit-frame-pointer", "-ffreestanding", "-fno-builtin", "-nostdlib",
           "-Wall", "-Wextra", "-std=gnu11", "-ffunction-sections", "-fdata-sections"]
@@ -148,6 +149,9 @@ MUSICA_TASA = 53203424 / 2016
 MUSICA_GANCHOS = [
     ("game", 0x19F9E, bytes.fromhex("48E7F1FE61000058"), "eng_musica_ini", 114),   # movem.l ...,-(sp); bsr $19FFC
     ("game", 0x19FBA, bytes.fromhex("48E70010610000DA"), "eng_musica_fin", 34),    # movem.l a3,-(sp); bsr $1A09A
+    # efectos con el FM (port/efectos.c): las órdenes que la VBL del juego lee de $414 (AUD2) y $418 (AUD1)
+    ("game", 0x2170, bytes.fromhex("30388414"), "eng_efecto_aud2", 12),   # move.w $414.w,d0
+    ("game", 0x2186, bytes.fromhex("30388418"), "eng_efecto_aud1", 12),   # move.w $418.w,d0
 ]
 SALTOS = {"eng_musica_ini", "eng_musica_fin", "eng_inercia"}
 ZIG = ROOT.parent / "deps" / "zig" / "zig.exe"
@@ -352,6 +356,8 @@ def main():
                     help="sin la intro del disco 1 aunque esté assets/intro.bin (el banco de pruebas arranca en el juego)")
     ap.add_argument("--mp3", help="música grabada: el MP3 de la canción (01-Megablast.mp3 de la carpeta music del "
                     "port de PC); ROM de 8 MB")
+    ap.add_argument("--efectos-prueba", action="store_true",
+                    help="con --mp3: sin juego ni música, los 41 efectos uno tras otro cada 2 s (port/efectos.c)")
     ap.add_argument("--bucle", help="con --mp3: HASTA,VUELTA en muestras a 44100 Hz (si no, del ost.txt de su carpeta)")
     ap.add_argument("--ta", type=int, default=5, help="una muestra al DAC cada vez que el temporizador A cuenta N muestras FM "
                     "(5 = 10,6 kHz)")
@@ -395,6 +401,15 @@ def main():
         "ORIGINAL_DESDE": ORIGINAL[0], "ORIGINAL_HASTA": ORIGINAL[1], "CABECERA_RAM": cons["cabecera"],
         "MARCADOR_RAM": cons["marcador"], "ZONA_1P": ZONA_1P, "TIENDA_ROM": cons["rom_base"]["level6"],
     }
+    def traducir(a):                # dirección del Amiga -> la de la consola (variables reubicadas)
+        for desde, hasta, dest in cons["traducir"]:
+            if desde <= a < hasta:
+                return dest + a - desde
+        return a
+    # efectos.c: el registro de efectos de AUD0 ($1B6D0, 36 bytes por canal), la variable con la rutina de órdenes de
+    # sonido de la VBL ($2094) y la del juego ($19FD6, que es código: se ejecuta en la ROM en su dirección, sin
+    # traducir; la tienda pone la suya)
+    consts.update({"EF_REGISTROS": traducir(0x1B6D0), "EF_DESPACHO": traducir(0x2094), "EF_ORDEN_JUEGO": 0x19FD6})
     (obj / "juego.inc").write_text("".join("    .set %s, 0x%X\n" % kv for kv in consts.items()), encoding="ascii")
     (obj / "juego.h").write_text("#pragma once\n" + "".join("#define %s 0x%XUL\n" % kv for kv in consts.items()),
                                  encoding="ascii")
@@ -495,6 +510,11 @@ def main():
         CFLAGS.extend(["-DMUSICA", "-DMUSICA_INI=0x%XUL" % MUSICA_ROM, "-DMUSICA_NIV=0x%XUL" % musica[1],
                        "-DMUSICA_FIN=0x%XUL" % musica[2]])
         asflags.append("-Wa,--defsym,MUSICA=1")
+        et, resumen = efectos.generar(original)
+        print(resumen)
+        t.extend(et)
+        if args.efectos_prueba:
+            CFLAGS.append("-DEFECTOS_PRUEBA")
     t.extend(sonido_tablas(bin_dir, obj, cons, args.ta, obj / "musica_z80.bin" if musica else None))
     # La intro del disco 1 (gen/intro.py), si el importador la ha dejado junto a los demás datos
     intro_arreglos = None

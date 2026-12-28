@@ -41,6 +41,10 @@
 _Static_assert(PAG_INI >= 5 && PAG_FIN <= 15, "la música va en las páginas 5-15 (ROM de 8 MB)");
 
 extern const uint8_t z80_programa[], z80_programa_fin[];
+void efectos_iniciar(void);         // efectos.c
+uint8_t efectos_preparar(uint8_t vbl, uint8_t* buf);
+void efectos_cola(const uint8_t* buf, uint8_t n);
+uint8_t imagen_con_vbl(void);       // controlador.c
 
 // Estado: en el hueco de HW_BASE+$1A0 que usa la Paula imitada de sonido.c (con la música grabada no se usa; el
 // juego no lo toca y empieza a cero), porque la RAM del controlador va justa. arranque.s usa los tres primeros.
@@ -96,6 +100,7 @@ void musica_iniciar(void) {
     Z80_RAM[V_AVISO] = 0;
     Z80_RAM[V_ORDEN] = 0;
     Z80_RAM[V_ACK] = 0;
+    efectos_iniciar();
     for (int k = 0; k < 16; ++k) Z80_RAM[V_TABLA + k] = k < 5 ? (uint8_t)k : 0xFF;
     for (int s = 1; s <= 4; ++s) MAPA(s) = (uint8_t)s;   // el resto del mapa, como al encender (por si acaso)
     for (int s = 5; s <= 7; ++s) {
@@ -116,6 +121,9 @@ void musica_iniciar(void) {
 // orden: 0 parar, 1 desde el principio, 2 desde el bucle.
 static void ordenar(uint8_t orden) {
     if (!musica_listo) return;
+#ifdef EFECTOS_PRUEBA
+    orden = 0;                      // solo los efectos
+#endif
     uint16_t sr = sr_cortar();
     pedir();
     Z80_RAM[V_ORDEN] = orden;
@@ -195,10 +203,14 @@ void musica_soltar(void) {
     musica_seguro = 0;
     sr_poner(sr);
 }
-// Al final de la interrupción de imagen: veto quitado y en el mapa la página que lee el Z80 y la siguiente.
+// Al final de la interrupción de imagen: veto quitado, en el mapa la página que lee el Z80 y la siguiente, y las
+// escrituras al FM de los efectos de esta imagen (efectos.c) a su cola, todo en una sola petición del bus.
 void musica_imagen(void) {
     if (!musica_listo) return;
+    uint8_t buf[2 * 40];
+    uint8_t n = efectos_preparar(imagen_con_vbl(), buf);
     pedir();
+    efectos_cola(buf, n);
     uint8_t b = Z80_RAM[V_BANCO];
     uint8_t k = b >> 4;
     banco_visto = b;
