@@ -605,5 +605,6 @@ void menu_imagen(void) {
         patrones_zoom(p, j);
         M.listo = 1;
     }
+    MUSICA_SOLTAR();                            // las estrellas son trabajo de la CPU (en NTSC acaba en la línea 50)
     estrellas_mover();
 }

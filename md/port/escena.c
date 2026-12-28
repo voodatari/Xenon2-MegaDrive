@@ -1222,6 +1222,7 @@ void escena_imagen(void) {
         estado_spr = 0;
         menu_encender();
     }
+    MUSICA_SOLTAR();                            // los DMA de este vblank están hechos
     if (!vis_on || !nivel) return;
     if (fase < 250) ++fase;
     const int8_t* t = 0;

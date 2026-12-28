@@ -164,6 +164,22 @@ void musica_vedar(void) {
     musica_seguro = 1;
 }
 
+// Tras los DMA del principio del vblank (MUSICA_SOLTAR en escena_imagen, menu_imagen y tienda_imagen): veto quitado.
+// Lo que sigue (estrellas, la VBL del juego, el mando...) no hace DMA. Con el veto hasta el final de la interrupción
+// de imagen (en NTSC, en los menús, la línea 50 de la imagen siguiente) el Z80 se quedaba sin leer la ROM la mitad
+// del tiempo; como copia unas 1,9 veces lo que suena, no le llegaba, y el anillo se vaciaba cada pocas imágenes
+// (silencios de 1 a 6 ms, medidos con un tono puro en lugar de la música). Un DMA de después lo vuelve a poner
+// (musica_vedar).
+void musica_soltar(void) {
+    if (!musica_listo || !(musica_aviso & 1)) return;
+    uint16_t sr = sr_cortar();
+    musica_aviso &= (uint8_t)~1;
+    pedir();
+    Z80_RAM[V_AVISO] = musica_aviso;
+    soltar();
+    musica_seguro = 0;
+    sr_poner(sr);
+}
 // Al final de la interrupción de imagen: veto quitado y en el mapa la página que lee el Z80 y la siguiente.
 void musica_imagen(void) {
     if (!musica_listo) return;

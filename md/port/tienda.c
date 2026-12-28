@@ -611,13 +611,14 @@ void tienda_imagen(void) {
         }
         T.texto_sucio[b] = m;
     }
-    if (!T.pend) return;
+    if (!T.pend) { MUSICA_SOLTAR(); return; }
     uint32_t gasto = 0;
     while (T.icola < T.ncola && gasto < PRESUPUESTO) {
         const Copia* q = &T.cola[T.icola++];
         dma(q->vram, q->src, q->palabras);
         gasto += q->palabras;
     }
+    MUSICA_SOLTAR();
     if (T.icola < T.ncola) return;              // faltan patrones: se sigue viendo la tabla anterior
     T.icola = T.ncola = 0;
     vdp_reg(0x05, base_sat[T.sat_pend] >> 9);

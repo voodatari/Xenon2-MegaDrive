@@ -52,6 +52,10 @@ static inline void vdp_sat_cache(uint16_t sat, uint16_t n) {
 #include "juego.h"
 #define MUSICA_SEGURO (*(volatile uint8_t*)(HW_BASE + 0x1A2))   // musica.c
 void musica_vedar(void);
+void musica_soltar(void);
+#define MUSICA_SOLTAR() musica_soltar()   // tras los DMA del vblank: el Z80 vuelve a leer la ROM
+#else
+#define MUSICA_SOLTAR() ((void)0)
 #endif
 
 // Copia por DMA `words` palabras de la memoria del 68000 a VRAM/CRAM/VSRAM (cmd = CMD_*_DMA).
