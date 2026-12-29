@@ -416,8 +416,8 @@ dib_otro2:
     movea.l pila_escena_fin,%a2
     movea.l -4(%a2),%sp
     jsr     (%a1)
-    movea.l pila_escena_fin,%sp
-    lea     -12(%sp),%sp                | la del juego, la vuelta de dib_lista y a0
+    movea.l pila_escena_fin,%a2         | (de una vez: con sp en la cima, una interrupción pisaría lo guardado)
+    lea     -12(%a2),%sp                | la del juego, la vuelta de dib_lista y a0
     bsr     lista_cargar
     bsr     lista_apuntados
     bra     dib_vuelve
