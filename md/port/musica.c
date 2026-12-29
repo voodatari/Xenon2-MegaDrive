@@ -67,7 +67,8 @@ static inline void pedir(void) {
 }
 static inline void soltar(void) { Z80_BUS = 0; }
 
-static uint8_t siguiente(uint8_t k) { return k == PAG_FIN ? PAG_NIV : (uint8_t)(k + 1); }
+// (las páginas de menos de 5, donde están las voces de la tienda, siempre están en el mapa)
+static uint8_t siguiente(uint8_t k) { return k < 5 ? k : k == PAG_FIN ? PAG_NIV : (uint8_t)(k + 1); }
 
 // Con el bus pedido: que estén en el mapa las páginas a, b y c (las de menos de 5 ya lo están).
 static void mapear(uint8_t a, uint8_t b, uint8_t c) {
@@ -118,8 +119,36 @@ void musica_iniciar(void) {
     sr_poner(sr);
 }
 
-// orden: 0 parar, 1 desde el principio, 2 desde el bucle.
-static void ordenar(uint8_t orden) {
+// Lo que toca el Z80: de ini a fin y luego, sin parar, de vuelta a fin (múltiplos de 256 en la ROM).
+typedef struct { uint32_t ini, vuelta, fin; } Trozo;
+static const Trozo cancion = {MUSICA_INI, MUSICA_NIV, MUSICA_FIN};
+extern const Trozo tienda_muestras[4];                    // tablas.s (gen/efectos.py): cada una acaba en silencio
+
+static inline uint8_t banco_de(uint32_t a) { return (uint8_t)(a >> 15); }
+static inline uint8_t ventana_de(uint32_t a) { return (uint8_t)(0x80 | ((a >> 8) & 0x7F)); }
+
+// (con el bus pedido) Los valores de las instrucciones de musica.s80, en el orden de la tabla del final del programa.
+static void poner_trozo(const Trozo* t) {
+    uint8_t v[8], fb = banco_de(t->fin - 1);
+    v[0] = banco_de(t->ini);
+    v[1] = ventana_de(t->ini);
+    v[2] = banco_de(t->vuelta);
+    v[3] = ventana_de(t->vuelta);
+    v[4] = v[5] = v[6] = fb;
+    v[7] = t->fin & 0x7FFF ? ventana_de(t->fin) : 0;
+    const uint8_t* fin = z80_programa_fin;
+    __asm__("" : "+a"(fin));                       // (que el compilador no crea que se lee fuera de una tabla)
+    const uint8_t* d = fin - 26;
+    for (int i = 0; i < 8; ++i, d += 2) Z80_RAM[d[1] << 8 | d[0]] = v[i];
+    const uint8_t* copia = fin - (t == &cancion ? 4 : 2);   // las muestras de la tienda, a media tasa
+    for (int i = 0; i < 3; ++i, d += 2) {
+        Z80_RAM[d[1] << 8 | d[0]] = copia[0];
+        Z80_RAM[(d[1] << 8 | d[0]) + 1] = copia[1];
+    }
+}
+
+// orden: 0 parar, 1 desde el principio de t, 2 desde el bucle (la canción).
+static void ordenar(uint8_t orden, const Trozo* t) {
     if (!musica_listo) return;
 #ifdef EFECTOS_PRUEBA
     orden = 0;                      // solo los efectos
@@ -128,8 +157,9 @@ static void ordenar(uint8_t orden) {
     pedir();
     Z80_RAM[V_ORDEN] = orden;
     if (orden) {
+        poner_trozo(t);
         uint8_t k = Z80_RAM[V_BANCO] >> 4;                 // la que lee ahora (que no se cambie mientras)
-        uint8_t p = orden == 1 ? PAG_INI : PAG_NIV;
+        uint8_t p = (uint8_t)((orden == 1 ? t->ini : t->vuelta) >> 19);
         mapear(k, p, siguiente(p));
         pendiente = p;
     } else {
@@ -148,7 +178,7 @@ static void ordenar(uint8_t orden) {
 // las paradas del juego no cuentan.
 #define musica_seguir (*(volatile uint8_t*)(HW_BASE + 0x1A5))
 void musica_intro(void) {
-    ordenar(1);
+    ordenar(1, &cancion);
     musica_seguir = 1;
 }
 void musica_inicio(uint32_t vuelta) {
@@ -157,12 +187,17 @@ void musica_inicio(uint32_t vuelta) {
         musica_seguir = 0;
         if (titulo) return;
     }
-    ordenar(titulo ? 1 : 2);
+    ordenar(titulo ? 1 : 2, &cancion);
 }
 void musica_fin(uint32_t vuelta) {
     if (musica_seguir) return;
-    if ((vuelta & 0xFFFFFF) != 0x1A00C) ordenar(0);
+    if ((vuelta & 0xFFFFFF) != 0x1A00C) ordenar(0, 0);
 }
+
+// La tienda no tiene música: sus 4 muestras (las 3 voces del vendedor y la puerta) van al DAC, cada una cortando a la
+// anterior, como en su canal de Paula (AUD0, el único que las toca).
+void musica_muestra(uint8_t n) { ordenar(1, &tienda_muestras[n & 3]); }
+void musica_callar(void) { ordenar(0, 0); }
 
 // Antes de un DMA al VDP (vdp.h, con las interrupciones cortadas): veto puesto y confirmado por el Z80. Tarda como
 // mucho un grupo de 4 muestras y lo que tarde en salir la primera del siguiente: unos 0,3 ms.

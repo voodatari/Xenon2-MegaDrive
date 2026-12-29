@@ -337,6 +337,56 @@ def generar(juego):
     return t, resumen
 
 
+# --------------------------------------------------------------------------------------------- muestras de la tienda
+
+TIENDA_MUESTRAS = 0x650DA + 0xF42 - 0x54E00     # en el módulo 6: 4 muestras (largo.l, tasa.w, datos)
+SILENCIO_TIENDA = 256                           # silencio en el que se queda el DAC al acabar cada una
+# Nivel: en el port de PC un canal de Paula a tope queda a media escala y el MP3 a 0,75; aquí el MP3 va a tope.
+NIVEL_TIENDA = 0.5 / 0.75
+
+
+def tienda_dac(modulo, base6, detras, hasta, tasa, ganancia_db):
+    """Las muestras $80-$83 de la tienda, a 8 bits sin signo a la mitad de la tasa del DAC (musica.s80 repite cada
+    byte: las del juego van de 5 a 8,9 kHz). Las tres voces van en la ROM encima de las muestras del módulo, que con
+    esto no se usan; la de la puerta, detrás de la música (detras, sin pasar de hasta). Devuelve (líneas de
+    tablas.s: tienda_muestras, principio, vuelta y fin de cada una; [(dirección, bytes)]; resumen)."""
+    k = NIVEL_TIENDA * 10 ** (ganancia_db / 20)
+    a, sonidos, seg = TIENDA_MUESTRAS, [], []
+    for _ in range(4):
+        n, hz = int.from_bytes(modulo[a:a + 4], "big"), int.from_bytes(modulo[a + 4:a + 6], "big")
+        x = [v - 256 if v > 127 else v for v in modulo[a + 6:a + 6 + n]]
+        a += 6 + n
+        hz = RELOJ_PAULA / (RELOJ_PSG // hz)
+        paso = hz / (tasa / 2)                              # muestras de Paula por byte (< 1)
+        assert 0 < paso < 1 and n < 0x10000
+        y = bytearray()
+        for i in range(int(n / paso)):                      # Paula mantiene cada muestra: media del tramo
+            p, q = i * paso, (i + 1) * paso
+            j = int(p)
+            v = x[j] if q <= j + 1 or j + 1 >= n else (x[j] * (j + 1 - p) + x[j + 1] * (q - j - 1)) / paso
+            y.append(max(0, min(255, round(128 + v * k))))
+        y.extend(b"\x80" * (-len(y) % 256 + SILENCIO_TIENDA))
+        sonidos.append(bytes(y))
+        seg.append(n / hz)
+    sitio, tope = (base6 + TIENDA_MUESTRAS + 255) & ~255, base6 + a
+    trozos = []
+    for y in sonidos[:3]:
+        trozos.append((sitio, y))
+        sitio += len(y)
+    if sitio > tope:
+        raise SystemExit("tienda: las voces no caben donde estaban sus muestras (sobran %d bytes)" % (sitio - tope))
+    # la página de 512 KB en que acaba la música es la última que pone musica.c en el mapa: la puerta, en la misma
+    fin = detras + len(sonidos[3])
+    if detras % 256 or fin > hasta or (fin - 1) >> 19 != (detras - 1) >> 19:
+        raise SystemExit("tienda: detrás de la música ($%06X) no caben los %d KB del sonido de la puerta" % (
+            detras, len(sonidos[3]) // 1024))
+    trozos.append((detras, sonidos[3]))
+    t = ["    .section .rodata", "    .globl tienda_muestras", "    .even", "tienda_muestras:"]
+    t += ["    .long 0x%X, 0x%X, 0x%X" % (p, p + len(y) - SILENCIO_TIENDA, p + len(y)) for p, y in trozos]
+    return t, trozos, "tienda: muestras de %s s para el DAC (%d KB)" % (
+        " ".join("%.2f" % s for s in seg), sum(map(len, sonidos)) // 1024)
+
+
 # --------------------------------------------------------------------------------------- el original, para comparar
 
 def original(m, k, hz_sal=22050, segundos=2.0):

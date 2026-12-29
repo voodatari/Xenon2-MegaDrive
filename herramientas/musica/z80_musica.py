@@ -15,7 +15,7 @@ Comprueba:
 - la cola de escrituras al FM (efectos): el 68000 deja --fm escrituras en cada imagen y tienen que llegar todas, en
   orden, sin que ninguna muestra vaya a otro registro que el DAC; se dice cuánto tardan.
 
-uso: python -I z80_musica.py [--espera-bus 3] [--segundos 3] [--sjasm RUTA]
+uso: python -I z80_musica.py [--espera-bus 3] [--segundos 3] [--doble] [--sjasm RUTA]
 """
 import argparse
 import math
@@ -34,8 +34,11 @@ FUENTE = ROOT / "md" / "port" / "musica.s80"
 PERIODO_TA = 8 * 1008 / 15          # ciclos del Z80 entre desbordamientos (8 muestras FM)
 
 
-def ensamblar(sjasm, consts):
+def ensamblar(sjasm, consts, doble=False):
     src = FUENTE.read_text(encoding="utf-8")
+    if doble:                           # lo que hace el 68000 con las muestras de la tienda (musica.c, poner_trozo)
+        src, n = re.subn(r"^(P_COP[123]: ld ix,COPIA)\b", r"\g<1>2", src, flags=re.M)
+        assert n == 3
     for k, v in consts.items():
         src, n = re.subn(r"^(%s\s+equ\s+)\S+" % k, r"\g<1>%s" % v, src, flags=re.M)
         assert n == 1, k
@@ -306,6 +309,7 @@ def main():
     ap.add_argument("--veto-largo", type=float, default=0.0,
                     help="segundos de un veto largo a partir de 1 s (el anillo se vacía: silencio y sigue donde iba)")
     ap.add_argument("--fm", type=int, default=12, help="escrituras al FM que deja el 68000 en cada imagen")
+    ap.add_argument("--doble", action="store_true", help="a media tasa: cada byte de la ROM sale dos veces (COPIA2)")
     ap.add_argument("--sjasm", default=str(SJASM))
     args = ap.parse_args()
 
@@ -322,7 +326,7 @@ def main():
         b = (p - 1) >> 15; return b, (0x8000 + ((p - 1) & 0x7FFF) + 1) & 0xFFFF
     consts = {"INI_B": ba(INI)[0], "INI_A": "#%04X" % ba(INI)[1], "NIV_B": ba(NIV)[0], "NIV_A": "#%04X" % ba(NIV)[1],
               "FIN_B": fin_ba(FIN)[0], "FIN_A": "#%04X" % fin_ba(FIN)[1]}
-    prog, simb = ensamblar(args.sjasm, consts)
+    prog, simb = ensamblar(args.sjasm, consts, args.doble)
     ram = bytearray(0x2000)
     ram[:len(prog)] = prog
     VARS = 0x0D00
@@ -422,7 +426,7 @@ def main():
     esperado = []
     p = INI if args.orden == 1 else NIV
     while len(esperado) < len(dac) + 10:
-        esperado.append(rom[p]); p += 1
+        esperado.extend([rom[p]] * (2 if args.doble else 1)); p += 1
         if p == FIN: p = NIV
     # el principio es silencio (#80) hasta que el anillo tiene 8 páginas
     vals = [v for _, v in dac]

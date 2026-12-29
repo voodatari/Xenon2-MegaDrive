@@ -55,7 +55,9 @@ SEGUIR_H equ 7                  ; (una página de margen: los ratos sin escritur
 SILEN_H equ 2                   ; parada (o con veto): silencio hasta tener 2
 
 ; Posiciones en el fichero de la ROM (banco, dirección en la ventana #8000-#FFFF; múltiplos de 256; FIN es la de
-; detrás del último byte, #0000 si acaba con su banco). construir.py cambia estos valores.
+; detrás del último byte, #0000 si acaba con su banco). construir.py cambia estos valores. El 68000 cambia los que están
+; en las instrucciones (tabla fin_programa) con el bus pedido, antes de una orden: así la misma orden toca la música o
+; una muestra de la tienda (musica.c).
 INI_B   equ 80
 INI_A   equ #8000
 NIV_B   equ 80
@@ -301,11 +303,58 @@ COPIA:  exx                     ; 4
         ld a,a                  ; 111   (+ 2 esperas: unos 117)
         MUESTRA3
 
+; Lo mismo a media tasa (las muestras de la tienda, que ocupan así la mitad): 4 bytes de la ventana, cada uno dos veces.
+; El 68000 elige COPIA o COPIA2 cambiando los tres "ld ix,COPIA" de los demás trabajos (P_COP1-3).
+        macro DOBLE             ; 33
+        ld a,(hl)
+        ld (de),a
+        inc e
+        ld (de),a
+        inc e
+        inc l
+        endm
+COPIA2: exx                     ; 4
+        DOBLE                   ; 37
+        exx                     ; 41
+        ld a,0                  ; 48
+        ld a,0                  ; 55
+        nop
+        nop                     ; 63    (+ 1 espera del bus: unos 66)
+        MUESTRA
+        exx                     ; 4
+        DOBLE
+        DOBLE                   ; 70
+        exx                     ; 74
+        jr $+2                  ; 86
+        ld a,0
+        ld a,0
+        ld a,0                  ; 107
+        nop                     ; 111   (+ 2 esperas: unos 117)
+        MUESTRA
+        exx                     ; 4
+        DOBLE                   ; 37
+        ld a,0                  ; 44
+        ld a,0                  ; 51    (+ 1 espera: 54)
+        ld a,l                  ; desde aquí, como COPIA (que llega con 48 + 2 esperas)
+        or a
+        jr z,1F
+        ld a,e
+        or a
+        jr nz,2F
+1:      ld ix,AJUSTE
+2:      exx
+        jr $+2
+        nop
+        nop
+        ld a,a
+        MUESTRA3
+
 ; Fin de una página del anillo y de la ventana (van juntas: las dos avanzan de 8 en 8 desde múltiplos de 256). T2:
 ; d' a la página siguiente del anillo, y si va LLENO_H páginas por delante, a esperar (LLENO, que vuelve a COPIA). T3:
 ; h' a la siguiente de la ventana, y si se acaba el banco o el bucle, CAMBIO (manda sobre LLENO: el anillo se pasa
 ; como mucho una página).
-AJUSTE: ld ix,COPIA             ; 14
+AJUSTE:
+P_COP1: ld ix,COPIA             ; 14
         ld a,3                  ; 64
 1:      dec a
         jr nz,1B
@@ -369,7 +418,7 @@ LLENO:  exx                     ; 4
         and #0F                 ; 23
         cp SEGUIR_H             ; 30
         jp nc,1F                ; 40
-        ld ix,COPIA             ; 54
+P_COP2: ld ix,COPIA             ; 54
         jr 2F                   ; 66
 1:      jr $+2                  ; 52
         ld a,0                  ; 59
@@ -383,21 +432,25 @@ LLENO:  exx                     ; 4
 
 ; Fin del banco (sigue el siguiente desde su principio) o del bucle (sigue en el principio del de los niveles).
 CAMBIO: ld a,(BANCO)            ; 13
+P_FINB1:
         cp FIN_B                ; 20
         jp z,1F                 ; 30
         ld a,#80                ; 37
         jp 2F                   ; 47
-1:      ld a,NIV_A>>8           ; 37
+1:
+P_NIVA: ld a,NIV_A>>8           ; 37
         jp 2F                   ; 47
 2:      ld (DEST_H),a           ; 60
         ld a,a                  ; 64
         MUESTRA
         ld a,(BANCO)            ; 13
+P_FINB2:
         cp FIN_B                ; 20
         jp z,1F                 ; 30
         inc a                   ; 34
         jp 2F                   ; 44
-1:      ld a,NIV_B              ; 37
+1:
+P_NIVB: ld a,NIV_B              ; 37
         jp 2F                   ; 47
 2:      ld (BANCO),a            ; 57-60
         ld ix,BANCO_A           ; 71-74
@@ -471,14 +524,15 @@ BANCO_B:
         ld h,a                  ; 38
         ld l,0                  ; 45
         exx                     ; 49
-        ld ix,COPIA             ; 63
+P_COP3: ld ix,COPIA             ; 63
         ld a,a                  ; 67
         MUESTRA
         ld a,(BANCO)            ; 13    TOPE: página en que acaba este banco
+P_FINB3:
         cp FIN_B                ; 20
         ld a,0                  ; 27
         jp nz,1F                ; 37
-        ld a,FIN_A>>8           ; 44
+P_FINA: ld a,FIN_A>>8           ; 44
 1:      ld (TOPE),a             ; 50-57
         ld a,3                  ; 100-107
 2:      dec a
@@ -619,9 +673,18 @@ T_AVISO:
 7:      MUESTRA3
 
 ; Orden del 68000 (a = el AVISO nuevo, se conserva). Parar: silencio tras lo que quede en el anillo (78 ms como mucho).
-; Tocar: cambio de banco al principio pedido; la música sigue tras el silencio que haya por delante (unos 20 ms).
+; Tocar: cambio de banco al principio pedido. En los dos casos, de lo que hay en el anillo por delante solo quedan
+; entre una y dos páginas (10-20 ms): lo nuevo se escribe detrás.
 orden:  push af
         push hl
+        ld a,h
+        add a,2
+        and #0F
+        or #10
+        exx
+        ld d,a
+        ld e,0
+        exx
         ld a,(ORDEN)
         or a
         jr nz,1F
@@ -629,9 +692,9 @@ orden:  push af
         jr 3F
 1:      dec a
         jr nz,2F
-        ld a,INI_B
+P_INIB: ld a,INI_B
         ld (BANCO),a
-        ld hl,INI_A
+P_INIA: ld hl,INI_A             ; (múltiplo de 256: solo cambia el byte alto)
         jr 4F
 2:      ld a,NIV_B
         ld (BANCO),a
@@ -650,4 +713,6 @@ orden:  push af
         pop af
         ret
 
+        dw P_INIB+1,P_INIA+2,P_NIVB+1,P_NIVA+1,P_FINB1+1,P_FINB2+1,P_FINB3+1,P_FINA+1   ; lo que cambia musica.c
+        dw P_COP1+2,P_COP2+2,P_COP3+2,COPIA,COPIA2
 fin_programa:                   ; (construir.py comprueba que acaba antes de VARS)

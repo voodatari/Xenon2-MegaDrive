@@ -6,8 +6,9 @@
 //
 // - Órdenes: los enganches de la VBL del juego en $2170 y $2186 (enganches.s) apuntan lo que lee de $414 (AUD2) y
 //   $418 (AUD1). AUD1 va al canal FM 1 y AUD2 al 2. El efecto se corta cuando el registro del controlador del juego
-//   para ese canal se apaga (fin, otra orden, o effects_off al reaparecer la nave). Con el controlador de la tienda
-//   (otro, con sus muestras) no se hace nada.
+//   para ese canal se apaga (fin, otra orden, o effects_off al reaparecer la nave). La tienda trae su copia del
+//   controlador con los mismos efectos sintéticos ($00-$16): valen los mismos guiones, que acaban solos o con otra
+//   orden; sus muestras ($80-$83, siempre en AUD0) van al DAC en lugar de la música (musica.c), que ahí no suena.
 // - FM: el Z80 tiene el YM2612 (las muestras de la música van a su DAC), así que el 68000 deja las escrituras en una
 //   cola de su RAM (FMCOLA, musica.s80) en la misma petición del bus que musica_imagen, una vez por imagen.
 // - Ruido: el PSG lo escribe el 68000 directamente. El canal de ruido con la tasa del tono 3 (que así queda mudo), para
@@ -45,6 +46,7 @@ typedef struct {
     uint8_t n_esc;                  // 56
     uint8_t prueba_sig;             // 57: (EFECTOS_PRUEBA) efecto siguiente
     uint16_t prueba_imagen;         // 58
+    uint8_t callar_todo;            // 60: la tienda ha parado su sonido
 } Efectos;
 // En los huecos de HW_BASE que la Paula imitada de sonido.c no usa con la música grabada (musica.c usa $1A0-$1AF). La
 // RAM del controlador está llena: nada en .bss.
@@ -55,6 +57,19 @@ _Static_assert(__builtin_offsetof(Efectos, orden) == 40, "enganches.s: eng_efect
 extern const uint8_t efectos_instrumentos[];        // tablas.s (gen/efectos.py): 32 bytes cada uno
 extern const uint8_t* const efectos_guiones[];      // por orden ($00-$91), 0 = ninguno
 #define N_ORDENES 0x92
+
+void musica_muestra(uint8_t n);     // musica.c
+void musica_callar(void);
+
+// El controlador de la tienda (enganches.s): su rutina de órdenes ($647A6; las de $414 y $418 ya las apuntan los
+// enganches de la VBL) y la de parar ($6478A).
+void tienda_orden(uint32_t d0) {
+    if ((d0 & 0xFF) >= 0x80 && (d0 & 0x7F) < 4) musica_muestra((uint8_t)(d0 & 3));
+}
+void tienda_callar(void) {
+    EF.callar_todo = 1;
+    musica_callar();
+}
 
 static void fm(uint8_t reg, uint8_t val) {
     uint8_t n = EF.n_esc;
@@ -176,6 +191,7 @@ void efectos_iniciar(void) {
     EF.ruido_n = 0xFFFF;
     EF.ruido_at = 15;
     EF.n_esc = 0;
+    EF.callar_todo = 0;
     EF.prueba_sig = 0;
     EF.prueba_imagen = 0;
     PSG = 0x9F; PSG = 0xBF; PSG = 0xDF; PSG = 0xFF;   // PSG callado
@@ -205,8 +221,14 @@ uint8_t efectos_preparar(uint8_t vbl, uint8_t* buf) {
     if (im % 120 == 100) callar(1);
     uint8_t juego = 1;
 #else
-    // el controlador del juego, no el de la tienda ($2094 apunta a su sound_command)
-    uint8_t juego = *(volatile uint32_t*)EF_DESPACHO == EF_ORDEN_JUEGO;
+    // qué controlador manda: $2094 apunta a la rutina de órdenes del juego o a la de la tienda
+    uint32_t despacho = *(volatile uint32_t*)EF_DESPACHO & 0xFFFFFF;
+    uint8_t juego = despacho == EF_ORDEN_JUEGO, tienda = despacho == TIENDA_ROM + 0x647A6 - 0x54E00;
+    if (EF.callar_todo) {
+        EF.callar_todo = 0;
+        callar(0);
+        callar(1);
+    }
 #endif
     if (vbl) for (int c = 0; c < 2; ++c) {
         int16_t o = EF.orden[c];
@@ -217,6 +239,12 @@ uint8_t efectos_preparar(uint8_t vbl, uint8_t* buf) {
             nueva = 1;
         }
 #ifndef EFECTOS_PRUEBA
+        else if (tienda) {
+            if (o >= 0 && o < 0x17) {
+                empezar(c, (uint8_t)o);
+                nueva = 1;
+            }
+        }
         // el controlador del juego ha acabado con el efecto (registro de AUD1/AUD2 de 36 bytes, +26: activo)
         else if (EF.voz[c].guion && (!juego || !*(volatile uint8_t*)(EF_REGISTROS + 36 * (c + 1) + 26)))
             callar(c);

@@ -153,7 +153,13 @@ MUSICA_GANCHOS = [
     ("game", 0x2170, bytes.fromhex("30388414"), "eng_efecto_aud2", 12),   # move.w $414.w,d0
     ("game", 0x2186, bytes.fromhex("30388418"), "eng_efecto_aud1", 12),   # move.w $418.w,d0
 ]
-SALTOS = {"eng_musica_ini", "eng_musica_fin", "eng_inercia"}
+# La tienda y su controlador de sonido: $647A6 órdenes, $6478A parar (musica.c, efectos.c) y $6477C cada VBL (nada)
+MUSICA_GANCHOS += [
+    ("level6", 0x647A6, bytes.fromhex("48E7F1FE6100021A"), "eng_tienda_orden", 34),
+    ("level6", 0x6478A, bytes.fromhex("48E700106100003E"), "eng_tienda_callar", 34),
+]
+MUSICA_PARCHES = [("level6", 0x6477C, bytes.fromhex("48E7F1FE"), bytes.fromhex("4E754E71"))]   # rts
+SALTOS = {"eng_musica_ini", "eng_musica_fin", "eng_inercia", "eng_tienda_orden", "eng_tienda_callar"}
 ZIG = ROOT.parent / "deps" / "zig" / "zig.exe"
 
 ENV = dict(os.environ)
@@ -253,7 +259,7 @@ def intro_velocidad(f):
 
 def musica_generar(mp3, bucle, bin_dir, out, obj):
     """Pasa el MP3 a bytes del DAC y ensambla port/musica.s80 con sus posiciones. Devuelve (bytes de la música,
-    posición del bucle y del final en la ROM)."""
+    posición del bucle y del final en la ROM, ganancia en dB)."""
     exe = out.parent / "herramientas" / "mp3_dac.exe"
     fuente = ROOT / "herramientas" / "musica" / "mp3_dac.c"
     if not exe.exists() or exe.stat().st_mtime < fuente.stat().st_mtime:
@@ -298,7 +304,7 @@ def musica_generar(mp3, bucle, bin_dir, out, obj):
     z80 = (obj / "musica_z80.bin").read_bytes()
     if len(z80) > 0x0D00:
         raise SystemExit("port/musica.s80: el programa (%d bytes) pisa sus variables (#0D00)" % len(z80))
-    return datos, niv, fin
+    return datos, niv, fin, info["ganancia_db"]
 
 
 def run(cmd):
@@ -513,6 +519,11 @@ def main():
         et, resumen = efectos.generar(original)
         print(resumen)
         t.extend(et)
+        base6 = cons["rom_base"]["level6"]
+        et, tienda_dac, resumen = efectos.tienda_dac(juego[base6:base6 + 126976], base6, musica[2], 8 << 20,
+                                                     MUSICA_TASA, musica[3])
+        print(resumen)
+        t.extend(et)
         if args.efectos_prueba:
             CFLAGS.append("-DEFECTOS_PRUEBA")
     t.extend(sonido_tablas(bin_dir, obj, cons, args.ta, obj / "musica_z80.bin" if musica else None))
@@ -567,7 +578,7 @@ def main():
         fin = max(fin, end)
     # Parches
     jmp = bytes([0x4E, 0xF9]) + sym["cargador"].to_bytes(4, "big")
-    parches = [("game", 0x921A, bytes(juego[0x921A:0x9220]), jmp)] + PARCHES
+    parches = [("game", 0x921A, bytes(juego[0x921A:0x9220]), jmp)] + PARCHES + (MUSICA_PARCHES if musica else [])
     def resolver(antes):            # bytes con una dirección reubicada: HW + desplazamiento, CAB = cabecera
         if not isinstance(antes, tuple):
             return antes
@@ -628,6 +639,9 @@ def main():
                 len(rom), MUSICA_ROM))
         rom.extend(b"\xFF" * (MUSICA_ROM - len(rom)))
         rom.extend(musica[0])
+        for a, y in tienda_dac:                     # muestras de la tienda (gen/efectos.py)
+            rom.extend(b"\xFF" * (a + len(y) - len(rom)))
+            rom[a:a + len(y)] = y
         rom[0x100:0x110] = b"SEGA SSF        "     # mapa de Sega (más de 4 MB): así lo activan emuladores y flashcarts
     tam = 1 << max(17, (len(rom) - 1).bit_length())   # potencia de 2 (los cartuchos y emuladores lo prefieren)
     rom.extend(b"\xFF" * (tam - len(rom)))

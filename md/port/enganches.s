@@ -733,6 +733,8 @@ eng_tienda_negro_c:
     addq.l  #8,%sp
     movem.l (%sp)+,%d0-%d1/%a0-%a1
 .ifdef TIENDA_CORTA
+    mulu.w  #160,%d0                    | a1 queda en la línea de después (la persiana del panel va detrás)
+    adda.l  %d0,%a1
     rts
 .endif
     jmp     T6+0x553F2
@@ -861,6 +863,21 @@ eng_musica_fin_c:
 eng_efecto_aud2: jmp eng_efecto_aud2_c  | $2170 move.w $414,d0
 eng_efecto_aud1: jmp eng_efecto_aud1_c  | $2186 move.w $418,d0
     .section .text
+| La tienda ($647A6 órdenes, $6478A parar; construir.py los cambia por saltos aquí, y la rutina de cada VBL, $6477C, por
+| un rts): sus muestras van al DAC (musica.c), así que de su controlador de Paula no se hace nada.
+    .globl  eng_tienda_orden_c, eng_tienda_callar_c
+eng_tienda_orden_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    move.l  %d0,-(%sp)
+    jsr     tienda_orden
+    addq.l  #4,%sp
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    rts
+eng_tienda_callar_c:
+    movem.l %d0-%d1/%a0-%a1,-(%sp)
+    jsr     tienda_callar
+    movem.l (%sp)+,%d0-%d1/%a0-%a1
+    rts
 eng_efecto_aud2_c:
     move.w  SOMBRA+0x414,%d0
     move.w  %d0,HW_BASE+0x1DA       | EF.orden[1]
