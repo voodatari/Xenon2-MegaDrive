@@ -73,6 +73,20 @@ Mismas partidas y mismos dos modos que el punto de partida.
 - Frente al punto de partida (modo fijo), los niveles 3, 4 y 5 pasan de 7,0 / 10,9 / 6,6 % a 3,9 / 6,0 / 2,9 %.
 - La simulación esperaba 8 / 3 / 11 % en esos niveles (prudente 13 / 5 / 17); medido en "Real": 10 / 8 / 9 %.
 
+## Resultados tras la fase 4
+
+| Partida | nivel1 | nivel2 | nivel3 | nivel4 | nivel5 | jefe1 | jefe4 | aval.1 | aval.2 | aval.4 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Fija | 0,0 | 0,7 | 2,8 | 5,1 | 2,2 | 6,1 | 3,0 | 41,4 (70 pasos) | 2,3 | 3,1 |
+| Real | 0,0 | 0,0 | 5,1 | 6,9 | 1,6 | 6,6 | 8,6 | 3,8 | 2,8 | 4,4 |
+
+- Trabajo medio por paso frente a la fase 3: 11-20K ciclos menos en los niveles 3, 4 y 5, los jefes y la avalancha 1.
+  Con 130 objetos o más, 13-35K menos (nivel 4: 521K → 501K): bastante menos de lo que se esperaba de esta fase.
+- Las cifras "Fija" bailan unas décimas entre ROM casi iguales (el nivel 4, de 4,8 a 5,7 en las versiones de prueba).
+- Comprobado: memoria del juego idéntica en las diez partidas; `--exacto`, igual que antes; en Genesis Plus GX (3.1,
+  4.1.B y 5.1, 36 capturas), 34 idénticas a las de la fase 3 y 2 con diferencias solo en algunas filas; ningún sprite
+  perdido por falta de sitio en la VRAM. Sin probar: partida a dos y consola real.
+
 ## Fases
 
 Cada una se comprueba antes de seguir: misma memoria del juego paso a paso, capturas idénticas, imágenes perdidas
@@ -103,9 +117,15 @@ medidas.
    Ahorraría la mayor parte de los ~1 100 ciclos por llamada, pero son tablas de ~0,5 MB (solo los tramos vistos) y en
    la zona fija del cartucho quedan ~88 KB y ~60 KB al final. Salidas: meterlas en huecos de gráficos en formato Amiga
    que el catálogo ya no usa (el banco puede demostrar que nadie los lee) o ponerlas en un banco del mapa de Sega.
-4. **Del objeto al sprite, sin listas intermedias**: hoy se apunta cada objeto (~230 ciclos) y después `objetos_lista`
-   (730-960 ciclos cada uno). El 99 % dibuja una sola pieza, y solo 34-46 de los 75-119 que se dibujan por paso se ven
-   en pantalla: descartar antes los de fuera.
+4. **Del objeto al sprite en una pasada** (hecho). El bucle de dibujo (`$3606`) lo hace el controlador (`objetos.s`,
+   `eng_dibujo_c`): recorre las cinco listas y hace el sprite en el momento, sin apuntar el objeto ni llamar a su rutina
+   (el 95 % usa `$128E`, `$E12`, que salta ahí, o `$3130`/`$E48`, que no dibujan nada). La lista del VDP se enlaza al
+   revés para conservar el orden y, si se llena, da la vuelta y quedan los de encima. Unos 430 ciclos si el objeto sigue
+   con el mismo dibujo; el doble si cambia (un 38 % en el nivel 3), que es donde se queda ahora el tiempo.
+   De paso, la interpolación falla menos: antes, si desaparecían más de 8 objetos seguidos, los demás no encontraban su
+   pareja y se quedaban quietos un paso; ahora el cursor se recoloca al empezar cada lista.
+   Probado y descartado: buscar en los huecos los patrones que pierden su sitio en el índice (tres claves en dos
+   posiciones); cuesta lo mismo que ahorra.
 5. **Pulir**: caja del objeto, bucles de las listas, escrituras por filas.
 6. **Repartir los picos**: patrones subidos antes de que hagan falta (buscar VRAM libre llega a 293K en un paso),
    mapa por partes (`mapa_presentar` hasta 282K), llegada del jefe 1 (~1,03M).
@@ -132,7 +152,7 @@ estimación) y 2 000 ciclos por imagen para los efectos.
 
 ## Riesgos y pendientes
 
-- La fase 4 es la reescritura mayor y la que más fallos gráficos puede dar. La fase 3 depende del sitio en la ROM.
+- La RAM del controlador está casi llena (con `--contador`, 6 bytes libres). La fase 3 depende del sitio en la ROM.
 - Las partidas están grabadas a 50 Hz: a velocidad de consola el juego se separa de la grabación (lo que se mide es la
   carga, no la misma partida).
 - El banco no emula el coste del Z80 leyendo la música; la medida real es en consola, que sigue pendiente.
