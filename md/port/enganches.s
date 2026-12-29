@@ -55,7 +55,204 @@ eng_tienda_vaciar: jmp eng_tienda_vaciar_c  | $55198 movea.l $406,a0: pantalla v
 eng_rayo_bajo: jmp eng_rayo_bajo_c      | $56A5E movea.l $406,a1: cuerpo del rayo de los enemigos del nivel 5
     .globl  eng_estrellas
 eng_estrellas: jmp eng_estrellas_c      | $2346 movea.l $406,a1: estrellas de un punto
+    .globl  eng_sucesos, eng_formaciones
+eng_sucesos: jmp eng_sucesos_c          | $3554 movea.l [$54E38],a1: las tablas de sucesos
+eng_formaciones: jmp eng_formaciones_c  | $362E lea $43C.w,a0: el bucle de las formaciones
 
+| ---- trabajo del juego que se hace aquí de otra forma, con el mismo resultado (md/PLAN-FLUIDEZ.md) ------------
+| $3554: las dos tablas de sucesos del nivel se recorren enteras en cada paso. Solo puede saltar un suceso si el scroll
+| ha bajado desde la última vez ($CD0 < $CD2); si no, el original recorría la primera sin hacer nada y volvía. Aquí se
+| vuelve sin recorrerla (d2 y a1 quedan distintos: el bucle principal no los usa).
+    .section .text
+    .globl  eng_sucesos_c, eng_formaciones_c
+eng_sucesos_c:
+    move.w  SOMBRA+0xCD2,%d0
+    move.w  SOMBRA+0xCD0,%d1
+    cmp.w   %d0,%d1
+    blt.s   1f
+.ifdef DEPURAR
+    bsr     cobro_sucesos
+.endif
+    addq.l  #4,%sp                      | sin la vuelta a $355A: a quien llamó a $3554
+    rts
+1:  movea.l CABECERA_RAM+0x38,%a1       | lo que se quitó (movea.l [$54E38],a1)
+    rts
+
+.ifdef DEPURAR
+| Lo que tardaba el original (menos el movea.l del principio, que ya cobra el gancho): los dos move.w, la tabla entera
+| (48 por entrada si $CD2 <= y, 60 si no; 18 el final), cmp + bge y rts = 72 + la tabla. d0 = $CD2.
+cobro_sucesos:
+    movem.l %d2/%d7/%a1,-(%sp)
+    movea.l CABECERA_RAM+0x38,%a1
+    moveq   #72,%d7
+1:  move.w  (%a1),%d2
+    bmi.s   3f
+    addi.w  #48,%d7
+    cmp.w   %d2,%d0
+    ble.s   2f
+    addi.w  #12,%d7
+2:  lea     14(%a1),%a1
+    bra.s   1b
+3:  move.w  %d7,0xA1FF08
+    movem.l (%sp)+,%d2/%d7/%a1
+    rts
+.endif
+
+| $362E: las 8 formaciones de $43C (4 bytes: identificador en +0). La que no tiene ningún miembro (+$44 de un objeto de
+| la lista $B4C) se borra. El original recorre la lista una vez por formación hasta su primer miembro; aquí, con 3 o más,
+| una sola pasada que compara cada objeto con las 8 (el identificador encontrado se pone a 0) y, para las que no
+| aparecen, la búsqueda del original (si dos huecos tuvieran el mismo, así también salen).
+eng_formaciones_c:
+.ifdef DEPURAR
+    bsr     cobro_formaciones
+.endif
+    addq.l  #4,%sp                      | se hace todo aquí y se vuelve como en $3654
+    movem.l %d2-%d7/%a2-%a3,-(%sp)
+    lea     SOMBRA+0x43C,%a0
+    moveq   #0,%d0                      | formaciones activas
+    .irp k, 0, 4, 8, 12, 16, 20, 24, 28
+    tst.w   \k(%a0)
+    beq.s   1f
+    addq.w  #1,%d0
+1:
+    .endr
+    cmpi.w  #3,%d0
+    blo.w   50f                         | 0, 1 o 2: como el original
+    move.w  (%a0),%d2
+    move.w  4(%a0),%d3
+    move.w  8(%a0),%d4
+    move.w  12(%a0),%d5
+    move.w  16(%a0),%d6
+    move.w  20(%a0),%d7
+    movea.w 24(%a0),%a2
+    movea.w 28(%a0),%a3
+    movea.l SOMBRA+0xB4C,%a1
+10: tst.w   (%a1)
+    beq.w   30f
+    move.w  68(%a1),%d1
+    beq.s   12f
+    cmp.w   %d2,%d1
+    beq.s   22f
+    cmp.w   %d3,%d1
+    beq.s   23f
+    cmp.w   %d4,%d1
+    beq.s   24f
+    cmp.w   %d5,%d1
+    beq.s   25f
+    cmp.w   %d6,%d1
+    beq.s   26f
+    cmp.w   %d7,%d1
+    beq.s   27f
+    cmp.w   %a2,%d1
+    beq.s   28f
+    cmp.w   %a3,%d1
+    beq.s   29f
+12: movea.l 18(%a1),%a1
+    bra.s   10b
+22: moveq   #0,%d2
+    bra.s   21f
+23: moveq   #0,%d3
+    bra.s   21f
+24: moveq   #0,%d4
+    bra.s   21f
+25: moveq   #0,%d5
+    bra.s   21f
+26: moveq   #0,%d6
+    bra.s   21f
+27: moveq   #0,%d7
+    bra.s   21f
+28: suba.l  %a2,%a2
+    bra.s   21f
+29: suba.l  %a3,%a3
+21: subq.w  #1,%d0                      | todas encontradas: no hay que seguir
+    bne.s   12b
+    bra.w   60f
+| las que quedan (registro distinto de 0): se buscan como el original y, si no hay miembro, se borran
+30: .irp r, %d2, %d3, %d4, %d5, %d6, %d7
+    move.w  \r,%d1
+    .ifc    \r, %d2
+    moveq   #0,%d0
+    .else
+    addq.w  #4,%d0
+    .endif
+    tst.w   %d1
+    beq.s   31f
+    bsr     formacion_buscar
+31:
+    .endr
+    move.w  %a2,%d1
+    moveq   #24,%d0
+    tst.w   %d1
+    beq.s   32f
+    bsr     formacion_buscar
+32: move.w  %a3,%d1
+    moveq   #28,%d0
+    tst.w   %d1
+    beq.s   60f
+    bsr     formacion_buscar
+    bra.s   60f
+| 0, 1 o 2 activas: hueco a hueco
+50: moveq   #0,%d0
+51: move.w  0(%a0,%d0.w),%d1
+    beq.s   52f
+    bsr     formacion_buscar
+52: addq.w  #4,%d0
+    cmpi.w  #32,%d0
+    bne.s   51b
+60: movem.l (%sp)+,%d2-%d7/%a2-%a3
+    moveq   #-1,%d0                     | como el dbf del original
+    rts
+
+| d1 = identificador, d0 = su hueco (desplazamiento desde a0): si ningún objeto de $B4C lo tiene, se borra. Toca a1.
+formacion_buscar:
+    movea.l SOMBRA+0xB4C,%a1
+1:  tst.w   (%a1)
+    beq.s   2f
+    cmp.w   68(%a1),%d1
+    beq.s   3f
+    movea.l 18(%a1),%a1
+    bra.s   1b
+2:  clr.w   0(%a0,%d0.w)
+3:  rts
+
+.ifdef DEPURAR
+| Lo que tardaba el original (menos el lea del principio): moveq 4, por hueco 36 si está vacío; si no, 32 + 62 por
+| objeto sin coincidencia + 56 al encontrarlo o 48 al acabar la lista; el último dbf 4 más y el rts 16.
+cobro_formaciones:
+    movem.l %d0-%d2/%d7/%a0-%a1,-(%sp)
+    lea     SOMBRA+0x43C,%a0
+    moveq   #24,%d7
+    moveq   #7,%d0
+1:  move.w  (%a0),%d1
+    bne.s   2f
+    addi.l  #36,%d7
+    bra.s   6f
+2:  addi.l  #32,%d7
+    movea.l SOMBRA+0xB4C,%a1
+3:  tst.w   (%a1)
+    bne.s   4f
+    addi.l  #48,%d7
+    bra.s   6f
+4:  cmp.w   68(%a1),%d1
+    bne.s   5f
+    addi.l  #56,%d7
+    bra.s   6f
+5:  addi.l  #62,%d7
+    movea.l 18(%a1),%a1
+    bra.s   3b
+6:  addq.l  #4,%a0
+    dbf     %d0,1b
+7:  cmpi.l  #60000,%d7                  | el puerto es de 16 bits: en trozos
+    bls.s   8f
+    move.w  #60000,0xA1FF08
+    subi.l  #60000,%d7
+    bra.s   7b
+8:  move.w  %d7,0xA1FF08
+    movem.l (%sp)+,%d0-%d2/%d7/%a0-%a1
+    rts
+.endif
+
+    .section .text.enganches,"ax"
 | Los enganches que más se llaman tienen aquí su código (sin el jmp del trampolín).
 | Objeto que dibuja (para seguir sus gráficos de un paso al siguiente al interpolar).
 eng_objeto:                             | $3672 movea.l 6(a0),a1: el bucle de dibujo llama al objeto a0

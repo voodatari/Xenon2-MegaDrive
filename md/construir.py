@@ -107,6 +107,9 @@ GANCHOS = [
     ("game", 0x6EA4, bytes.fromhex("43f9") + ZONA_1P.to_bytes(4, "big"), "eng_cambia_mapa", 12),  # lea $3BCAC,a1
     # bucle del movimiento en curva ($9740): lo mismo en la mitad de ciclos (es lo que más gasta con muchos enemigos)
     ("game", 0x9762, bytes.fromhex("45f9000098f6"), "eng_curva", 12),   # lea $98F6,a2
+    # trabajo del juego hecho de otra forma con el mismo resultado (enganches.s, md/PLAN-FLUIDEZ.md); no con --exacto
+    ("game", 0x3554, ("2279", "CAB", 0x38), "eng_sucesos", 20),      # movea.l [$54E38],a1: las tablas de sucesos
+    ("game", 0x362E, bytes.fromhex("41F8843C"), "eng_formaciones", 8),  # lea $43C.w,a0: las formaciones
     # bucle de un punto contra las cajas de la lista $B4C ($30DE): lo mismo sin el movem.w de cada registro
     ("game", 0x30F6, bytes.fromhex("4ca900f00036"), "eng_colision", 32),   # movem.w $36(a1),d4-d7
     # pantallas fuera del juego (port/menu.c): lo que dibujan sus rutinas se lleva a planos y sprites
@@ -646,7 +649,7 @@ def main():
     if not args.exacto and not args.depurar:
         enganchar = [ESTRELLAS_ENTERO if g[3] == "eng_estrellas" else g for g in enganchar]
     for mod, amiga, antes, tramp, coste in enganchar:
-        if args.exacto and (tramp == "eng_ocio" or tramp.startswith("eng_dmacon")):
+        if args.exacto and (tramp in ("eng_ocio", "eng_sucesos", "eng_formaciones") or tramp.startswith("eng_dmacon")):
             continue                        # sin sonido: con estos enganches el juego se separa del Amiga en el banco
         if antes is None:                   # bsr.w a la rutina BSR_DESTINO[tramp]: se comprueba el desplazamiento
             a = cons["rom_base"][mod] + amiga - 0x54E00
