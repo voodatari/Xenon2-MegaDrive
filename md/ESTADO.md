@@ -1,4 +1,4 @@
-# Estado de la ROM de Mega Drive (2026-12-28)
+# Estado de la ROM de Mega Drive (2026-12-29)
 
 ## Qué hay
 
@@ -6,6 +6,12 @@ La ROM arranca, carga los niveles y se juega de principio a fin con el código d
 en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un controlador propio (`md/port/`):
 
 - **Fondo**: capa lejana en el plano B y mapa de tiles en el plano A, con scroll vertical por hardware.
+- **Decorado cargado por filas** (`graficos.py`, `mapa_escribir_fila`): las celdas de 8×8 de filas del mapa que nunca
+  se ven juntas comparten sitio en la VRAM y se suben al entrar su fila: 147-432 sitios en vez de 345-752. Lo que se
+  gana es para los patrones de los sprites: en la partida del nivel 4 se perdían 935 (faltaban trozos de la nave) y
+  ahora 0. Las filas se comparan palabra a palabra y solo se escriben los tiles que cambian.
+- **Dos jugadores** (`escena_cambia_mapa`): el mapa del que espera se guarda como la lista de tiles que ha cambiado, y
+  el resto de esos 12 000 bytes es la zona de trabajo de las escenas. Mirado en el banco; en Genesis Plus GX, no.
 - **Objetos** (nave, enemigos, disparos, jefes): sprites del VDP. Los patrones se convierten al construir la ROM
   (catálogo por nivel) y se suben a la VRAM por DMA en el vblank cuando hacen falta. Los bloques de tiles de los
   objetos grandes van al plano A.
@@ -42,6 +48,9 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   secuencia igual que la del port de PC; la primera parte acaba a los 21,1 s (21,0 en el PC); pasos de 5 imágenes (6
   de vez en cuando, por el 1,185×) y de 1 en las letras; tono puro en lugar de la música: sin saltos en toda la intro
   ni al pasar al título.
+- **Menús en 320×224** (`gen/menus.py`): texto, logotipo, récords y tienda centrados. Las letras de 16×22 y el
+  logotipo llevan 16 tonos intermedios repartidos en las líneas de paleta 1-3.
+- **Sin carteles de carga**: no salen LOADING ni RELOADING.
 - **Título, menús, récords y fin de partida** (`menu.c`): logotipo, letras de 16×22, zoom y estrellas con planos y
   sprites. Planos, tabla de sprites y celdas van en dos juegos de la VRAM y se cambia de juego al principio del vblank
   siguiente, con todo subido. Así no parpadean los zooms: antes el trabajo del vblank acababa dentro de la imagen,
@@ -101,14 +110,14 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   - en partida (Genesis Plus GX, 2300 imágenes disparando): 0 escrituras perdidas, sin saturar (pico 9579 de 32767);
   - la música con la cola: el banco del Z80 (`z80_musica.py --fm N`) da 0,44 % de muestras desplazadas con 6
     escrituras por imagen y 0,62 % con 12 (0,02 % sin efectos). Latencia de una escritura: mediana 5,6 ms, p90 15 ms.
-  - Con el controlador de la tienda (otro, con sus muestras) no suena nada todavía.
+  - En la tienda, las voces y la puerta salen por el DAC y los demás efectos por el FM.
 - **Emuladores**: arranca y suena en BlastEm, Genesis Plus GX y Picodrive. Antes los dos últimos se quedaban en
   negro: el programa del Z80 se copiaba con el Z80 en reset y esas escrituras se pierden (en la consola real también).
   Ahora se suelta el reset, se pide el bus, se copia y se vuelve a reiniciar.
 - **Tienda** (`tienda.c`, generador `gen/tienda.py`): el módulo de la tienda corre sin cambios; unos enganches miran
   lo que dibuja. El fondo fijo va al plano B y las bocas son parches de su mapa. Las casillas, el ruido, las
   persianas, el cursor y los objetos son sprites (los tapados por algo opaco se quitan). El texto y el dinero van en
-  celdas propias. Comparada con el Amiga en la partida `shop`, sale igual. Hay dos diferencias que no son del port:
+  celdas propias. Va al ritmo del original (3,6 imágenes por paso) y las persianas se mueven en cada imagen. Comparada con el Amiga en la partida `shop`, sale igual. Hay dos diferencias que no son del port:
   - La consola llega a la tienda 2 pasos antes (tiempo de carga). Por eso la cara coincide con 6 imágenes de
     desfase; el interior de las casillas coincide imagen a imagen.
   - En el modo Amiga del banco, los costados de la rejilla salen negros y las dos pantallas parpadean al abrirse.
@@ -156,45 +165,34 @@ Pasos que no caben en 3 imágenes (niveles 3-5, imágenes 1200-5500):
 
 | Nivel | 3 | 4 | 5 |
 |---|---|---|---|
-| Antes (56144cd) | 70,5 % | 56,4 % | 63,9 % |
-| Ahora | 51,3 % | 39,8 % | 24,4 % |
-| Controlador por paso, antes → ahora | 357K → 290K | 356K → 288K | 328K → 260K |
+| 56144cd | 70,5 % | 56,4 % | 63,9 % |
+| Estrellas en ensamblador | 51,3 % | 39,8 % | 24,4 % |
+| 83dc1a8 (decorado por filas) | 20,0 % | 27,6 % | 14,0 % |
+| 77c9ed0 (objetos que heredan su sprite) | 13,7 % | 24,1 % | 12,2 % |
+| De ellos, más de 4 imágenes | 0,0 % | 4,8 % | 0,9 % |
 
-Lo ganado son las estrellas de un punto del juego: su bucle en C llamaba a `__divsi3`, `__modsi3` y `__clzsi2` en
-cada estrella; ahora es ensamblador (`estrellas.s`) con una tabla para dividir entre 160. En el nivel 3 el juego
-gasta ~157K por paso (su propia lógica, sin un punto caliente claro: listas de objetos y cajas) y el controlador
-~290K: lista de sprites ~97K, preparar la escena ~30K, cajas ~35K y curvas ~21K (lógica del juego hecha nativa),
-interpolar los sprites ~20K, caché de patrones ~15K. La media del nivel 3 queda en ~448K, justo por debajo del
-límite, así que la mitad de los pasos todavía dura 4 imágenes cuando hay muchos enemigos. Lo siguiente con más
-margen: la lista de sprites (~1300 ciclos por objeto).
+La media queda en 344 000-357 000 ciclos por paso; fallan los pasos con más enemigos. En los 310 más cargados del nivel
+4: lista de objetos 78 000 (antes 103 000), cajas 80 000 y curvas 44 000 (lógica del juego hecha nativa; unos 15 000 de
+las dos son la cuenta de la ROM de depuración, que en la normal no está), lista `$3600` del juego 30 000, interpolar
+20 000, mapa 16 000, subir patrones 15 000.
 
+Alternativa descartada por el usuario: frenar la interpolación cuando un paso llega tarde.
+
+- **Pila de las escenas**: tenía 512 bytes y se usan hasta 636, así que pisaba la cola de DMA de debajo (en
+  `level4_flood` destrozaba el decorado). Ahora 768. La ROM de depuración la rellena con `$5AA5` para medir lo usado.
 - **Tiles animados del plano A** (`mapa_marcar_dinamicas`): si un tile de la caché se volvía a subir desde otra fila
   o desde un objeto, la fila que seguía apuntando al hueco viejo dejaba de protegerlo y el hueco pasaba a un sprite:
   bloques de 16×16 con patrones de otro gráfico (torretas del nivel 5). Ahora cada presentación lee la entrada del
   plano A en la VRAM y reescribe la fila si no coincide. Medido en el banco, nivel 5: las 15 imágenes con bloques
   rotos de 423 salen bien; nivel 3 idéntico.
 
-### Lo que cuesta el sonido fuera de las partidas
-
-Imitar Paula cuesta unos 27 000 ciclos por imagen (el 18 % del 68000). Se mezcla mientras el juego espera la imagen
-siguiente, así que donde el juego tiene tiempo libre no se nota. En las escenas que ya iban justas, se ralentizan.
-Imágenes por cambio de pantalla, de media (banco con `--cobrar-drv`, partidas `attract`, `menu_2p`, `shop5` y
-`ending`):
-
-| Escena | Sin sonido | Con sonido |
-|---|---|---|
-| Presentación (`$89F6`) | 5,0 | 9,0 |
-| Menú y rótulos (`$841E`) | 3,3 | 4,7 |
-| Tienda 2 (`$132D38`) | 6,7 | 8,4 |
-| Final (`$1311F8`) | 4,7 | 5,4 |
-| Partida | 3,0 | 3,0 |
-
 ## Qué falta
 
-- Sonido: decidir qué hacer con la ralentización de la presentación, el menú y la tienda (bajar la frecuencia,
-  acelerar esas escenas o rehacer la música en FM), y los efectos de la tienda con la música grabada.
+- Pasos que llegan tarde: ver la tabla de arriba.
+- Pantalla de juego de 224 líneas: evaluada, sin hacer. El controlador pide poco; lo largo es revisar las 100-150
+  constantes del juego que dependen de la línea 191.
 - Zoom de los textos: compartir las celdas de las letras entre los dos juegos de planos (la pantalla nueva empieza
   en el zoom que ya tiene subido la que se ve), para quitar la subida de 2 KB fuera del vblank al publicar.
 - Intro sin `--mp3`: va a la velocidad del Amiga y sin música (su motor de Paula no está enganchado).
-- Objetos detrás del decorado (`$1438`), modo de dos jugadores (lista de sprites simple, menos sitio).
+- Objetos detrás del decorado (`$1438`).
 - Generador de la ROM en el PC del jugador a partir de su ADF, y pruebas en BlastEm y en consola real.
