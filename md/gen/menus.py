@@ -67,6 +67,55 @@ def sprite_celdas(img, cw, ch):
     return b"".join(celda(img, 8 * c, 8 * r) for c in range(cw) for r in range(ch))
 
 
+# --- degradado suave ---
+# El juego pinta los dos degradados de las letras (y del logotipo) con cinco colores de dos filas cada uno. Como en el
+# port de PC, la segunda fila de cada pareja lleva el color a medio camino del siguiente. Los pasos ya son de un nivel
+# de los 8 de la consola, así que ese color no existe: se alternan dos cuya media es justo él y con casi el mismo
+# brillo (del color p de arriba y el q de abajo: rojo y azul de q con el verde de p, y al revés), que se nota mucho
+# menos que alternar p y q. Son 16 colores más: salen de las líneas de paleta 1-3, que los menús no usaban; cada celda
+# lleva la suya. Solo lo que está quieto y entero (planos): lo reducido sigue como en el juego.
+CADENAS = ((4, 5, 6, 8, 7), (12, 13, 15, 3, 2))
+PARES = [(a, b) for c in CADENAS for a, b in zip(c, c[1:])]
+MEDIO = 16      # tinta 16 + 2k + fase: pareja k; fase 0 = rojo y azul de abajo y verde de arriba, 1 = al revés
+# Tintas de las líneas 1-3 (elegidas para que quepan las de todas las celdas).
+LINEAS = (
+    (0, 4, 5, 6, 7, 8, 9, 10, 11, 16, 17, 18, 19, 20, 21, 23),
+    (0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 15, 22, 23, 26, 27),
+    (0, 1, 2, 3, 4, 7, 8, 10, 11, 12, 13, 15, 28, 29, 30, 31),
+)
+
+
+def suavizar(img):
+    out = [list(f) for f in img]
+    for y in range(1, len(img) - 1):
+        for x, v in enumerate(img[y]):
+            if v and img[y - 1][x] == v and (v, img[y + 1][x]) in PARES:
+                out[y][x] = MEDIO + 2 * PARES.index((v, img[y + 1][x])) + ((x + y // 2) & 1)
+    return out
+
+
+def tinta_ab(t):
+    """Un color a medias que no cabe: el de arriba o el de abajo, alternados."""
+    return t if t < MEDIO else PARES[(t - MEDIO) // 2][t & 1]
+
+
+def celda_linea(img, x0, y0):
+    """(patrón, línea de paleta) de la celda, en la línea donde más tintas suyas haya."""
+    px = [[img[y][x] if y < len(img) and x < len(img[y]) else 0 for x in range(x0, x0 + 8)] for y in range(y0, y0 + 8)]
+    if not any(map(any, px)):
+        return bytes(32), 0
+    mejor = None
+    for n, lin in enumerate(LINEAS):
+        ab = [[t if t in lin else tinta_ab(t) for t in f] for f in px]
+        if all(t in lin for f in ab for t in f):
+            falta = sum(t != u for f, g in zip(px, ab) for t, u in zip(f, g))
+            if mejor is None or falta < mejor[0]:
+                mejor = falta, n + 1, [[lin.index(t) for t in f] for f in ab]
+    if mejor is None:                               # ninguna: la del juego
+        return celda([[tinta_ab(t) for t in f] for f in px], 0, 0), 0
+    return celda(mejor[2], 0, 0), mejor[1]
+
+
 def logo_imagen(m, z):
     """La pantalla (200 filas de 320) con el logotipo con zoom z (16 = entero), como la dejan $8092 / $7DE2."""
     pant = [[0] * 320 for _ in range(200)]
@@ -92,20 +141,22 @@ def logo_planos(m):
     out = []
     for z in range(1, 17):
         pant = logo_imagen(m, z)
-        usadas = [(r, c) for r in range(25) for c in range(40) if any(celda(pant, 8 * c, 8 * r))]
+        if z == 16:
+            pant = suavizar(pant)
+        usadas = [(r, c) for r in range(25) for c in range(40) if any(map(any, (f[8 * c:8 * c + 8] for f in pant[8 * r:8 * r + 8])))]
         r0, r1 = min(r for r, _ in usadas), max(r for r, _ in usadas) + 1
         c0, c1 = min(c for _, c in usadas), max(c for _, c in usadas) + 1
         unicas, indice, entradas = [], {}, []
         for r in range(r0, r1):
             for c in range(c0, c1):
-                t = celda(pant, 8 * c, 8 * r)
+                t, lin = celda_linea(pant, 8 * c, 8 * r) if z == 16 else (celda(pant, 8 * c, 8 * r), 0)
                 if not any(t):
                     entradas.append(0)
                     continue
                 if t not in indice:
                     indice[t] = len(unicas)
                     unicas.append(t)
-                entradas.append(indice[t] + 1)
+                entradas.append(lin << 13 | (indice[t] + 1))
         out.append((unicas, r0, r1 - r0, c0, c1 - c0, entradas))
     return out
 
@@ -129,6 +180,9 @@ def generar(m, carpeta):
     n22, n16 = len(t22), len(t16)
     datos = {}
     datos["menu_letras22"] = b"".join(sprite_celdas(letra22(m, g), 2, 3) for g in range(n22))
+    # las mismas para los planos, con el degradado suave: cada celda con su línea de paleta
+    suaves = [celda_linea(suavizar(letra22(m, g)), 8 * c, 8 * r) for g in range(n22) for c in range(2) for r in range(3)]
+    datos["menu_letras22s"] = b"".join(t for t, _ in suaves)
     datos["menu_letras16"] = b"".join(sprite_celdas(letra16(m, g), 2, 2) for g in range(n16))
     datos["menu_puntos"] = b"".join(celda([[c]], 0, 0) for c in range(1, 16))
     # letras reducidas: por zoom, cw x ch celdas por letra
@@ -158,7 +212,7 @@ def generar(m, carpeta):
     t = ["    .section .rodata", "    .even",
          "    .globl menu_letras22, menu_letras16, menu_puntos, menu_zoom, menu_zoom_info, menu_logo_celdas",
          "    .globl menu_logo_entradas, menu_logo_info, menu_mapa22, menu_mapa16, menu_color_estrella",
-         "    .globl menu_cuentas", "menu_cuentas:", "    .word %d, %d" % (n22, n16)]
+         "    .globl menu_cuentas, menu_letras22s, menu_linea22, menu_paletas", "menu_cuentas:", "    .word %d, %d" % (n22, n16)]
     t.append("menu_zoom_info:")         # por zoom 1-15: desplazamiento (largo), ancho y alto en celdas
     for off, cw, ch in zinfo:
         t.append("    .long 0x%X" % off)
@@ -170,6 +224,12 @@ def generar(m, carpeta):
         t.append("%s:" % nombre)         # carácter -> letra + 1 (0 = no está)
         mp = mapa(tb)
         t.extend("    .byte %s" % ", ".join(str(v) for v in mp[i:i + 16]) for i in range(0, 256, 16))
+    t.append("menu_linea22:")            # línea de paleta de cada celda de menu_letras22s
+    t.extend("    .byte %s" % ", ".join(str(n) for _, n in suaves[i:i + 6]) for i in range(0, len(suaves), 6))
+    t.append("menu_paletas:")            # líneas 1-3: colores del juego de donde salen rojo y azul (<< 4) y verde
+    for lin in LINEAS:
+        rv = [(v, v) if v < MEDIO else PARES[(v - MEDIO) // 2][::1 if v & 1 else -1] for v in lin]
+        t.append("    .byte %s" % ", ".join(str(a << 4 | b) for a, b in rv))
     t.append("menu_color_estrella:")
     t.append("    .byte %s" % ", ".join(str(m[COLOR_ESTRELLA + i]) for i in range(8)))
     for k in datos:

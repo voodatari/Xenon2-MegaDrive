@@ -30,7 +30,7 @@
 
 typedef struct __attribute__((packed, aligned(2))) { uint32_t off; uint8_t cw, ch; } ZoomInfo;
 typedef struct { uint16_t celda0, n, ent0, fila, filas, col, cols; } LogoInfo;
-extern const uint8_t menu_letras22[], menu_letras16[], menu_puntos[], menu_zoom[], menu_logo_celdas[];
+extern const uint8_t menu_letras22[], menu_letras22s[], menu_linea22[], menu_letras16[], menu_puntos[], menu_zoom[], menu_logo_celdas[];
 extern const uint16_t menu_logo_entradas[], menu_cuentas[2];
 extern const ZoomInfo menu_zoom_info[15];
 extern const LogoInfo menu_logo_info[16];
@@ -40,6 +40,9 @@ extern const uint8_t menu_mapa22[256], menu_mapa16[256], menu_color_estrella[8];
 #define C22 1                                   // letras de 16x22: 6 celdas cada una (41)
 #define C16 (C22 + 41 * 6)                      // letras de 16x16: 4 celdas (38)
 #define CPUNTO (C16 + 38 * 4)                   // un píxel de color 1-15
+// Las letras de 16x22 de los planos (menu_letras22s: degradado suave) van en los huecos detrás de los planos del segundo
+// juego: 21 en $9000 y el resto en $B000.
+#define C22S(g) ((g) < 21 ? 0x480 + (g) * 6 : 0x580 + ((g) - 21) * 6)
 #define LOGO_MAX 160                            // celdas del logotipo más grande (148: gen/menus.py)
 #define ZOOM_MAX 120                            // letras reducidas: 20 x hasta 6 celdas
 #define CLOGO(j) (416 + (j) * LOGO_MAX)         // logotipo del juego j
@@ -394,6 +397,8 @@ static void entrar(void) {
     vdp_reg(0x12, 0x00);                        // sin ventana
     vram_cero(0, 8);
     dma(C22 * 32, menu_letras22, (uint32_t)menu_cuentas[0] * 6 * 16);
+    dma(C22S(0) * 32, menu_letras22s, 21 * 6 * 16);
+    dma((uint16_t)(C22S(21) * 32), menu_letras22s + 21 * 6 * 32, (uint32_t)(menu_cuentas[0] - 21) * 6 * 16);
     dma(C16 * 32, menu_letras16, (uint32_t)menu_cuentas[1] * 4 * 16);
     dma(CPUNTO * 32, menu_puntos, 15 * 16);
     for (int j = 0; j < 2; ++j) {
@@ -455,7 +460,9 @@ void menu_juego(void) {
 typedef struct { int8_t vs; uint8_t libre[32]; } Plano;
 
 static inline uint16_t entrada_letra(const Linea* l, int g, int col, int fila) {
-    return (uint16_t)(0x8000 | (l->letra ? C16 + g * 4 + col * 2 + fila : C22 + g * 6 + col * 3 + fila));
+    if (l->letra) return (uint16_t)(0x8000 | (C16 + g * 4 + col * 2 + fila));
+    int c = col * 3 + fila;
+    return (uint16_t)(0x8000 | menu_linea22[g * 6 + c] << 13 | (C22S(g) + c));
 }
 
 // Plano (0 A, 1 B) de cada línea entera (2 = sprites) y fila de celdas de arriba.
@@ -526,7 +533,7 @@ static void escribir_planos(const Pantalla* p, int j) {
                     if (r >= li->fila && r < li->fila + li->filas) {
                         const uint16_t* s = menu_logo_entradas + li->ent0 + (r - li->fila) * li->cols;
                         for (int c = 0; c < li->cols; ++c)
-                            if (s[c]) e[li->col + c] = (uint16_t)(0x8000 | (CLOGO(j) - 1 + s[c]));
+                            if (s[c]) e[li->col + c] = (uint16_t)(0x8000 + CLOGO(j) - 1 + s[c]);   // (con su paleta)
                     }
                 }
                 for (int i = 0; i < p->nl; ++i) {

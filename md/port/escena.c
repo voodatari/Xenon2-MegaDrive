@@ -1254,10 +1254,11 @@ void escena_soltar(void) {
 
 // ---- paleta ---------------------------------------------------------------------------------------------------
 // Línea 0 = la del Amiga; líneas 1-3 = igual con el índice trio[k-1] cambiado por COLOR00 (negro opaco).
+extern const uint8_t menu_paletas[48];
 static uint16_t paleta_antes[16];
 static const uint8_t* paleta_trio = (const uint8_t*)1;
 void escena_paleta(const volatile uint16_t* color) {
-    const uint8_t* trio = nivel ? nivel->trio : tienda_activa ? tienda_trio : 0;
+    const uint8_t* trio = menu_activo ? menu_paletas : nivel ? nivel->trio : tienda_activa ? tienda_trio : 0;
     int cambio = paleta_trio != trio;
     for (int i = 0; i < 16; ++i) {
         uint16_t a = color[i];
@@ -1267,6 +1268,14 @@ void escena_paleta(const volatile uint16_t* color) {
     paleta_trio = trio;
     uint16_t c0 = 0;
     VDP_CTRL32 = CMD_CRAM_W(0);
+    if (trio == menu_paletas) {                 // menús: líneas 1-3 con los colores a medias del degradado (gen/menus.py)
+        for (int16_t i = -16; i < 48; ++i) {
+            uint8_t v = i < 0 ? (uint8_t)((i + 16) * 0x11) : menu_paletas[i];
+            uint16_t p = paleta_antes[v >> 4], q = paleta_antes[v & 15];   // rojo y azul de p, verde de q
+            VDP_DATA = (uint16_t)(((p & 0xE) << 8) | (q & 0xE0) | ((p >> 8) & 0xE));
+        }
+        return;
+    }
     for (int16_t k = 0; k < 4; ++k) {
         int16_t z = k && trio ? trio[k - 1] : -1;
         for (int16_t i = 0; i < 16; ++i) {
