@@ -69,6 +69,7 @@ typedef struct {
 
 #define FOTO_FILAS 13
 #define SPR_MAX 80
+#define ESTRELLAS 48
 #define COLA_MAX 48
 #define PILA_PALABRAS 256
 #define MAXD 64                // un objeto que salta más que esto entre dos pasos no se interpola
@@ -87,6 +88,8 @@ typedef struct {
     Spr spr[SPR_MAX];
     Copia cola[COLA_MAX];
     uint16_t pila[PILA_PALABRAS];
+    struct { int32_t vel, y; } estrella[ESTRELLAS];   // 16.16: líneas por imagen; y del sprite (128-319)
+    int16_t estrella_v, estrella_desde;
     Bob bobs[];
 } Zona;
 #define ZONA_1P_TAM 12000
@@ -176,7 +179,6 @@ static void escena_reiniciar(Escena* e) {
 static inline uint16_t fila_suma(uint32_t s) { return (uint16_t)(s ^ (s >> 16)); }
 #define SUMA_PASO(s, v) ((s) = ((s) << 1 | (s) >> 31) + (v))
 
-static void estrellas_apuntar(const Escena* e);
 static const uint16_t* mapa_fila(const Escena* e, uint16_t m, uint16_t* suma);
 void bob_apuntar(uint32_t gfx, int32_t x, int32_t y);
 uint8_t estrellas_hay;                          // $233A pintó estrellas en el paso (enganche de $2346)
@@ -211,60 +213,6 @@ void escena_empezar(void) {
         }
         e->foto = 1;
     }
-    if (estrellas_hay) {
-        estrellas_hay = 0;
-        estrellas_apuntar(e);
-    }
-}
-
-// ---- estrellas de un punto ($233A) -------------------------------------------------------------------------------
-// El juego mueve 48 estrellas ($22DA; registros de 6 bytes en $42FDC: +0 desplazamiento en la pantalla, +2 su bit en
-// la palabra) y las pinta en la pantalla oculta después del fondo y antes de los objetos del paso siguiente, solo
-// donde el fondo es negro: las 12 primeras en el color 4, luego 5, 6 y 7. Aquí se mira lo mismo en la capa lejana y
-// en los tiles del mapa de la escena y las que se ven se apuntan como objetos de un punto (los primeros: quedan debajo
-// de los objetos), cada una con su id para interpolarla.
-static const uint16_t estrella_grafico[4][9] = {
-    {0, 0, 1, 0, 0x0000, 0x0000, 0x8000, 0x0000, 0x8000},
-    {0, 0, 1, 0, 0x8000, 0x0000, 0x8000, 0x0000, 0x8000},
-    {0, 0, 1, 0, 0x0000, 0x8000, 0x8000, 0x0000, 0x8000},
-    {0, 0, 1, 0, 0x8000, 0x8000, 0x8000, 0x0000, 0x8000},
-};
-
-// Color del fondo en (x, y) de la escena: capa lejana (2 planos) y encima el tile del mapa (opaco o con máscara). Lo
-// que vale para todo el paso se calcula una vez (fondo_preparar): por estrella costaba unos 1200 ciclos.
-typedef struct {
-    const volatile uint8_t* lej;                // capa lejana (0 = no hay)
-    int16_t lej_fila;
-    const uint8_t* mapa;                        // mapa de trabajo (0 = este paso no lo dibuja)
-    const uint16_t* foto;                       // foto de las filas m0.. (0 = no vale: el mapa de trabajo)
-    uint32_t tiles;                             // patrones de los tiles
-    uint16_t m0, fino;                          // fila del mapa de arriba y sus píxeles por encima
-} Fondo;
-static void fondo_preparar(const Escena* e, Fondo* f) {
-    f->lej = e->lejana_img ? (const volatile uint8_t*)e->lejana_img : 0;
-    f->lej_fila = (int16_t)e->lejana_fila;
-    f->mapa = (const uint8_t*)e->mapa;
-    f->foto = e->mapa && e->foto && vale(e) ? zona->foto : 0;
-    f->tiles = e->mapa ? CAB32(8) & 0xFFFFFF : 0;
-    f->m0 = (uint16_t)(e->mapa_desp / 40);
-    f->fino = e->mapa_fino;
-}
-_Static_assert(__builtin_offsetof(Fondo, lej_fila) == 4 && __builtin_offsetof(Fondo, mapa) == 6 &&
-               __builtin_offsetof(Fondo, foto) == 10 && __builtin_offsetof(Fondo, tiles) == 14 &&
-               __builtin_offsetof(Fondo, m0) == 18 && __builtin_offsetof(Fondo, fino) == 20 && FOTO_FILAS == 13,
-               "estrellas.s lee Fondo así");
-
-// El bucle de las 48 estrellas y el color del fondo en cada una, en estrellas.s (en C costaba unos 800 ciclos por
-// estrella): el tile del mapa (opaco, o con máscara y su bit puesto) decide; si no, la capa lejana (2 planos).
-void estrellas_bucle(const Fondo* fd, const volatile uint16_t* r, const uint16_t* graficos);
-
-static void estrellas_apuntar(const Escena* e) {
-    const volatile uint16_t* r = (const volatile uint16_t*)(*(const uint32_t*)0x2342 & 0xFFFFFF);   // lea $42FDC
-    uint32_t antes = objeto_actual;
-    Fondo fd;
-    fondo_preparar(e, &fd);
-    estrellas_bucle(&fd, r, estrella_grafico[0]);
-    objeto_actual = antes;
 }
 
 // Las 20 palabras de la fila m del mapa tal como estaban al dibujar el paso (0 = fuera de la foto) y su suma.
@@ -412,6 +360,8 @@ static void dma_vram(uint16_t vram, const void* src, uint32_t palabras) {
 }
 
 static void marcador_nivel(void);
+static void estrellas_nivel(void);
+static void estrellas_zona(void);
 static void objetos_nivel(uint16_t libre);
 static int tile_hueco(int16_t tid, uint16_t* e);
 static uint16_t mapa_dinamicas;                 // filas del plano A (por su hueco 0-15) con tiles de la caché
@@ -425,7 +375,8 @@ typedef struct {
     uint8_t n;                 // sprites
     uint8_t hay_lej, hay_map;
     int8_t lej_d, map_d;       // el de la anterior, menos este
-    uint8_t ncola;
+    uint8_t ncola : 7;
+    uint8_t estrellas : 1;     // las lleva (el juego las ha pintado en el paso)
 } Vista;
 static Vista pub, vis;
 // 0: nada; 1: el hilo del juego llena una lista (escena_lista, al empezar la espera de $202E); 3: lista nueva en pub,
@@ -449,6 +400,7 @@ static void nivel_cargar(const Nivel* n) {
     VDP_DATA32 = 0;
     VDP_DATA32 = 0;
     marcador_nivel();
+    estrellas_nivel();
     if (n) {
         dma_vram(LEJANA_CELDA * 32, n->lej_celdas, (uint32_t)n->lej_n * 16);
         tiles_celda = (uint16_t)(LEJANA_CELDA + n->lej_n);
@@ -503,6 +455,7 @@ static void zona_elegir(void) {
         }
     }
     pila_escena_fin = z ? z->pila + PILA_PALABRAS : 0;
+    if (z) estrellas_zona();
     vdp_soltar(sr);
 }
 
@@ -513,7 +466,7 @@ static void lejana_escribir_fila(int q, int c) {
     VDP_CTRL32 = CMD_VRAM_W(VRAM_PLANE_B + q * 128);
     for (int x = 0; x < 40; ++x) {
         uint16_t e = t[x];
-        VDP_DATA = e ? (uint16_t)(e + (LEJANA_CELDA - 1)) : 0;
+        VDP_DATA = e ? (uint16_t)(e + (0x8000 + LEJANA_CELDA - 1)) : 0;
     }
     lejana_fila_en[q] = (uint8_t)c;
 }
@@ -558,6 +511,7 @@ static void lejana_presentar(int v) {
 
 static void mapa_escribir_fila(int slot, const uint16_t* w, uint16_t m, uint16_t suma) {
     int dinamica = 0;
+    uint16_t base = (uint16_t)(0x8000 + tiles_celda - 1);
     for (int mitad = 0; mitad < 2; ++mitad) {
         VDP_CTRL32 = CMD_VRAM_W(VRAM_PLANE_A + (slot * 2 + mitad) * 128);
         for (int x = 0; x < 20; ++x) {
@@ -568,8 +522,8 @@ static void mapa_escribir_fila(int slot, const uint16_t* w, uint16_t m, uint16_t
                 uint16_t i = nivel->til_directa[k];
                 if (i && tiles_celda) {
                     const uint16_t* l = nivel->til_lista + (i - 1) * 4 + mitad * 2;
-                    e0 = l[0] ? (uint16_t)(l[0] + tiles_celda - 1) : 0;
-                    e1 = l[1] ? (uint16_t)(l[1] + tiles_celda - 1) : 0;
+                    e0 = l[0] ? (uint16_t)(l[0] + base) : 0;
+                    e1 = l[1] ? (uint16_t)(l[1] + base) : 0;
                 } else {
                     // tile que no está en el mapa inicial (el juego lo escribe al animar): de la caché de patrones
                     uint16_t e[4];
@@ -730,7 +684,7 @@ static void marcador_nivel(void) {
 
 // ---- objetos: patrones en la VRAM -----------------------------------------------------------------------------
 // Cada objeto es una o varias bandas de hasta 32 líneas; cada banda, un sprite del VDP (hasta 4x4 celdas) con
-// prioridad baja: encima de los dos planos y debajo del marcador. Los bloques de tiles de los objetos dan un sprite de
+// prioridad alta: encima de los dos planos (el marcador, ver las estrellas). Los bloques de tiles de los objetos dan un sprite de
 // 2x2 celdas por tile. Los patrones se copian del catálogo de la ROM (o se convierten, si no están) la primera vez
 // que hacen falta a una caché en la VRAM libre, que se reparte en unidades de 4 celdas: cada sprite toma las unidades
 // seguidas que necesita. Un índice por dispersión da el hueco de cada (gráfico, banda, modo). Las unidades usadas en
@@ -870,7 +824,7 @@ static uint8_t banda_subir(const Fuente* f, int modo, int y0, int y1, int ancho_
         }
     }
     uint16_t sr = vdp_tomar();
-    VDP_CTRL32 = CMD_VRAM_W(celda * 32);
+    VDP_CTRL32 = CMD_VRAM_W((uint16_t)(celda * 32));
     for (int c = 0; c < ancho_c; ++c)
         for (int r = 0; r < alto_c; ++r)
             for (int i = 0; i < 8; ++i) {
@@ -946,7 +900,7 @@ static int hueco_subir(uint32_t k, uint8_t h, const Fuente* f, int modo, int y0,
     hueco_clave[j] = k;
     hueco_u0[j] = (uint8_t)u;
     hueco_nu[j] = (uint8_t)nu;
-    hueco_celda[j] = (uint16_t)(zona_celda[z] + 4 * (u - zona_u0[z]));
+    hueco_celda[j] = (uint16_t)(0x8000 | (zona_celda[z] + 4 * (u - zona_u0[z])));   // (con la prioridad alta)
     hueco_usar((uint8_t)j);
     ++dbg_conversiones;                         // (mapa_marcar_dinamicas mira si cambia)
     const uint32_t* c = catalogo_buscar(k);
@@ -992,6 +946,82 @@ static int tile_hueco(int16_t tid, uint16_t* e) {
     uint16_t a = (uint16_t)(hueco_linea[j] << 13 | hueco_celda[j]);
     e[0] = a; e[1] = (uint16_t)(a + 1); e[2] = (uint16_t)(a + 2); e[3] = (uint16_t)(a + 3);
     return 1;
+}
+
+// ---- estrellas de un punto ($233A) -------------------------------------------------------------------------------
+// El juego mueve 48 estrellas ($22DA): solo bajan o suben, la i a [$CD8] * (1 + i / 48) líneas por paso, con vuelta en
+// 192; y las pinta donde el fondo es negro, las 12 primeras en el color 4, luego 5, 6 y 7. Aquí eso lo hace el VDP:
+// los dos planos y los objetos van con prioridad alta y las estrellas, sprites de un punto con prioridad baja, solo se
+// ven donde los planos son transparentes. Ocupan los sprites 32-79, los que dejen libres los objetos (los de la tabla
+// que pisan se vuelven a escribir); avanzan en cada imagen, así que solo se escribe su y, y el juego no las toca
+// ($233A vuelve sin hacer nada). Con los objetos en prioridad alta, dos sprites al principio de la lista tapan los
+// demás en las líneas del marcador (uno en x = 0 detrás de otro con x distinta de 0).
+#define ESTRELLA_CELDA (0xD280 / 32)            // 4 celdas detrás de la tabla de sprites
+#define ESTRELLA_SPR (SPR_MAX - ESTRELLAS)      // la k está en el sprite 79 - k
+uint8_t estrellas_hay;                          // $233A en este paso (enganches.s)
+#define estrellas_v zona->estrella_v            // [$CD8] con el que se calcularon las velocidades
+#define estrellas_desde zona->estrella_desde    // primer sprite de la tabla que sigue siendo una estrella
+void estrellas_avanzar(void* p, int n);
+
+// Orden: 4 tandas de 12 con todas las velocidades, para que falten repartidas si los objetos piden su sitio.
+static inline int estrella_i(int s) {
+    int k = SPR_MAX - 1 - s, g = 0;
+    while (k >= 12) { k -= 12; ++g; }
+    return g + 4 * k;
+}
+static void estrellas_nivel(void) {
+    static const uint32_t punto[4] = {0x40000000, 0x50000000, 0x60000000, 0x70000000};
+    VDP_CTRL32 = CMD_VRAM_W(ESTRELLA_CELDA * 32);
+    for (int c = 0; c < 4; ++c)
+        for (int l = 0; l < 8; ++l) VDP_DATA32 = l ? 0 : punto[c];
+    if (zona) estrellas_desde = SPR_MAX;
+}
+// Sitios al azar, siempre los mismos (16 bits, periodo máximo).
+static inline uint16_t azar(uint16_t r) { return (uint16_t)(r & 1 ? (r >> 1) ^ 0xB400 : r >> 1); }
+static void estrellas_zona(void) {
+    uint16_t r = 0xACE1;
+    for (int k = 0; k < ESTRELLAS; ++k) {
+        for (int i = 0; i < 5; ++i) r = azar(r);
+        uint16_t y = r & 0xFF;
+        zona->estrella[k].y = (int32_t)(128 + (y < 192 ? y : y - 96)) << 16;
+        zona->estrella[k].vel = 0;
+    }
+    estrellas_v = 0;
+    estrellas_desde = SPR_MAX;
+}
+// Velocidades del paso (hilo del juego): 5/18 de paso por imagen (6/18 en PAL).
+static void estrellas_velocidad(int16_t v) {
+    if (v == estrellas_v) return;
+    estrellas_v = v;
+    int pal = *(volatile uint8_t*)0xA10001 & 0x40;
+    int32_t b = (int32_t)v * (int16_t)(pal ? 21845 : 18204), u = (int32_t)v * (int16_t)(pal ? 455 : 379);
+    int32_t w[ESTRELLAS];
+    for (int i = 0; i < ESTRELLAS; ++i, b += u) w[i] = b;
+    for (int s = ESTRELLA_SPR; s < SPR_MAX; ++s) zona->estrella[s - ESTRELLA_SPR].vel = w[estrella_i(s)];
+}
+// Primer sprite de las estrellas con n de los objetos.
+static inline int estrellas_primera(int n) { return n > ESTRELLA_SPR ? n : ESTRELLA_SPR; }
+// Al enseñar una escena: vuelven a su sitio las que pisaron los objetos de antes.
+static void estrellas_reponer(int n) {
+    int s0 = estrellas_primera(n), s1 = estrellas_desde;
+    estrellas_desde = (int16_t)s0;
+    if (s0 >= s1) return;
+    VDP_CTRL32 = CMD_VRAM_W(VRAM_SPRITES + s0 * 8);
+    for (int s = s0; s < s1; ++s) {
+        uint16_t x = (uint16_t)((uint32_t)(uint16_t)(s * 0x9E37u) * 320 >> 16);   // (repartidas a lo ancho)
+        VDP_DATA = (uint16_t)(zona->estrella[s - ESTRELLA_SPR].y >> 16);
+        VDP_DATA = (uint16_t)(s + 1 < SPR_MAX ? s + 1 : 0);
+        VDP_DATA = (uint16_t)(ESTRELLA_CELDA + (estrella_i(s) >= 24 ? estrella_i(s) >= 36 ? 3 : 2 : estrella_i(s) >= 12));
+        VDP_DATA = (uint16_t)(x + 128);
+    }
+}
+static void estrellas_imagen(int n) {
+    int s0 = estrellas_primera(n);
+    if (s0 >= SPR_MAX || !zona->estrella[0].vel) return;
+    vdp_reg(0x0F, 8);
+    VDP_CTRL32 = CMD_VRAM_W(VRAM_SPRITES + s0 * 8);
+    estrellas_avanzar(&zona->estrella[s0 - ESTRELLA_SPR], SPR_MAX - s0);
+    vdp_reg(0x0F, 2);
 }
 
 // ---- objetos: lista de sprites --------------------------------------------------------------------------------
@@ -1120,9 +1150,14 @@ static void objetos_preparar(const Escena* e) {
     nspr = 0;
     if (!zona || !vale(e)) return;
     Spr* l = lista_llenar();
+    l[0] = (Spr){128 + LINEA_FIN, 3 << 8 | 1, 0, 1, 0, 0};      // las líneas del marcador, sin sprites (ver arriba)
+    l[1] = (Spr){128 + LINEA_FIN, 3 << 8 | 2, 0, 0, 0, 0};
+    nspr = 2;
     uint32_t nave = 0, naved = nave_mover(e, &nave);
     objetos_lista(e, l, nave, naved);
-    if (nspr) l[nspr - 1].tam &= 0xFF00;        // la última acaba la lista
+    // la última acaba la lista o la enlaza con las estrellas
+    int s0 = estrellas_primera(nspr);
+    l[nspr - 1].tam = (uint16_t)((l[nspr - 1].tam & 0xFF00) | (estrellas_hay && s0 < SPR_MAX ? s0 : 0));
 }
 
 // ---- preparar una escena (hilo del juego, en el cambio de pantalla) -------------------------------------------
@@ -1143,6 +1178,9 @@ static void preparar(Escena* e) {
     vdp_soltar(sr);
     objetos_preparar(e);
     Vista v;
+    v.estrellas = estrellas_hay && nspr;
+    if (v.estrellas) estrellas_velocidad((int16_t)VAR16(0xCD8));
+    estrellas_hay = 0;
     v.spr = zona ? lista_llenar() : 0;
     v.n = nspr;
     v.sello = 0;                                // (se pone en el cambio de pantalla: escena_cambio)
@@ -1273,6 +1311,9 @@ void escena_imagen(void) {
         fase = 0;
         vis_on = 1;
         estado_spr = 0;
+        if (!zona) vis.estrellas = 0;
+        else if (vis.estrellas) estrellas_reponer(vis.n);
+        else if (estrellas_desde < vis.n) estrellas_desde = vis.n;
         menu_encender();
     }
     MUSICA_SOLTAR();                            // los DMA de este vblank están hechos
@@ -1289,6 +1330,7 @@ void escena_imagen(void) {
     if (q < 18) t = interp_tablas[q < 0 ? 18 : 18 - q] + 128;
     if (estado_spr == 0 || (spr_buf & 0x80)) sat_escribir(t);   // (con una lista, no mientras se llena)
     else ++dbg_spr_ocupada;
+    if (vis.estrellas && t) estrellas_imagen(vis.n);
     if (vis.hay_lej) {
         int v = vis.lej_v + (t ? t[vis.lej_d] : 0);
         if (v < 0) v += 192;

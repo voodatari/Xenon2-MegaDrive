@@ -121,7 +121,8 @@ GANCHOS = [
     ("game", 0x6522, bytes.fromhex("d24120788406"), "eng_rayo", 20),
     # rayo vertical de los enemigos del nivel 5 ($56A10: tapas con $E90 y cuerpo con la CPU): movea.l $406.w,a1
     ("level5", 0x56A5E, bytes.fromhex("22788406"), "eng_rayo_bajo", 16),
-    # estrellas de un punto ($233A, tras moverlas con $22DA; tabla de 48 en $42FDC): movea.l $406.w,a1
+    # estrellas de un punto ($233A, tras moverlas con $22DA): movea.l $406.w,a1. Las hace el VDP (escena.c): en la ROM
+    # normal el enganche va al principio de $233A y el juego ni las mueve (ver ESTRELLAS_ENTERO)
     ("game", 0x2346, bytes.fromhex("22788406"), "eng_estrellas", 16),
     # la tienda (port/tienda.c): se mira lo que dibuja y sigue igual
     ("level6", 0x54E32, bytes.fromhex("20788406"), "eng_tienda_entrar", 16),   # movea.l $406.w,a0: empieza
@@ -152,6 +153,7 @@ GANCHOS = [
                      ("level6", 0x64C6A, "d2"), ("level6", 0x64D44, "d2"))] + \
     [(m, a, ("33FC%04X" % v, "HW", 0x96), "eng_dmacon_%x" % v, 16)    # move.w #v,$DFF096 (20 ciclos: 16 + el nop)
      for m, a, v in (("game", 0x773E, 0x2F), ("game", 0x1A0C2, 0xF), ("game", 0x1A500, 0xF), ("level6", 0x647F6, 0xF))]
+ESTRELLAS_ENTERO = ("game", 0x233A, bytes.fromhex("30388cd8"), "eng_estrellas", 12)    # move.w $CD8.w,d0
 BSR_DESTINO = {"eng_tienda_tira": 0x56912, "eng_tienda_negro": 0x553F2}
 # Coste para el banco de las instrucciones cambiadas por TRAP (move.w d8(pc,d5.w),d5; tst.w (a1); tst.w 0(a1,d3.w))
 COSTE_TRAP = {0x22EE: 14, 0x5636A: 8, 0x5638C: 14}
@@ -612,7 +614,10 @@ def main():
     if intro_arreglos is not None:
         intro.aplicar(rom, sym["intro_codigo"], intro_arreglos, sym, cons["sombra"], cons["hw"])
     ganchos = []
-    for mod, amiga, antes, tramp, coste in GANCHOS + (MUSICA_GANCHOS if musica else []):
+    enganchar = GANCHOS + (MUSICA_GANCHOS if musica else [])
+    if not args.exacto and not args.depurar:
+        enganchar = [ESTRELLAS_ENTERO if g[3] == "eng_estrellas" else g for g in enganchar]
+    for mod, amiga, antes, tramp, coste in enganchar:
         if args.exacto and (tramp == "eng_ocio" or tramp.startswith("eng_dmacon")):
             continue                        # sin sonido: con estos enganches el juego se separa del Amiga en el banco
         if antes is None:                   # bsr.w a la rutina BSR_DESTINO[tramp]: se comprueba el desplazamiento

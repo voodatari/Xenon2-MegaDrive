@@ -791,8 +791,8 @@ eng_rayo_bajo_c:
     movea.l SOMBRA+0x406,%a1
     rts
 
-| $2346 (movea.l $406.w,a1) de $233A, que pinta las 48 estrellas de un punto donde el fondo es negro: se apuntan para la
-| escena siguiente (escena.c) y, sin EXACTO ni DEPURAR, se vuelve sin pintarlas (hasta su rts en $23EE).
+| $233A mueve y pinta las 48 estrellas de un punto: se dice a la escena que las lleva (escena.c, las hace el VDP) y se
+| vuelve a quien la llamó. Con EXACTO o DEPURAR el enganche va en $2346 (movea.l $406.w,a1) y el juego hace lo suyo.
 eng_estrellas_c:
     st      estrellas_hay
 .ifndef EXACTO

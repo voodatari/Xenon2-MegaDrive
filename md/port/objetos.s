@@ -66,7 +66,11 @@ objetos_lista:
     bne.s   1f
     movea.l E_TOPE(%a1),%a3
 1:  lea     -12(%a3),%a3
-2:  moveq   #0,%d6
+2:  moveq   #0,%d6                      | tras los que ya hay (nspr)
+    move.b  nspr,%d6
+    move.w  %d6,%d0
+    mulu.w  #10,%d0
+    adda.l  %d0,%a5
     lea     ninguno(%pc),%a0            | el de encima del primero: no es igual a ninguno
     dbf     %d7,11f
     bra     99f
