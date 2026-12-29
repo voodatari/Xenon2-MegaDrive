@@ -476,7 +476,8 @@ bob_registrar:
 | C = [a0+$28].w del tramo del guion: si D <= C vuelve con d7 = -1 y [a0+$28] = C - D; si no, [a0+$28] = -1,
 | d7 = D - C y sigue con el guion en $97DC. Aquí lo mismo, con los mismos registros y la misma memoria al salir, pero
 | sumando los bytes de la tabla y multiplicando por 1024 al final (cada suma del original es el byte por 1024 exacto,
-| sin restos), en la mitad de ciclos. Con D o C fuera de lo normal, el bucle original (vuelve a $9768).
+| sin restos). En las rectas (ni velocidad ni aceleración) es una multiplicación; en las curvas, dos pasos por vuelta
+| con el ángulo partido en fracción (palabra) e índice (byte, que da la vuelta solo). Con D o C fuera de lo normal, el bucle original (vuelve a $9768).
 eng_curva_c:
     lea     0x98F6,%a2
 .ifndef EXACTO
@@ -509,15 +510,128 @@ eng_curva_c:
     addi.w  #20,%d2
 5:  move.w  %d2,0xA1FF08
 .endif
-    subq.w  #1,%d7
-    move.l  0x20(%a0),%d0               | x (16.16)
-    move.l  0x24(%a0),%d1               | y
+    subq.w  #1,%d7                      | n - 1 pasos pequeños (n >= 1)
     move.l  0x2A(%a0),%d3               | ángulo: palabra baja = índice, alta = fracción
     move.l  0x4E(%a0),%d4               | su velocidad
     move.w  0x52(%a0),%d5               | y su aceleración
     ext.l   %d5
     moveq   #0,%d2                      | suma de los senos (y)
     suba.l  %a1,%a1                     | y de los cosenos (x)
+    cmpi.w  #256,%d3
+    bhs     .Llento                     | índice sin recortar: el primer paso lo lee tal cual
+    move.l  %d3,%d0                     | d0.w = fracción del ángulo, d3.b = índice
+    swap    %d0
+    move.l  %d4,%d1                     | d1.w = parte entera de la velocidad, d4.w = fracción
+    swap    %d1
+    tst.w   %d5
+    bne     .Lacel
+    tst.l   %d4
+    bne.s   .Lconst
+    addq.w  #1,%d7                      | recta: el ángulo no cambia, n veces el mismo seno y coseno
+    move.b  0(%a2,%d3.w),%d2
+    ext.w   %d2
+    muls.w  %d7,%d2
+    move.b  64(%a2,%d3.w),%d6
+    ext.w   %d6
+    move.w  %d6,%d0
+    muls.w  %d7,%d0
+    movea.l %d0,%a1
+    bra     .Lfin
+.Lconst:                                | velocidad constante: dos pasos por vuelta
+    lsr.w   #1,%d7
+    bcc.s   2f
+1:
+    move.b  0(%a2,%d3.w),%d6
+    ext.w   %d6
+    add.w   %d6,%d2
+    move.b  64(%a2,%d3.w),%d6
+    ext.w   %d6
+    adda.w  %d6,%a1
+    add.w   %d4,%d0
+    addx.b  %d1,%d3
+2:
+    move.b  0(%a2,%d3.w),%d6
+    ext.w   %d6
+    add.w   %d6,%d2
+    move.b  64(%a2,%d3.w),%d6
+    ext.w   %d6
+    adda.w  %d6,%a1
+    add.w   %d4,%d0
+    addx.b  %d1,%d3
+    dbf     %d7,1b
+.Lvel:
+    swap    %d3                         | el ángulo y la velocidad, como estaban
+    move.w  %d0,%d3
+    swap    %d3
+    swap    %d4
+    move.w  %d1,%d4
+    swap    %d4
+    bra     .Lfin
+.Lacel:
+    tst.w   %d5
+    bmi     .Lmenos
+    lsr.w   #1,%d7
+    bcc     .Lm2
+.Lm1:
+    move.b  0(%a2,%d3.w),%d6
+    ext.w   %d6
+    add.w   %d6,%d2
+    move.b  64(%a2,%d3.w),%d6
+    ext.w   %d6
+    adda.w  %d6,%a1
+    add.w   %d4,%d0
+    addx.b  %d1,%d3
+    add.w   %d5,%d4
+    bcc.s     .Lc.Lm1
+    addq.w  #1,%d1
+.Lc.Lm1:
+.Lm2:
+    move.b  0(%a2,%d3.w),%d6
+    ext.w   %d6
+    add.w   %d6,%d2
+    move.b  64(%a2,%d3.w),%d6
+    ext.w   %d6
+    adda.w  %d6,%a1
+    add.w   %d4,%d0
+    addx.b  %d1,%d3
+    add.w   %d5,%d4
+    bcc.s     .Lc.Lm2
+    addq.w  #1,%d1
+.Lc.Lm2:
+    dbf     %d7,.Lm1
+    bra     .Lvel
+.Lmenos:
+    lsr.w   #1,%d7
+    bcc     .Ln2
+.Ln1:
+    move.b  0(%a2,%d3.w),%d6
+    ext.w   %d6
+    add.w   %d6,%d2
+    move.b  64(%a2,%d3.w),%d6
+    ext.w   %d6
+    adda.w  %d6,%a1
+    add.w   %d4,%d0
+    addx.b  %d1,%d3
+    add.w   %d5,%d4
+    bcs.s     .Lc.Ln1
+    subq.w  #1,%d1
+.Lc.Ln1:
+.Ln2:
+    move.b  0(%a2,%d3.w),%d6
+    ext.w   %d6
+    add.w   %d6,%d2
+    move.b  64(%a2,%d3.w),%d6
+    ext.w   %d6
+    adda.w  %d6,%a1
+    add.w   %d4,%d0
+    addx.b  %d1,%d3
+    add.w   %d5,%d4
+    bcs.s     .Lc.Ln2
+    subq.w  #1,%d1
+.Lc.Ln2:
+    dbf     %d7,.Ln1
+    bra     .Lvel
+.Llento:
 3:  move.b  0(%a2,%d3.w),%d6
     ext.w   %d6
     add.w   %d6,%d2
@@ -530,6 +644,9 @@ eng_curva_c:
     andi.w  #255,%d3
     add.l   %d5,%d4
     dbf     %d7,3b
+.Lfin:
+    move.l  0x20(%a0),%d0               | x (16.16)
+    move.l  0x24(%a0),%d1               | y
     swap    %d6                         | d6 como lo deja el original: el último coseno por 1024
     clr.w   %d6
     asr.l   #6,%d6
