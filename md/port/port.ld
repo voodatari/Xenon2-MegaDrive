@@ -23,6 +23,7 @@ SECTIONS
     } > bajo
 
     .text : {
+        KEEP(*(.text.juego))
         *(.text .text.*)
         *(.rodata .rodata.*)
         . = ALIGN(2);

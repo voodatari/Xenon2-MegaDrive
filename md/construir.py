@@ -107,6 +107,11 @@ GANCHOS = [
     ("game", 0x6EA4, bytes.fromhex("43f9") + ZONA_1P.to_bytes(4, "big"), "eng_cambia_mapa", 12),  # lea $3BCAC,a1
     # bucle del movimiento en curva ($9740): lo mismo en la mitad de ciclos (es lo que más gasta con muchos enemigos)
     ("game", 0x9762, bytes.fromhex("45f9000098f6"), "eng_curva", 12),   # lea $98F6,a2
+    # actualización de los objetos en una pasada (mover.s): bucle de las listas, movimiento con su caja y caja; no con
+    # --exacto. tst.w (a0); beq; move.l $12(a0),-(sp) / bsr $9740; cmpi.w #4,(a0); bne / movem.l d0-d3/a1,-(sp); movea.l
+    ("game", 0x3656, bytes.fromhex("4A50670E2F280012"), "eng_listas", 18),
+    ("game", 0x9734, bytes.fromhex("610A0C5000046600"), "eng_mover", 18),
+    ("game", 0x34EA, bytes.fromhex("48E7F04022680016"), "eng_caja", 48),
     # trabajo del juego hecho de otra forma con el mismo resultado (enganches.s, md/PLAN-FLUIDEZ.md); no con --exacto
     ("game", 0x3554, ("2279", "CAB", 0x38), "eng_sucesos", 20),      # movea.l [$54E38],a1: las tablas de sucesos
     ("game", 0x362E, bytes.fromhex("41F8843C"), "eng_formaciones", 8),  # lea $43C.w,a0: las formaciones
@@ -197,7 +202,7 @@ COSTE_ESPERA_PAULA = 5142
 #   (la partida sigue a la del Amiga); medir.py descuenta su zona (ajustes.txt).
 SIN_MUSICA_AMIGA = ("game", 0x1A15C, bytes.fromhex("67F0"), bytes.fromhex("60F0"))
 ZONA_MUSICA_AMIGA = 25          # la zona de medir.py
-SALTOS = {"eng_musica_ini", "eng_musica_fin", "eng_inercia", "eng_tienda_orden", "eng_tienda_callar"}
+SALTOS = {"eng_listas", "eng_mover", "eng_caja", "eng_musica_ini", "eng_musica_fin", "eng_inercia", "eng_tienda_orden", "eng_tienda_callar"}
 ZIG = ROOT.parent / "deps" / "zig" / "zig.exe"
 
 ENV = dict(os.environ)
@@ -578,6 +583,11 @@ def main():
         t.extend("    .long %s" % (k if isinstance(k, str) else "0x%X" % k) for k, _ in cat.niveles[far])
         t.append("%s_cd:" % nombre)
         t.extend("    .long %s + 0x%X" % (cat.sitio[p], linea << 24) for _, (p, linea) in cat.niveles[far])
+    # Senos y cosenos de las trayectorias (bytes de $98F6, el coseno 64 más allá) en un long: seno << 16 + coseno (mover.s)
+    byte = lambda a: (juego[a] ^ 0x80) - 0x80
+    t.append("    .globl mov_tabla")
+    t.append("mov_tabla:")
+    t.extend("    .long 0x%08X" % (((byte(0x98F6 + i) << 16) + byte(0x98F6 + 64 + i)) & 0xFFFFFFFF) for i in range(256))
     # Interpolación (escena.c): round(d * (N - f) / N) para d = -128..127, N = 3 (f = 1, 2) y N = 4 (f = 1, 2, 3).
     t.append("    .globl interp_tablas")
     t.append("interp_tablas:")
@@ -699,7 +709,8 @@ def main():
     if not args.exacto and not args.depurar:
         enganchar = [ESTRELLAS_ENTERO if g[3] == "eng_estrellas" else g for g in enganchar]
     for mod, amiga, antes, tramp, coste in enganchar:
-        if args.exacto and (tramp in ("eng_ocio", "eng_dibujo", "eng_sucesos", "eng_formaciones") or
+        if args.exacto and (tramp in ("eng_ocio", "eng_dibujo", "eng_sucesos", "eng_formaciones", "eng_listas",
+                                      "eng_mover", "eng_caja") or
                             tramp.startswith("eng_idx") or tramp.startswith("eng_dmacon")):
             continue                        # sin sonido: con estos enganches el juego se separa del Amiga en el banco
         if antes is None:                   # bsr.w a la rutina BSR_DESTINO[tramp]: se comprueba el desplazamiento
