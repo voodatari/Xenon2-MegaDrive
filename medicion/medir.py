@@ -44,7 +44,7 @@ ZONAS_JUEGO = [(0x200, 0x400, 16), (0x2034, 0x205E, 18), (0x212, 0x218, 18), (0x
                (0x3656, 0x367E, 5), (0x34EA, 0x3518, 6), (0x22DA, 0x2400, 7), (0x19F00, 0x1B800, 8), (0x1A15E, 0x1B216, 25), (0x1B536, 0x1B53E, 26), (0x3554, 0x35D2, 28),
                (0x2C5A, 0x2C92, 17), (0x3052, 0x30DE, 21), (0x200A, 0x2034, 21), (0x20C2, 0x22DA, 22)]
 ZONAS_CTRL = {
-    0: ["eng_colision_c"], 1: ["objetos_lista"], 2: ["eng_curva_c"], 18: ["eng_ocio_c"],
+    0: ["eng_colision_c", "colision_lineal", "idx_hacer", "idx_anadir", "idx_bandas", "idx_uno", "idx_masc", "idx_salto", "idx_sig"], 1: ["objetos_lista"], 2: ["eng_curva_c"], 18: ["eng_ocio_c"],
     9: ["mapa_presentar", "tile_hueco"], 10: ["hueco_subir", "bob_hueco_lento", "dma_vram"], 11: ["sat_interpolar"],
     12: ["escena_imagen", "estrellas_avanzar"],
     13: ["marcador_presentar", "escena_cada_imagen", "escena_paleta", "marcador_celda_s", "marcador_prueba",
@@ -52,7 +52,7 @@ ZONAS_CTRL = {
     14: ["bob_preparar", "bloque_preparar"],
     15: ["escena_lista.part.0", "escena_lista", "escena_empezar", "escena_tiles", "escena_cambio"],
     23: ["musica_imagen", "efectos_imagen", "sonido_imagen"], 24: ["cont_paso", "cont_pintar", "cont_celda"],
-    4: ["eng_formaciones_c", "formacion_buscar"], 27: ["cobro_sucesos", "cobro_formaciones"], 28: ["eng_sucesos_c"]}
+    4: ["eng_formaciones_c", "formacion_buscar"], 27: ["cobro_sucesos", "cobro_formaciones", "cobro_colision"], 28: ["eng_sucesos_c"]}
 NOMBRES = {0: "colisiones de punto", 1: "lista de sprites", 2: "curvas", 3: "guion de trayectorias", 4: "formaciones",
            5: "bucles de listas", 6: "caja de objeto", 7: "estrellas", 8: "motor de sonido", 9: "mapa",
            10: "subir patrones", 11: "interpolar", 12: "escena_imagen", 13: "marcador/entrada", 14: "bobs lentos",
@@ -188,7 +188,8 @@ def comparar(nombre, pasos, otros, etiqueta):
 
 # Zonas de la memoria del juego que no se comparan: pila, pantallas, copia del mapa del segundo jugador (la consola la
 # usa de borrador para sus escenas).
-SIN_COMPARAR = ((0x43000, 0x43600), (0x44000, 0x54E00), (0x3BCAC, 0x3BCAC + 12000))
+SIN_COMPARAR = ((0x43000, 0x43600), (0x44000, 0x54E00), (0x3BCAC, 0x3BCAC + 12000),
+                (0x4FA, 0x9FA))       # copia del marcador (píxeles): ahí va el índice de colisiones
 
 
 def comparar_memoria(nombre, salida, otra):
