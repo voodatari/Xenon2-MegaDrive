@@ -95,12 +95,14 @@ medidas.
    `$4FA`-`$9F9` del juego (1280 B de una copia de píxeles del marcador que la consola no usa). Una consulta cuesta
    ~1 000 ciclos; hacer el índice, ~25-30K. Con 130 objetos o más en el nivel 4 las colisiones pasan de 155K a 48K por
    paso; con pocas consultas (jefe 1) salen ~6K más caras.
-3. **Trayectorias en ROM** (idea del usuario): `$988E` fija un estado absoluto (ángulo, fracción 0, velocidad<<8,
-   aceleración, cuenta), así que cada tramo es una polilínea fija y el movimiento es P[k+D] − P[k]. Tablas a 4 bytes
-   por paso pequeño: unos 0,5 MB (solo los tramos vistos), y quedan ~88 KB en la zona fija y ~60 KB al final. Salidas:
-   meterlas en los huecos de gráficos en formato Amiga que el catálogo ya no usa (el banco puede demostrar que nadie los
-   lee), o la versión barata (una multiplicación para las rectas y el bucle desenrollado). Rectas: 78 % de las llamadas
-   en el nivel 5, 20 % en el 3, 10 % en el 2, 8 % en el 4, 4 % en el jefe 1.
+3. **Curvas** (hecha la versión sin tablas). En las rectas, una multiplicación; en las curvas, dos pasos pequeños por
+   vuelta. Memoria del juego idéntica en las diez partidas. Gana poco: la zona de curvas baja un 32 % en el nivel 5
+   (casi todo rectas) y solo un 2-4 % en el 3, el 4 y el jefe 1, donde los enemigos aceleran. De media, 0,5-4K ciclos
+   por paso. Sin hacer: **trayectorias en ROM** (idea del usuario). `$988E` fija un estado absoluto (ángulo, fracción 0,
+   velocidad<<8, aceleración, cuenta), así que cada tramo es una polilínea fija y el movimiento es P[k+D] − P[k].
+   Ahorraría la mayor parte de los ~1 100 ciclos por llamada, pero son tablas de ~0,5 MB (solo los tramos vistos) y en
+   la zona fija del cartucho quedan ~88 KB y ~60 KB al final. Salidas: meterlas en huecos de gráficos en formato Amiga
+   que el catálogo ya no usa (el banco puede demostrar que nadie los lee) o ponerlas en un banco del mapa de Sega.
 4. **Del objeto al sprite, sin listas intermedias**: hoy se apunta cada objeto (~230 ciclos) y después `objetos_lista`
    (730-960 ciclos cada uno). El 99 % dibuja una sola pieza, y solo 34-46 de los 75-119 que se dibujan por paso se ven
    en pantalla: descartar antes los de fuera.
