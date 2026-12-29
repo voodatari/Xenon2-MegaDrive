@@ -508,7 +508,7 @@ static uint64_t md_io_unknown;
 static int MD_LINES = 313, MD_VBLANK_LINES = 73;   // --ntsc: 262 y 38 (V28: 224 activas)
 static int md_ntsc;
 enum { GANCHO_MAX = 0x400000 };
-static uint8_t gancho_coste[GANCHO_MAX / 2];   // --ganchos: ciclos de la instrucción original en cada enganche
+static uint16_t gancho_coste[GANCHO_MAX / 2];   // --ganchos: ciclos de la instrucción original en cada enganche
 static uint32_t md_vec4 = 0xFFFFFFFF, md_vec6 = 0xFFFFFFFF;   // manejadores de interrupción de la ROM
 // Tiempo del controlador por imagen (lo que el banco no le cobra al juego), para ver si cabe en la consola.
 static int64_t drv_frame, drv_max, drv_total;
@@ -993,6 +993,8 @@ static void instr_hook(unsigned int pc) {
         if (!es_drv && pc < GANCHO_MAX && gancho_coste[pc >> 1]) {
             es_drv = 1;
             refund_line -= gancho_coste[pc >> 1];
+            // un cobro de más de una línea (la espera de Paula): se corta el tramo para que lo que sigue corra en su línea
+            if (gancho_coste[pc >> 1] > (uint32_t)md_cyc_line) m68k_end_timeslice();
         }
         // el salto a una interrupción del controlador (44 ciclos, cobrados a la instrucción del juego que se
         // interrumpe) también es del controlador: el juego paga esos 44 al entrar en su manejador
@@ -1399,7 +1401,7 @@ int main(int argc, char** argv) {
                 unsigned a; int c;
                 if (!strncmp(lin, "controlador ", 12)) { if (sscanf(lin + 12, "%x", &a) == 1) drv_lo = a; }
                 else if (!strncmp(lin, "ocio ", 5)) { unsigned b; if (sscanf(lin + 5, "%x %x", &a, &b) == 2) { ocio_lo = a; ocio_hi = b; } }
-                else if (sscanf(lin, "%x %d", &a, &c) == 2 && a < GANCHO_MAX) gancho_coste[a >> 1] = (uint8_t)c;
+                else if (sscanf(lin, "%x %d", &a, &c) == 2 && a < GANCHO_MAX) gancho_coste[a >> 1] = (uint16_t)c;
             }
             fclose(g);
         }
