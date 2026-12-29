@@ -146,8 +146,8 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   Con `--cobrar-drv` simula la consola real (el tiempo del controlador cuenta); sin él, el tiempo del controlador se
   devuelve y el juego sigue al ciclo la partida del Amiga.
 - Comparar la lógica con el original: `herramientas/banco68k/comparar.py --consola --rom out/md_exacto/x2md.bin todas`.
-  Hoy marca una diferencia de 3 bytes en `$433FD` (restos de pila, justo por debajo de la zona que excluye) en
-  `level3` y `level4_boss`; pasa igual con la ROM de 77c9ed0.
+  Hoy marca una diferencia de 3 bytes en `$433FD` (restos de pila, justo por debajo de la zona que excluye): vista en
+  `level2`, `level3`, `level4`, `boss1` y `level4_boss`. No es de las optimizaciones: la fase 6 da la misma.
 - Imágenes perdidas: `python -I medicion/medir.py --nombre X [--comparar Y] [--memoria] [--modo real]` (ver
   [PLAN-FLUIDEZ.md](PLAN-FLUIDEZ.md)). Con `construir.py --contador` la ROM las cuenta en pantalla, bajo el marcador
   (total y peor paso).
@@ -158,6 +158,10 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   píxel a píxel a las de antes, el mismo número de pasos y la misma memoria del juego paso a paso.
 
 ## Velocidad (lo que falta para no ralentizarse nunca)
+
+Lo vigente está en [PLAN-FLUIDEZ.md](PLAN-FLUIDEZ.md): hechas las fases 0-6. Imágenes perdidas en los niveles 1-5, entre
+0 y 0,9 %; en los jefes medidos y las avalanchas (salvo la del nivel 1), entre 0,4 y 2 %. Lo que sigue es el método y
+las medidas anteriores a ese plan.
 
 Cómo se mide: ROM de depuración sin intro (`construir.py --depurar --sin-intro`), la misma partida del Amiga en el
 banco en modo PAL sin `--cobrar-drv` (el juego sigue al Amiga al ciclo y el tiempo del controlador se mide aparte),
@@ -193,7 +197,8 @@ Alternativa descartada por el usuario: frenar la interpolación cuando un paso l
 
 ## Qué falta
 
-- Pasos que llegan tarde: ver la tabla de arriba.
+- Pasos que llegan tarde, con 120-150 objetos o más: queda la fase 7 de [PLAN-FLUIDEZ.md](PLAN-FLUIDEZ.md) (empezar el
+  paso antes, a cambio de hasta 1 imagen más de retraso del mando). Pendiente de que lo decida el usuario.
 - Pantalla de juego de 224 líneas: evaluada, sin hacer. El controlador pide poco; lo largo es revisar las 100-150
   constantes del juego que dependen de la línea 191.
 - Zoom de los textos: compartir las celdas de las letras entre los dos juegos de planos (la pantalla nueva empieza

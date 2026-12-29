@@ -105,6 +105,26 @@ Mismas partidas y mismos dos modos que el punto de partida.
   3.1 en Genesis Plus GX; el banco no lo ve. Con el arreglo, 18 secciones de 60 000 imágenes sin una excepción.
 - Sin probar: partida a dos en Genesis Plus GX y consola real.
 
+## Resultados tras la fase 5
+
+| Partida | nivel1 | nivel2 | nivel3 | nivel4 | nivel5 | jefe1 | jefe4 | aval.1 | aval.2 | aval.4 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Fija | 0,0 | 0,4 | 0,2 | 0,9 | 0,0 | 2,0 | 0,6 | 35,5 (69 pasos) | 0,4 | 0,5 |
+| Real | 0,0 | 0,0 | 0,6 | 0,1 | 0,2 | 0,6 | 1,4 | 4,6 | 0,6 | 0,9 |
+
+- Trabajo medio por paso (fija): 138K, 174K, 243K, 233K, 213K, 226K, 236K, 476K, 144K y 207K ciclos; 3 imágenes son
+  383K. Los pasos que llegan tarde tienen 120-150 objetos o más (lista de sprites 100-117K, mover los objetos
+  80-125K). Seguir recortando ahí da ya muy poco.
+- Las partidas `level*` y `boss*` exageran: llevan escrituras de prueba que hacen saltar el scroll cada 50 imágenes y
+  sueltan enemigos de golpe. Los picos sueltos del mapa (50-260K) salen de esos saltos; avanzando normal, una fila
+  nueva cuesta ~10K más.
+- `level1_flood` no sirve para comparar: el propio juego entra ahí en un bucle sin fin (se corta a los 69 pasos).
+- Comprobado: memoria del juego idéntica en las diez partidas, en cadena desde la fase 6; capturas idénticas en 8
+  partidas entre las dos últimas versiones, y en 7 frente a la fase 6; `--exacto` (nivel 2, nivel 4 y jefe 1), la misma
+  diferencia de 3 bytes de pila que la fase 6; 18 tramos de 24 000 imágenes en Genesis Plus GX sin excepciones y
+  con los contadores de fallos a 0.
+- Sin probar: partida a dos y consola real.
+
 ## Fases
 
 Cada una se comprueba antes de seguir: misma memoria del juego paso a paso, capturas idénticas, imágenes perdidas
@@ -144,7 +164,17 @@ medidas.
    pareja y se quedaban quietos un paso; ahora el cursor se recoloca al empezar cada lista.
    Probado y descartado: buscar en los huecos los patrones que pierden su sitio en el índice (tres claves en dos
    posiciones); cuesta lo mismo que ahorra.
-5. **Pulir**: caja del objeto, bucles de las listas, escrituras por filas.
+5. **Pulir** (hecho):
+   - los objetos se mueven en una sola pasada (`mover.s`): listas, caja, tablas de sucesos, cuenta de enemigos y choque
+     con la nave;
+   - la tabla de sprites sale de un bucle desenrollado de 8 en 8, y no se vuelve a escribir si nada se ha movido;
+   - cada gráfico de una sola banda lleva una nota en la ROM (tamaño, patrones, sitio en el catálogo) encima de sus
+     píxeles originales, que no lee nadie: 847 gráficos que ya no hay que buscar al cambiar de dibujo;
+   - los patrones los sube `hueco_subir_s` (ensamblador), y del mapa solo se copian las filas distintas de las que ya
+     tiene el plano A;
+   - jefe final: su cuerpo son 128 tiles que el juego escribe en el mapa (`$55C4A`) y no cabían en la caché. Ahora
+     tienen sitio fijo en la VRAM. Antes salía con agujeros negros;
+   - probado y descartado: preparar la fila siguiente del mapa un paso antes; sale más caro.
 6. **Repartir los picos** (hecho, antes que la 5):
    - marcador: el repaso de cada segundo volvía a convertir lo que ya estaba bien (hasta 109K). Ahora la barra de
      energía solo rehace las celdas que cambian, las cifras van convertidas en la ROM y se repasa un grupo cada 5
@@ -179,7 +209,8 @@ estimación) y 2 000 ciclos por imagen para los efectos.
 
 ## Riesgos y pendientes
 
-- La RAM del controlador está casi llena (con `--contador`, 6 bytes libres). La fase 3 depende del sitio en la ROM.
+- La RAM del controlador está casi llena (con `--contador`, 6 bytes libres). Quedan ~35 KB antes de la música en la ROM.
+  La fase 7 pide 800 B para la tercera lista de sprites: hay que sacarlos de otro sitio.
 - Las partidas están grabadas a 50 Hz: a velocidad de consola el juego se separa de la grabación (lo que se mide es la
   carga, no la misma partida).
 - El banco no emula el coste del Z80 leyendo la música; la medida real es en consola, que sigue pendiente.
