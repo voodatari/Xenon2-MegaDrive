@@ -46,14 +46,17 @@ extern const int8_t interp_tablas[19][256];
 // ---- objetos de cada paso --------------------------------------------------------------------------------------
 // Objeto dibujado: gráfico | tipo << 24 y punto de anclaje. Tipo: bits 0-1 modo (0 normal, 1 destello, 2 detrás);
 // bit 2 bloque de tiles (gráfico = sus números de tile; filas - 1 en los bits 3-7 del tipo y columnas - 1 en los 4
-// bits bajos de x, que va en la rejilla de 16; el anclaje es la esquina de arriba a la izquierda). id = objeto del
+// bits bajos de x, que va en la rejilla de 16; el anclaje es la esquina de arriba a la izquierda). obj = objeto del
 // juego que lo dibuja (registro de la lista de objetos) y ord = cuántos ha dibujado antes ese objeto en el paso: con
 // eso se busca el mismo dibujo en el paso anterior, y d = (anclaje de entonces) - (anclaje de ahora).
 typedef struct {
     uint32_t gfx;
     int16_t x, y;
-    uint8_t id, ord;
+    uint16_t obj;              // palabra baja de la dirección del registro del objeto
     int8_t dy, dx;             // (el orden de Spr: objetos.s los copia juntos)
+    uint8_t ord;
+    uint8_t hueco;             // si ha salido como un sprite: su hueco ($FF = no), atributos y tamaño << 8, que hereda en
+    uint16_t attr, tam;        // el paso siguiente si no cambia de gráfico (objetos.s)
 } Bob;
 
 // Sprite preparado (valores de la tabla de sprites del VDP con el enlace ya puesto) y su d.
@@ -107,9 +110,9 @@ typedef struct Escena {
     struct Escena* otra;
     Bob* libre;                // donde va el siguiente (la lista da la vuelta si se llena: quedan los de encima);
                                // mientras se llena está en bob_libre
-    Bob* tope;                 // bobs + bobs_cap
+    Bob* tope;                 // bobs + bobs_cap - 1 (objetos.s usa el sitio de detrás del último)
     uint16_t gen;              // generación de la zona con que se apuntaron sus objetos y su foto
-    uint16_t nbobs;            // objetos guardados (mientras se llena: 0, o bobs_cap si ha dado la vuelta)
+    uint16_t nbobs;            // objetos guardados (al acabar de llenarse; si ha dado la vuelta, los últimos)
     uint8_t foto;              // 1 = foto del mapa tomada
     uint32_t lejana_img;       // 0 = sin capa lejana en este paso
     uint16_t lejana_fila;      // [$436]: fila de la imagen que va arriba de la pantalla (0-191)
@@ -120,7 +123,7 @@ typedef struct Escena {
 
 _Static_assert(__builtin_offsetof(Escena, otra) == 4 && __builtin_offsetof(Escena, libre) == 8 &&
                    __builtin_offsetof(Escena, tope) == 12 && __builtin_offsetof(Escena, gen) == 16 &&
-                   __builtin_offsetof(Escena, nbobs) == 18 && sizeof(Bob) == 12,
+                   __builtin_offsetof(Escena, nbobs) == 18 && sizeof(Bob) == 18,
                "enganches.s y objetos.s usan estos desplazamientos");
 
 Escena escenas[2] = {{.otra = &escenas[1]}, {.otra = &escenas[0]}};
@@ -161,10 +164,10 @@ void escena_carga(uint32_t sector) {
 #define GUARDA_MAX 230
 typedef struct { uint16_t n, marca; struct { uint16_t i, tid; } t[GUARDA_MAX]; } Guarda;
 #define GUARDA ((Guarda*)GUARDA_MAPA)
+#define GUARDA_MARCA 0x4D32    // hay lista: al empezar la partida el juego cambia dos veces antes de guardar la copia
 _Static_assert(GUARDA_MAPA + sizeof(Guarda) == ZONA_1P + 12000, "GUARDA_MAPA (construir.py)");
 
 static void escena_parar(void) {                // sin escenas: su zona se puede usar para otra cosa
-#define GUARDA_MARCA 0x4D32    // hay lista: al empezar la partida el juego cambia dos veces antes de guardar la copia
     uint16_t sr = vdp_tomar();
     zona = 0;                                   // (zona_elegir la vuelve a poner, con otra generación)
     if (!++gen) gen = 1;
@@ -174,10 +177,10 @@ static void escena_parar(void) {                // sin escenas: su zona se puede
 }
 void escena_copia_mapa(void) {
     GUARDA->n = 0;
+    GUARDA->marca = GUARDA_MARCA;
     zona_1p_ok = 1;
     escena_parar();
 }
-    GUARDA->marca = GUARDA_MARCA;
 void escena_cambia_mapa(void) {
     const Nivel* n = niveles;
     uint32_t lejana = CAB32(0) & 0xFFFFFF;
@@ -197,12 +200,12 @@ void escena_cambia_mapa(void) {
         *w = *r;
     }
     g->n = k;
+    g->marca = GUARDA_MARCA;
     w -= 6000;
     k = GUARDA->marca == GUARDA_MARCA && GUARDA->n <= GUARDA_MAX ? GUARDA->n : 0;
     for (uint16_t i = 0; i < k; ++i)
         if (GUARDA->t[i].i < 6000) w[GUARDA->t[i].i] = GUARDA->t[i].tid;
     for (uint16_t i = 0; i < sizeof(Guarda) / 4; ++i) ((volatile uint32_t*)GUARDA)[i] = ((const uint32_t*)g)[i];
-    g->marca = GUARDA_MARCA;
     zona_libre_ok = libre;
     zona_1p_ok = 1;
     escena_parar();
@@ -274,7 +277,7 @@ void escena_lista(void) {
     Escena* e = construyendo;
     if (bob_fin) {
         e->libre = bob_libre;
-        if (e->nbobs != bobs_cap) e->nbobs = (uint16_t)(bob_libre - e->bobs);
+        e->nbobs = (uint16_t)((uint16_t)((uint8_t*)bob_libre - (uint8_t*)e->bobs) / (uint16_t)sizeof(Bob));
     }
     if (e->nbobs > dbg_bobs_max) dbg_bobs_max = e->nbobs;
     ++dbg_escenas;
@@ -477,18 +480,18 @@ static void zona_elegir(void) {
         escenas[0].bobs = b;
         escenas[1].bobs = b + bobs_cap;
         for (int i = 0; i < 2; ++i) {
-            escenas[i].tope = escenas[i].bobs + bobs_cap;
+            escenas[i].tope = escenas[i].bobs + bobs_cap - 1;
             escenas[i].libre = escenas[i].bobs;
             escenas[i].nbobs = 0;
             escenas[i].gen = 0;
         }
     }
-    pila_escena_fin = z ? z->pila + PILA_PALABRAS : 0;
-    if (z) estrellas_zona();
-    tiles_soltar();
 #ifdef DEPURAR
     if (z) for (int i = 0; i < PILA_PALABRAS; ++i) z->pila[i] = 0x5AA5;    // para medir lo que se usa
 #endif
+    pila_escena_fin = z ? z->pila + PILA_PALABRAS : 0;
+    if (z) estrellas_zona();
+    tiles_soltar();
     for (int i = 0; i < 16; ++i) mapa_fila_en[i] = 0;
     vdp_soltar(sr);
 }
@@ -1220,21 +1223,20 @@ static uint16_t nave_registro(void) {
     return 0;
 }
 
-// Su primer dibujo en la escena e (con el objeto aún sin convertir: +8 = la palabra baja de su registro) y en la
-// anterior (ya convertida: id y ord 0); el movimiento como lo apunta objetos.s (anterior - ahora), o 0.
+// Su primer dibujo en la escena e (que aún no ha pasado por objetos_lista) y en la
+// anterior (el de ord 0); el movimiento como lo apunta objetos.s (anterior - ahora), o 0.
 static uint32_t nave_mover(const Escena* e, uint32_t* nave) {
     uint16_t w = nave_registro();
     if (!w) return 0;
-    const Bob* fin = e->nbobs == bobs_cap ? e->tope : e->libre;
+    const Bob* fin = e->libre;
     const Bob* b = e->bobs;
-    while (b < fin && (*(const uint16_t*)&b->id != w || (b->gfx & 0x04000000))) ++b;
+    while (b < fin && (b->obj != w || (b->gfx & 0x04000000))) ++b;
     if (b >= fin) return 0;
     const Escena* o = e->otra;
     if (o->gen != gen) return 0;
-    uint8_t id = (uint8_t)(w >> 1);
     const Bob* q = o->bobs;
-    const Bob* qf = o->nbobs == bobs_cap ? o->tope : o->libre;
-    while (q < qf && (q->id != id || q->ord || (q->gfx & 0x04000000))) ++q;
+    const Bob* qf = o->libre;
+    while (q < qf && (q->obj != w || q->ord || (q->gfx & 0x04000000))) ++q;
     if (q >= qf) return 0;
     int16_t dx = (int16_t)(q->x - b->x), dy = (int16_t)(q->y - b->y);
     if (dx < -64 || dx > 64 || dy < -64 || dy > 64 || (!dx && !dy)) return 0;
@@ -1262,7 +1264,7 @@ static int16_t prep_lej = -1, prep_map = -1;    // scroll de la escena preparada
 
 static void preparar(Escena* e) {
     if (e->lejana_img) nivel_elegir(e->lejana_img);
-    if (!nivel) return;
+    if (!nivel) { e->libre = e->bobs; e->nbobs = 0; return; }     // (la siguiente no se empareja con esta)
     // la anterior aún no ha llegado a la pantalla (un paso muy corto): su cola de DMA y pub siguen en uso
     for (uint16_t k = 1; estado_spr == 2 && k; ++k) {}
     if ((spr_buf & 0x80) && estado_spr != 3) spr_buf ^= 1;   // la otra lista: la interrupción sigue con la suya

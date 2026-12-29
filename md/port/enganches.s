@@ -87,7 +87,7 @@ eng_grafico:
     move.w  %d0,(%a0)+
     move.w  %d1,(%a0)+
     move.w  objeto_actual+2,(%a0)+
-    addq.l  #2,%a0
+    addq.l  #8,%a0                      | (Bob: 18 bytes)
     move.l  %a0,bob_libre
 9:  addq.l  #4,%sp                      | sin la vuelta tras el bsr
     rts
@@ -250,9 +250,8 @@ bob_apuntar:
 | que dibuja (enganche de $3672). Solo se guarda: objetos_lista (objetos.s) quita los repetidos, los busca en la
 | escena anterior y hace los sprites al preparar la escena. bob_libre/bob_fin son de la escena que se llena (los pone
 | escena_reiniciar; los dos a 0 si no hay zona). Si se llena, da la vuelta y quedan los de encima. Cambia d0 y a0-a1.
-| Registro (Bob en escena.c): +0 gráfico, +4 x, +6 y, +8 objeto_actual+2 (objetos_lista lo cambia por id y ord).
+| Registro (Bob en escena.c): +0 gráfico, +4 x, +6 y, +8 objeto_actual+2; lo demás lo pone objetos_lista.
     .set    E_BOBS, 0
-    .set    E_N, 18
     .globl  bob_registrar
 bob_registrar:
     movea.l bob_libre,%a0
@@ -262,13 +261,12 @@ bob_registrar:
     move.w  %d1,(%a0)+
     move.w  %d2,(%a0)+
     move.w  objeto_actual+2,(%a0)+
-    addq.l  #2,%a0
+    addq.l  #8,%a0
     move.l  %a0,bob_libre
 9:  rts
 8:  tst.l   bob_fin
     beq.s   9b                          | sin zona
     movea.l construyendo,%a1
-    move.w  bobs_cap,E_N(%a1)           | (escena_lista: llena)
     movea.l E_BOBS(%a1),%a0
     addq.w  #1,dbg_bobs_perdidos
     bra.s   1b
