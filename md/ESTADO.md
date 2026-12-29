@@ -146,6 +146,11 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   Con `--cobrar-drv` simula la consola real (el tiempo del controlador cuenta); sin él, el tiempo del controlador se
   devuelve y el juego sigue al ciclo la partida del Amiga.
 - Comparar la lógica con el original: `herramientas/banco68k/comparar.py --consola --rom out/md_exacto/x2md.bin todas`.
+  Hoy marca una diferencia de 3 bytes en `$433FD` (restos de pila, justo por debajo de la zona que excluye) en
+  `level3` y `level4_boss`; pasa igual con la ROM de 77c9ed0.
+- Imágenes perdidas: `python -I medicion/medir.py --nombre X [--comparar Y] [--memoria] [--modo real]` (ver
+  [PLAN-FLUIDEZ.md](PLAN-FLUIDEZ.md)). Con `construir.py --contador` la ROM las cuenta en pantalla, bajo el marcador
+  (total y peor paso).
 - Comparar imágenes con el Amiga: con la ROM `--exacto` (la normal y la de depuración se separan del Amiga en
   algunas partidas). La consola enseña cada paso un paso más tarde, moviéndose entre los dos: se compara la imagen
   de la consola de cada cambio de paso con la del Amiga 3 imágenes antes.

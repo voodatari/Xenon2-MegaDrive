@@ -47,6 +47,21 @@ consola; la partida se desvía y varía (el nivel 5 da entre 20 y 29 % según la
 
 El contador en pantalla cuesta ~500 ciclos por paso de media (hasta 9 000 cuando repinta).
 
+## Resultados tras la fase 1
+
+Mismas partidas y mismos dos modos que el punto de partida.
+
+| Partida | nivel1 | nivel2 | nivel3 | nivel4 | nivel5 | jefe1 | jefe4 | aval.1 | aval.2 | aval.4 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Fija | 0,0 | 1,1 | 4,6 | 9,0 | 4,4 | 6,8 | 5,3 | 44,5 (70 pasos) | 2,9 | 4,0 |
+| Real | 0,0 | 0,6 | 10,5 | 12,2 | 13,8 | 5,9 | 9,4 | 7,6 | 3,2 | 9,0 |
+
+- Fija: en la misma partida, entre una sexta parte y un tercio menos de imágenes perdidas donde las había.
+  La espera y la música ahorran 13-21K ciclos por paso; sucesos y formaciones solo 1-8K, menos de lo estimado.
+- Real: el nivel 4 sale peor (6,0 → 12,2) porque la partida se desvía y llega a 160 objetos en vez de 130. Estas
+  cifras no sirven para comparar una ROM con otra.
+- Comprobado: con los sucesos y las formaciones nativos, la memoria del juego es la misma en 54 volcados de 6 partidas.
+
 ## Fases
 
 Cada una se comprueba antes de seguir: misma memoria del juego paso a paso, capturas idénticas, imágenes perdidas
@@ -54,13 +69,14 @@ medidas.
 
 0. **Medir** (hecho): contador de imágenes perdidas en pantalla (`--contador`), `medicion/medir.py` y las partidas de
    avalancha (`level*_flood`, que sueltan todos los sucesos de golpe y llegan a 160 objetos) como prueba con el máximo.
-1. **Trabajo que sobra**:
-   - motor de sonido del Amiga en partida: no se oye y gasta 28-46K. `efectos_preparar` lee de él el canal activo
-     (`EF_REGISTROS + 36*(c+1) + 26`) y `EF_DESPACHO` (`$2094`) para saber cuándo acaba un efecto: hace falta otra cosa;
-   - `$683C` cuenta objetivos en cada paso (`$4E2`) y solo lo usan los misiles guiados;
-   - `$3554` recorre las tablas de sucesos enteras dos veces por paso;
-   - bucle de formaciones `$362E`-`$3654` (8 huecos, cada uno recorre la lista de enemigos);
-   - marcador, paleta y mando: convertir solo lo que cambia.
+1. **Trabajo que sobra** (hecho):
+   - espera activa de Paula (`$1B536`, ~5 000 ciclos cada vez) fuera de la ROM de consola;
+   - música del Amiga, que no se oye: se salta (`$1A15C`). El motor de efectos sigue corriendo, porque
+     `efectos_preparar` lee de él el canal activo y `EF_DESPACHO` para saber cuándo acaba cada efecto;
+   - `$3554` (tablas de sucesos) no se recorre si el scroll no se ha movido (`eng_sucesos`);
+   - formaciones `$362E`-`$3654`: una sola pasada por la lista de enemigos para todos los huecos (`eng_formaciones`);
+   - sin hacer, por lo poco que dan: `$683C` calculado solo cuando haga falta (~3K), un índice de las tablas de
+     sucesos (~8K cuando el scroll se mueve, 16 B de RAM) y marcador, paleta y mando (~15K en total, poco recortable).
 2. **Colisiones por zonas**: `$30DE` recorre la lista `$B4C` entera por cada punto (misiles `$3A9A`, disparos `$58AA`,
    nube `$6218`/`$61E6`, tabla `$42D5C`). Tipo `$B8` (184): cabecera de grupo, si el punto está fuera salta a `[+$5A]`.
    El primer registro que contiene el punto es el golpe (`$3112`, d4=1; al final `$3126` → `jmp $54E0C`). Cajas en +$36.
