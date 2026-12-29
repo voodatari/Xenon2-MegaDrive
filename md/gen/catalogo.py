@@ -151,11 +151,12 @@ def tiles_vecinos(mem, claves, fin):
     return {a | 3 << 29 for a in vistos}
 
 
-def claves_nivel(mem, conocidas, residente, modulo):
-    """Todas las claves de un nivel: las conocidas, los gráficos de residente y modulo ({dirección: alto}) en normal y
+def claves_nivel(mem, conocidas, mapa, residente, modulo):
+    """Todas las claves de un nivel: las conocidas, los tiles del mapa, los gráficos de residente y modulo ({dirección: alto}) en normal y
     destello, y los tiles vecinos (en destello solo los que llevan los objetos: los conocidos)."""
     out = {k & ~(1 << 28) for k in conocidas}
     out |= {k & ~(3 << 27) for k in out} | {k | 1 << 27 for k in out}
+    out |= mapa
     for d in (residente, modulo):
         for a, alto in d.items():
             for n in range((alto + 31) // 32):

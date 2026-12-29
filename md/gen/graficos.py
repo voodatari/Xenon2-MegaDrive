@@ -195,18 +195,25 @@ class TilesNivel:
 SEPARA = 20
 
 
-def tiles_mapa(mem, banco, mapa, palabras=6000):
+def tiles_mapa(mem, banco, mapa, extra=None, palabras=6000):
     """TilesNivel con el reparto de la VRAM: no hace falta tener a la vez las celdas de todo el mapa. Cada celda tiene
     un sitio fijo (1..sitios), que comparten las que salen en filas alejadas; el controlador (mapa_escribir_fila) sube
-    las de una fila cuando entra en pantalla."""
+    las de una fila cuando entra en pantalla. extra: {tile: (primera, última fila)} de los que pone el juego en marcha; los
+    sitios que solo hacen falta para ellos (detrás de sitios_base) quedan libres hasta que se ve su última fila
+    (umbral; -1 si no hay)."""
+    extra = extra or {}
     tids = [int.from_bytes(mem[mapa + 2 * i:mapa + 2 * i + 2], "big", signed=True) for i in range(palabras)]
-    t = TilesNivel(mem, banco, tids)
+    t = TilesNivel(mem, banco, tids + sorted(extra))
     rango = {}                          # celda -> [primera, última fila], de sus tiles enteros
     filas = {}
     for i, tid in enumerate(tids):
         if tid:
             f = filas.setdefault(tid, [i // 20, i // 20])
             f[1] = i // 20
+    for tid, (a, b) in extra.items():
+        f = filas.setdefault(tid, [a, b])
+        f[0], f[1] = min(f[0], a), max(f[1], b)
+    t.umbral = max((b for _, b in extra.values()), default=-1)
     for tid, (a, b) in filas.items():
         for e in t.entradas[tid]:
             if e:
@@ -227,6 +234,7 @@ def tiles_mapa(mem, banco, mapa, palabras=6000):
         usos[s] += 1
     assert max(usos) < 63 and len(t.orden) < 1024
     t.sitios = len(ultima)
+    t.sitios_base = max(t.sitio[c] for c in t.orden if rango[c][1] > t.umbral)
     # filas en las que se puede usar cada tile (todas sus celdas tienen allí su sitio)
     t.filas = {tid: (max([rango[e & 0x7FF][0] for e in t.entradas[tid] if e] or [0]),
                      min([rango[e & 0x7FF][1] for e in t.entradas[tid] if e] or [299])) for tid in t.tids}

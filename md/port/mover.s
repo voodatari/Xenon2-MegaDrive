@@ -438,6 +438,7 @@ eng_nave_caja_c:
     COBRO   86+48+36
     andi    #0xFB,%ccr
     rts
+.ifdef DEPURAR
 1:  COBRO   86+14+36
     bra.s   8f
 2:  COBRO   86+26+36
@@ -445,6 +446,12 @@ eng_nave_caja_c:
 3:  COBRO   86+38+36
     bra.s   8f
 4:  COBRO   86+50+36
+.else
+1:
+2:
+3:
+4:
+.endif
 8:  moveq   #0,%d4
     rts
 9:  COBRO   10+4+16

@@ -42,16 +42,17 @@
     .set    L_ACTIVA, 19
     .set    L_NAVE, 20                  | x, y de la nave
     .set    L_NAVED, 24                 | su dy, dx (0 = no se sabe)
-    | tablas de los huecos, desde a6 = H + 576 (H.paso)
-    .set    H_BASE, 576
+    | tablas de los huecos, desde a6 = H.paso
+    .set    HUECOS, 115
+    .set    UNIDADES_MAX, 216
+    .set    H_BASE, 6*HUECOS
     .set    H_CLAVE, 0-H_BASE
-    .set    H_CELDA, 384-H_BASE
-    .set    H_U0, 672-H_BASE
-    .set    H_NU, 768-H_BASE
-    .set    H_INDICE, 864-H_BASE
-    .set    H_UNIDAD, 1120-H_BASE
-    .set    H_DUENO, 1376-H_BASE
-    .set    HUECOS, 96
+    .set    H_CELDA, 4*HUECOS-H_BASE
+    .set    H_U0, 7*HUECOS-H_BASE
+    .set    H_NU, 8*HUECOS-H_BASE
+    .set    H_INDICE, 9*HUECOS-H_BASE
+    .set    H_UNIDAD, H_INDICE+256
+    .set    H_DUENO, H_UNIDAD+UNIDADES_MAX
     | anotación de un gráfico de una banda (gen/catalogo.py), en el sitio de sus píxeles originales
     .set    MAGIA, 0x4AFC
     .set    G_MAGIA, 8

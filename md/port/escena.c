@@ -38,6 +38,8 @@ typedef struct {
     const uint16_t* mapa;          // el mapa original (300 filas de 20 tiles)
     const uint32_t (*cifras)[9];   // las 10 cifras del marcador: su celda y su línea de paleta << 13
     uint16_t cat_destello;         // 4 * lo que hay entre un gráfico y su destello en el catálogo
+    uint16_t til_base;             // de los til_n sitios, los que no son solo del jefe que el juego pone en el mapa
+    int16_t til_umbral;            // y la fila de más abajo de ese jefe (-1 = no hay)
 } __attribute__((packed, aligned(2))) Nivel;
 extern const Nivel niveles[];
 
@@ -79,7 +81,7 @@ typedef struct {
 #define SPR_MAX 80
 #define ESTRELLAS 48
 #define COLA_MAX 48
-#define TIL_SITIOS 480         // celdas del mapa en la VRAM (gen/graficos.py: 137-432)
+#define TIL_SITIOS 584         // celdas del mapa en la VRAM (gen/graficos.py: 147-583)
 #define PILA_PALABRAS 384      // (debajo está la cola: si se sale, la pisa)
 
 // Zona de RAM de las escenas (no la hay en la RAM fija del controlador): la copia del mapa del segundo jugador
@@ -451,6 +453,8 @@ static void tiles_soltar(void) {
     for (int16_t i = 0; i < TIL_SITIOS / 4; ++i) v[i] = 0xFFFFFFFF;
 }
 
+static uint8_t sitios_jefe;                     // la VRAM de los sitios del jefe es del mapa (si no, de los objetos)
+
 static void nivel_cargar(const Nivel* n) {
     uint16_t sr = vdp_tomar();
     menu_salir();
@@ -472,7 +476,8 @@ static void nivel_cargar(const Nivel* n) {
         VDP_CTRL32 = CMD_VRAM_W(VRAM_PLANE_A);  // plano A vacío
         for (int i = 0; i < 64 * 32 / 2; ++i) VDP_DATA32 = 0;
         plano_a_vacio = 1;
-        objetos_nivel((uint16_t)(tiles_celda + n->til_n));
+        objetos_nivel((uint16_t)(tiles_celda + n->til_base));
+        sitios_jefe = 0;
     }
     vdp_soltar(sr);
 }
@@ -805,8 +810,8 @@ static void marcador_nivel(void) {
 // nueva). Modo 1 (destello): la silueta en el color 7 ($1370 y $1BD0 ponen a 1 los planos 0-2 y a 0 el 3 donde hay
 // máscara; un tile opaco, entero). Todo esto, en el hilo del juego.
 
-#define HUECOS 96
-#define UNIDADES_MAX 256
+#define HUECOS 115                              // (el jefe del nivel 5 usa más de 96: tiles que el juego pone en el mapa)
+#define UNIDADES_MAX 216                        // (el nivel 1 tiene 215)
 #define LINEA_FIN 192                           // el juego no dibuja de aquí abajo (y el marcador lo taparía)
 // Tablas de los huecos juntas (objetos.s las alcanza con un registro base; no cambiar el orden).
 typedef struct {
@@ -817,13 +822,15 @@ typedef struct {
     uint8_t indice[256];                        // dispersión de la clave -> hueco + 1 (dos posiciones: h y h ^ 128)
     uint8_t unidad_paso[UNIDADES_MAX];          // última preparación que usó cada unidad
     uint8_t unidad_dueno[UNIDADES_MAX];         // hueco + 1 que la tiene (0 = ninguno)
-    uint8_t menu[96];                           // sin usar aquí: menu.c usa H entera (1728 bytes)
+    uint8_t menu[5];                            // sin usar aquí: menu.c usa H entera (1728 bytes)
 } Huecos;
 Huecos H;
-_Static_assert(__builtin_offsetof(Huecos, celda) == 384 && __builtin_offsetof(Huecos, paso) == 576 &&
-                   __builtin_offsetof(Huecos, u0) == 672 && __builtin_offsetof(Huecos, nu) == 768 &&
-                   __builtin_offsetof(Huecos, indice) == 864 && __builtin_offsetof(Huecos, unidad_paso) == 1120 &&
-                   __builtin_offsetof(Huecos, unidad_dueno) == 1376 && HUECOS == 96 && UNIDADES_MAX == 256 &&
+_Static_assert(__builtin_offsetof(Huecos, celda) == 4 * HUECOS && __builtin_offsetof(Huecos, paso) == 6 * HUECOS &&
+                   __builtin_offsetof(Huecos, u0) == 7 * HUECOS && __builtin_offsetof(Huecos, nu) == 8 * HUECOS &&
+                   __builtin_offsetof(Huecos, indice) == 9 * HUECOS && sizeof(Huecos) == 1728 &&
+                   __builtin_offsetof(Huecos, unidad_paso) == 9 * HUECOS + 256 &&
+                   __builtin_offsetof(Huecos, unidad_dueno) == 9 * HUECOS + 256 + UNIDADES_MAX && HUECOS == 115 &&
+                   UNIDADES_MAX == 216 &&
                    COLA_MAX == 48 && sizeof(Copia) == 8 && __builtin_offsetof(Zona, cola) == 1480 &&
                    __builtin_offsetof(Nivel, cat_claves) == 32 && __builtin_offsetof(Nivel, cat_datos) == 36 &&
                    __builtin_offsetof(Nivel, cat_destello) == 50,
@@ -1261,7 +1268,19 @@ static void nave_mover(const Escena* o) {
 }
 
 // Empieza la lista de sprites de la escena e.
+// Al acercarse la fila de más abajo del jefe del nivel 5, los sitios de sus tiles pasan de los objetos al mapa; al
+// alejarse (se vuelve a un punto de antes), al revés. La caché de los objetos empieza de cero.
+static void sitios_jefe_mirar(const Escena* e) {
+    if (!nivel || nivel->til_umbral < 0 || !e->mapa || !zona) return;
+    int16_t m0 = (int16_t)((uint16_t)(e->mapa_desp / 40) - nivel->til_umbral);
+    if (sitios_jefe ? m0 < 24 : m0 > 3) return;
+    sitios_jefe ^= 1;
+    for (uint16_t i = nivel->til_base; i < nivel->til_n; ++i) zona->til_variante[i] = 0xFF;
+    objetos_nivel((uint16_t)(tiles_celda + (sitios_jefe ? nivel->til_n : nivel->til_base)));
+}
+
 static void lista_iniciar(const Escena* e) {
+    sitios_jefe_mirar(e);
     // la anterior aún no ha llegado a la pantalla (un paso muy corto): su cola de DMA y pub siguen en uso
     for (uint16_t k = 1; estado_spr == 2 && k; ++k) {}
     if ((spr_buf & 0x80) && estado_spr != 3 && estado_spr != 1) spr_buf ^= 1;   // la otra: la interrupción sigue con la suya

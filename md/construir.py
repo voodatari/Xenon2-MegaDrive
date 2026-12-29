@@ -234,6 +234,18 @@ def rayo_filas(juego, base5):
     return filas
 
 
+def jefe5_tiles(juego, base5):
+    """{tile: (6, 23)} del cuerpo del jefe del nivel 5, que el juego pone en el mapa al empezar el combate ($55C4A: 18
+    filas desde la 6 con 15 tiles de la tabla de $57666). Con sitio fijo, como los del mapa: en la caché de los objetos
+    no caben todos a la vez."""
+    a = base5 + 0x55C4A - 0x54E00
+    tabla = base5 + 0x57666 - 0x54E00
+    assert bytes(juego[a:a + 18]) == bytes.fromhex("7E1143F9") + tabla.to_bytes(4, "big") + \
+        bytes.fromhex("20C130C1303C000E30D9"), "el mapa del jefe del nivel 5 no es el esperado"
+    tids = {int.from_bytes(juego[tabla + i:tabla + i + 2], "big", signed=True) for i in range(0, 2 * 18 * 15, 2)}
+    return {t: (6, 23) for t in tids if t}
+
+
 def rayo_lista(juego, base5):
     """(símbolo, gráfico) de cada trozo, en el orden de rayo_graficos (el de sus direcciones)."""
     out = []
@@ -518,7 +530,8 @@ def main():
     # tendrá en su cabecera +0 (plantilla de la carga); el mapa (+4) y el banco de tiles (+8), igual.
     t.append("    .even")
     t.append("    .globl niveles")
-    niveles, claves_tiles, mapas = [], {}, {}
+    niveles, claves_tiles, mapas, sitios_jefe = [], {}, {}, {}
+    base5 = cons["rom_base"]["level5"]
     for sec, entradas in sorted(cons["cargas"].items(), key=lambda kv: int(kv[0])):
         h = entradas[0][0]
         far, mapa, banco = (int.from_bytes(juego[h + o:h + o + 4], "big") & 0xFFFFFF for o in (0, 4, 8))
@@ -526,7 +539,8 @@ def main():
             continue
         try:
             cel, tabla = graficos.capa_lejana(juego, far)
-            til = graficos.tiles_mapa(juego, banco, mapa)
+            til = graficos.tiles_mapa(juego, banco, mapa,
+                                      jefe5_tiles(juego, base5) if base5 <= far < cons["rom_base"]["level6"] else None)
         except IndexError:
             continue
         nombre = "nivel_%d" % int(sec)
@@ -538,7 +552,9 @@ def main():
         # sus tiles, también en el catálogo: el juego pone algunos lejos de donde salen en el mapa (animaciones)
         claves_tiles[far] = {banco + 16 * (tid & 0x7FFF) | 1 << 29 | (tid < 0) << 30 for tid in til.tids}
         mapas[far] = mapa
+        assert til.sitios <= 584, "TIL_SITIOS (escena.c)"
         niveles.append((far, nombre, len(cel.lista) - 1, til.sitios, til.trio))
+        sitios_jefe[far] = (til.sitios_base, til.umbral)
         print("nivel (sector %s): capa lejana %d celdas, tiles %d (%d celdas en %d sitios), píxeles de color equivocado %d" % (
             sec, len(cel.lista) - 1, len(til.tids), len(til.orden), til.sitios, til.mal))
     # Catálogo de patrones de los objetos (catalogo.py): por nivel, claves ordenadas y dónde están sus patrones.
@@ -555,7 +571,7 @@ def main():
         vistas |= claves_tiles[far] | set(claves.get(far, []))
         cabeceras |= set(modulo)
         # (los gráficos residentes, los mismos en todos los niveles: así están en el mismo sitio del catálogo)
-        todas = catalogo.claves_nivel(juego, claves_tiles[far] | set(claves.get(far, [])) | residentes, residente, modulo)
+        todas = catalogo.claves_nivel(juego, set(claves.get(far, [])) | residentes, claves_tiles[far], residente, modulo)
         n = cat.nivel(far, juego, sorted(todas), trio, len(juego), rayos)
         print("catálogo %s: %d claves" % (nombre, n))
     # patrones en el sitio de los píxeles originales (al montar la ROM: hasta entonces hacen falta los originales)
@@ -590,7 +606,7 @@ def main():
         t.append("    .long %s_cc, %s_cd" % (nombre, nombre))
         t.append("    .word %d" % len(cat.niveles[far]))
         t.append("    .long 0x%X, %s_ci" % (mapas[far], nombre))
-        t.append("    .word %d" % (4 * cat.destello(far)))
+        t.append("    .word %d, %d, %d" % (4 * cat.destello(far), *sitios_jefe[far]))
     t.append("    .long 0")
     for far, nombre, nf, nt, trio in niveles:
         t.append("    .even")
