@@ -280,13 +280,14 @@ def generar(rom, base6, carpeta):
         graf[a6] = Grafico(px, -hx, -hy)
     for a in objetos:
         graf[md(a) | 0x01000000] = compuesto(m, md(a))
-    # persianas: arriba y abajo con $4EC = n (12-48), la del panel con $4EE = k (4-68)
-    for n in range(12, 49, 4):
-        graf[md(0x61F8E) + (48 - n) * 56 | (n - 8) << 24 | 0x80000000] = Grafico(tira_px(m, md(0x61F8E) + (48 - n) * 56, n - 8), 0, 0)
-        graf[md(0x6284E) | (n - 8) << 24 | 0x80000000] = Grafico(tira_px(m, md(0x6284E), n - 8), 0, 0)
-    for k in range(4, 69, 4):
-        graf[md(0x6310E) | k << 24 | 0x80000000] = Grafico(tira_px(m, md(0x6310E), k), 0, 0)
+    # la puerta del vendedor (mitad de arriba y de abajo) y la persiana del panel, enteras: la consola las desliza
+    for a, n in ((0x61F8E, 40), (0x6284E, 40), (0x6310E, 68)):
+        graf[md(a) | n << 24 | 0x80000000] = Grafico(tira_px(m, md(a), n), 0, 0)
     ruidos = [ruido(i) for i in range(8)]
+    # casillas abriéndose o cerrándose: dos "ranuras" de la VRAM que la consola compone en cada imagen (persiana
+    # subida lo que toque y ruido debajo). Aquí solo cuentan sus colores, para elegir su línea de paleta.
+    persiana = bob_px(m, md(PERSIANA))[4]
+    ranura = Grafico([[0, 7] + persiana[0][2:]] + persiana[1:], 0, 0)
     punto = Grafico([[5, 7, 7, 5], [7, 7, 7, 7], [5, 7, 7, 5]], 0, 0)
     # trío de colores para el negro opaco: los tres menos usados (sin el 0) entre los sprites que lo necesitan
     from collections import Counter
@@ -295,7 +296,7 @@ def generar(rom, base6, carpeta):
         uso.update(v for f in g.px for v in f if v is not None)
     trio = sorted(range(1, 16), key=lambda c: (uso[c], c))[:3]
     claves = sorted(graf)
-    lista = [graf[k] for k in claves] + ruidos + [punto]
+    lista = [graf[k] for k in claves] + ruidos + [ranura, ranura] + [punto]
     gid_t, pz_t, datos = [], [], bytearray()
     sin_linea = 0
     for g in lista:
@@ -309,6 +310,9 @@ def generar(rom, base6, carpeta):
             else:
                 sin_linea += 1
         opaco0 = trio[linea - 1] if linea else 0
+        if g is ranura:
+            assert linea, "ranura sin negro opaco"
+            opaco_ranura = opaco0
         c0 = len(datos) // 32
         p0 = len(pz_t)
         for bx, by, cw, ch in piezas(g):
@@ -319,6 +323,11 @@ def generar(rom, base6, carpeta):
         ncel = len(datos) // 32 - c0
         assert ncel <= 255 and g.w <= 255 and g.h <= 255
         gid_t.append((c0, ncel, len(pz_t) - p0, p0, g.w, g.h, 1 if g.opaco else 0, linea, g.dx, g.dy))
+    # la persiana y 4 ruidos, por columnas de 8 puntos (28 filas de 4 bytes): trozos de esto van a las ranuras
+    def columnas(px):
+        return b"".join(bytes(((px[y][x] or opaco_ranura) << 4) | (px[y][x + 1] or opaco_ranura)
+                              for x in range(8 * c, 8 * c + 8, 2)) for c in range(4) for y in range(28))
+    (carpeta / "tienda_persiana.bin").write_bytes(b"".join(columnas(p) for p in [persiana] + [r.px for r in ruidos[:4]]))
     # ---- letras y cifras (filas de 4 bytes: 8 puntos de 4 bits)
     def glifo(a):
         out = bytearray()
@@ -335,7 +344,7 @@ def generar(rom, base6, carpeta):
     t = ["    .section .rodata", "    .even",
          "    .globl tienda_fondo_n, tienda_fondo_mapa, tienda_parches, tienda_trio, tienda_ngid, tienda_claves",
          "    .globl tienda_clave_gid, tienda_gid, tienda_piezas, tienda_letras, tienda_digitos, tienda_nclaves",
-         "    .globl tienda_fondo_celdas, tienda_spr_celdas",
+         "    .globl tienda_fondo_celdas, tienda_spr_celdas, tienda_persiana",
          "tienda_fondo_n: .word %d" % len(cel.lista),
          "tienda_trio: .byte %d, %d, %d, 0" % tuple(trio),
          "tienda_nclaves: .word %d" % len(claves),
@@ -359,6 +368,7 @@ def generar(rom, base6, carpeta):
     t += ["    .byte " + ", ".join(str(b) for b in letras[i:i + 32]) for i in range(0, len(letras), 32)]
     t.append("tienda_digitos:")
     t += ["    .byte " + ", ".join(str(b) for b in cifras[i:i + 32]) for i in range(0, len(cifras), 32)]
+    t += ["    .balign 4096", "tienda_persiana:", '    .incbin "%s"' % (carpeta / "tienda_persiana.bin").as_posix()]
     t += ["    .balign 2", "tienda_fondo_celdas:", '    .incbin "%s"' % (carpeta / "tienda_fondo.bin").as_posix(),
           "    .balign 2", "tienda_spr_celdas:", '    .incbin "%s"' % (carpeta / "tienda_spr.bin").as_posix()]
     assert len(lista) <= 400, "port/tienda.c: NGID"
