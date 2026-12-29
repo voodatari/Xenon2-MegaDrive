@@ -75,7 +75,7 @@ typedef struct {
 #define ESTRELLAS 48
 #define COLA_MAX 48
 #define TIL_SITIOS 480         // celdas del mapa en la VRAM (gen/graficos.py: 137-432)
-#define PILA_PALABRAS 256
+#define PILA_PALABRAS 384      // (debajo está la cola: si se sale, la pisa)
 #define MAXD 64                // un objeto que salta más que esto entre dos pasos no se interpola
 
 // Zona de RAM de las escenas (no la hay en la RAM fija del controlador): la copia del mapa del segundo jugador
@@ -159,11 +159,12 @@ void escena_carga(uint32_t sector) {
 // original está en la ROM y se guardan solo los tiles que ha cambiado el jugador que espera (menos de 100 en las
 // partidas grabadas), al final de la zona (la tienda tampoco lo pisa).
 #define GUARDA_MAX 230
-typedef struct { uint16_t n, sobran; struct { uint16_t i, tid; } t[GUARDA_MAX]; } Guarda;
+typedef struct { uint16_t n, marca; struct { uint16_t i, tid; } t[GUARDA_MAX]; } Guarda;
 #define GUARDA ((Guarda*)GUARDA_MAPA)
 _Static_assert(GUARDA_MAPA + sizeof(Guarda) == ZONA_1P + 12000, "GUARDA_MAPA (construir.py)");
 
 static void escena_parar(void) {                // sin escenas: su zona se puede usar para otra cosa
+#define GUARDA_MARCA 0x4D32    // hay lista: al empezar la partida el juego cambia dos veces antes de guardar la copia
     uint16_t sr = vdp_tomar();
     zona = 0;                                   // (zona_elegir la vuelve a poner, con otra generación)
     if (!++gen) gen = 1;
@@ -176,6 +177,7 @@ void escena_copia_mapa(void) {
     zona_1p_ok = 1;
     escena_parar();
 }
+    GUARDA->marca = GUARDA_MARCA;
 void escena_cambia_mapa(void) {
     const Nivel* n = niveles;
     uint32_t lejana = CAB32(0) & 0xFFFFFF;
@@ -196,8 +198,11 @@ void escena_cambia_mapa(void) {
     }
     g->n = k;
     w -= 6000;
-    for (uint16_t i = 0; i < GUARDA->n; ++i) w[GUARDA->t[i].i] = GUARDA->t[i].tid;
+    k = GUARDA->marca == GUARDA_MARCA && GUARDA->n <= GUARDA_MAX ? GUARDA->n : 0;
+    for (uint16_t i = 0; i < k; ++i)
+        if (GUARDA->t[i].i < 6000) w[GUARDA->t[i].i] = GUARDA->t[i].tid;
     for (uint16_t i = 0; i < sizeof(Guarda) / 4; ++i) ((volatile uint32_t*)GUARDA)[i] = ((const uint32_t*)g)[i];
+    g->marca = GUARDA_MARCA;
     zona_libre_ok = libre;
     zona_1p_ok = 1;
     escena_parar();
@@ -481,6 +486,9 @@ static void zona_elegir(void) {
     pila_escena_fin = z ? z->pila + PILA_PALABRAS : 0;
     if (z) estrellas_zona();
     tiles_soltar();
+#ifdef DEPURAR
+    if (z) for (int i = 0; i < PILA_PALABRAS; ++i) z->pila[i] = 0x5AA5;    // para medir lo que se usa
+#endif
     for (int i = 0; i < 16; ++i) mapa_fila_en[i] = 0;
     vdp_soltar(sr);
 }
@@ -664,7 +672,8 @@ static inline int fila_igual(const uint16_t* a, const uint16_t* b) {
 }
 
 // Filas del plano A de la escena (con el VDP tomado).
-static void mapa_presentar(const Escena* e) {
+// (aparte: así su pila ya está libre cuando se preparan los objetos)
+__attribute__((noinline)) static void mapa_presentar(const Escena* e) {
     if (!e->mapa) {                             // sin mapa en este paso ([$D85], jefes): el plano A, vacío
         if (!plano_a_vacio) {
             VDP_CTRL32 = CMD_VRAM_W(VRAM_PLANE_A);
