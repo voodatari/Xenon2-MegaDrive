@@ -598,12 +598,13 @@ def main():
     t.append("    .globl mov_tabla")
     t.append("mov_tabla:")
     t.extend("    .long 0x%08X" % (((byte(0x98F6 + i) << 16) + byte(0x98F6 + 64 + i)) & 0xFFFFFFFF) for i in range(256))
-    # Interpolación (escena.c): round(d * (N - f) / N) para d = -128..127, N = 3 (f = 1, 2) y N = 4 (f = 1, 2, 3).
+    # Interpolación (escena.c): round(d * r / 18) para d = -64..64 (MAXD).
     t.append("    .globl interp_tablas")
+    t.append("    .even")
     t.append("interp_tablas:")
     for r in range(19):                 # r/18 de d (escena.c: lo que falta del paso)
-        fila = [(1 if d >= 0 else -1) * ((abs(d) * r * 2 + 18) // 36) for d in range(-128, 128)]
-        t.extend("    .byte %s" % ", ".join(str(v) for v in fila[i:i + 16]) for i in range(0, 256, 16))
+        fila = [(1 if d >= 0 else -1) * ((abs(d) * r * 2 + 18) // 36) for d in range(-64, 65)]
+        t.extend("    .word %s" % ", ".join(str(v) for v in fila[i:i + 16]) for i in range(0, len(fila), 16))
     t.append("    .balign 32")
     t.append("catalogo:")
     t.append('    .incbin "%s"' % (obj / "catalogo.bin").as_posix())

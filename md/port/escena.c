@@ -40,9 +40,9 @@ typedef struct {
 } __attribute__((packed, aligned(2))) Nivel;
 extern const Nivel niveles[];
 
-// Interpolación (construir.py): fila (N, f) = round(d * (N - f) / N) para d = -128..127, N = 3 (f = 1, 2) y
-// N = 4 (f = 1, 2, 3).
-extern const int8_t interp_tablas[19][256];
+#define MAXD 64 // un objeto que salta más que esto entre dos pasos no se interpola
+// Interpolación (construir.py): fila r = round(d * r / 18) para d = -MAXD..MAXD: lo que falta del paso.
+extern const int16_t interp_tablas[19][2 * MAXD + 1];
 
 // ---- objetos de cada paso --------------------------------------------------------------------------------------
 // Objeto dibujado: gráfico | tipo << 24 y punto de anclaje. Tipo: bits 0-1 modo (0 normal, 1 destello, 2 detrás);
@@ -60,13 +60,13 @@ typedef struct __attribute__((packed, aligned(2))) {
     uint8_t libre;
 } Bob;
 
-// Sprite preparado (valores de la tabla de sprites del VDP con el enlace ya puesto) y su d.
+// Sprite preparado (valores de la tabla de sprites del VDP con el enlace ya puesto) y su d por 2 (el desplazamiento en la
+// tabla de interpolación), en el orden en que lo lee sat_interpolar.
 typedef struct {
-    int16_t y;
+    int16_t dy2, y;
     uint16_t tam;              // tamaño << 8 | enlace
     uint16_t attr;
-    int16_t x;
-    int8_t dy, dx;
+    int16_t dx2, x;
 } Spr;
 
 typedef struct {
@@ -80,7 +80,6 @@ typedef struct {
 #define COLA_MAX 48
 #define TIL_SITIOS 480         // celdas del mapa en la VRAM (gen/graficos.py: 137-432)
 #define PILA_PALABRAS 384      // (debajo está la cola: si se sale, la pisa)
-#define MAXD 64                // un objeto que salta más que esto entre dos pasos no se interpola
 
 // Zona de RAM de las escenas (no la hay en la RAM fija del controlador): la copia del mapa del segundo jugador
 // ($3BCAC), que se guarda de otra forma (escena_copia_mapa); hasta que empieza el primer nivel, lo que dejan libre las
@@ -1141,7 +1140,7 @@ static void estrellas_imagen(int n) {
 
 // ---- objetos: lista de sprites --------------------------------------------------------------------------------
 
-_Static_assert(sizeof(Spr) == 10 && __builtin_offsetof(Spr, dy) == 8 && __builtin_offsetof(Spr, dx) == 9,
+_Static_assert(sizeof(Spr) == 12 && __builtin_offsetof(Spr, y) == 2 && __builtin_offsetof(Spr, dx2) == 8,
                "objetos.s escribe los sprites así");
 
 static inline void spr_poner(int sy, int sx, int ancho_c, int alto_c, int j, int8_t dx, int8_t dy) {
@@ -1150,8 +1149,8 @@ static inline void spr_poner(int sy, int sx, int ancho_c, int alto_c, int j, int
     s->tam = (uint16_t)(((ancho_c - 1) << 2 | (alto_c - 1)) << 8 | L.ultimo);
     s->attr = (uint16_t)(hueco_linea[j] << 13 | hueco_celda[j]);
     s->x = (int16_t)(128 + sx);
-    s->dy = dy;
-    s->dx = dx;
+    s->dy2 = (int16_t)(dy * 2);
+    s->dx2 = (int16_t)(dx * 2);
     L.ultimo = L.ultimo == SPR_MAX - 1 ? 2 : (uint16_t)(L.ultimo + 1);      // (como en objetos.s, bob_poner)
     ++L.spr;
     if (L.ultimo == SPR_MAX - 1) { L.llena = 1; L.spr -= SPR_MAX - 2; }
@@ -1272,8 +1271,8 @@ static void lista_iniciar(const Escena* e) {
     L.sitio = e->bobs;
     if (!zona || !vale(e)) return;
     Spr* l = lista_llenar();
-    l[0] = (Spr){128 + LINEA_FIN, 3 << 8 | 1, 0, 1, 0, 0};      // las líneas del marcador, sin sprites (ver arriba)
-    l[1] = (Spr){128 + LINEA_FIN, 3 << 8, 0, 0, 0, 0};
+    l[0] = (Spr){0, 128 + LINEA_FIN, 3 << 8 | 1, 0, 0, 1};      // las líneas del marcador, sin sprites (ver arriba)
+    l[1] = (Spr){0, 128 + LINEA_FIN, 3 << 8, 0, 0, 0};
     L.spr = l + 2;
     e->bobs[-1] = bob_final;
     const Escena* o = e->otra;
@@ -1514,21 +1513,19 @@ void escena_paleta(const volatile uint16_t* color) {
 
 // ---- en cada imagen (interrupción de imagen, al principio del vblank) -----------------------------------------
 
-void sat_interpolar(const Spr* s, int n, const int8_t* t);   // objetos.s
+void sat_interpolar(const Spr* s, int n, const int16_t* t);   // objetos.s
+void sat_copiar(const Spr* s, int n);
+static uint8_t sat_quieta;                      // la tabla ya tiene la escena que se ve, sin interpolar
 
-static void sat_escribir(const int8_t* t) {
+static void sat_escribir(const int16_t* t) {
+    if (!t && sat_quieta) return;
+    sat_quieta = !t;
     VDP_CTRL32 = CMD_VRAM_W(VRAM_SPRITES);
     const Spr* s = vis.spr;
     uint8_t n = vis.n;
     if (!n) { VDP_DATA32 = 0; VDP_DATA32 = 0; return; }
-    if (!t) {
-        for (; n; --n, ++s) {
-            VDP_DATA32 = (uint32_t)(uint16_t)s->y << 16 | s->tam;
-            VDP_DATA32 = (uint32_t)s->attr << 16 | (uint16_t)s->x;
-        }
-        return;
-    }
-    sat_interpolar(s, n, t);
+    if (t) sat_interpolar(s, n, t);
+    else sat_copiar(s, n);
 }
 
 void escena_imagen(void) {
@@ -1543,6 +1540,7 @@ void escena_imagen(void) {
         vis = pub;
         fase = 0;
         vis_on = 1;
+        sat_quieta = 0;
         estado_spr = 0;
         if (!zona) vis.estrellas = 0;
         else if (vis.estrellas) estrellas_reponer(vis.n);
@@ -1558,9 +1556,9 @@ void escena_imagen(void) {
     // cada paso entre sus imágenes hacía que lo rápido fuera a 1/3 de paso por imagen en unos y a 1/4 en otros.
     // En NTSC la primera imagen de la escena llega 0-4/300 s después de su hora; en PAL, 6. Si el juego va tarde, se
     // queda en la escena nueva.
-    const int8_t* t = 0;
+    const int16_t* t = 0;
     int16_t q = (int16_t)(reloj_imagen() - vis.sello);
-    if (q < 18) t = interp_tablas[q < 0 ? 18 : 18 - q] + 128;
+    if (q < 18) t = interp_tablas[q < 0 ? 18 : 18 - q] + MAXD;
     if (estado_spr == 0 || (spr_buf & 0x80)) sat_escribir(t);   // (con una lista, no mientras se llena)
     else ++dbg_spr_ocupada;
     if (vis.estrellas && t) estrellas_imagen(vis.n);

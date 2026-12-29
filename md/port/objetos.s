@@ -52,6 +52,7 @@
     .set    H_INDICE, 960-H_BASE
     .set    H_UNIDAD, 1216-H_BASE
     .set    SPR_MAX, 80
+    .set    SPR, 12
     .set    LINEA_FIN, 192
     .set    MAXD, 64                    | un objeto que salta más que esto entre dos pasos no se interpola
 
@@ -254,6 +255,8 @@ dib_cabe:
     cmp.b   %d7,%d0
     bne.s   dib_marcar
 3:  move.w  %d3,(%a5)+
+    add.w   %d5,%d5                     | (Spr: dy por 2, y, tamaño y enlace, atributos, dx por 2, x)
+    move.w  %d5,(%a4)+
     addi.w  #128,%d2
     move.w  %d2,(%a4)+
     move.w  (%a3)+,%d0
@@ -263,10 +266,10 @@ dib_cabe:
     move.w  (%a3)+,%d0
     move.w  %d0,(%a5)+
     move.w  %d0,(%a4)+
+    add.w   %d4,%d4
+    move.w  %d4,(%a4)+
     addi.w  #128,%d1
     move.w  %d1,(%a4)+
-    move.b  %d5,(%a4)+
-    move.b  %d4,(%a4)+
     clr.w   (%a5)+                      | ord 0
     addq.l  #2,%a3
     addq.w  #1,%d6
@@ -279,7 +282,7 @@ dib_fin:
     rts
 4:  bne.s   5f                          | el último sitio: la tabla sigue por el primero
     st      L+L_LLENA
-    lea     -(SPR_MAX-2)*10(%a4),%a4
+    lea     -(SPR_MAX-2)*SPR(%a4),%a4
     bra     dib_sigue
 5:  moveq   #2,%d6
     bra     dib_sigue
@@ -590,7 +593,7 @@ bob_se_ve:
     exg     %d2,%d3
     bsr.s   hueco_marcar
     exg     %d2,%d3
-    | el sprite: y, tamaño y enlace, atributos (línea de paleta << 13 | celda), x, dy, dx
+    | el sprite: dy por 2, y, tamaño y enlace, atributos (línea de paleta << 13 | celda), dx por 2, x
 bob_poner:
     move.w  %d2,(%a5)+
     moveq   #0,%d0
@@ -598,6 +601,8 @@ bob_poner:
     ror.w   #3,%d0
     adda.w  %d2,%a0                     | H.paso + 2j
     or.w    H_CELDA(%a0),%d0
+    add.w   %d5,%d5
+    move.w  %d5,(%a4)+
     addi.w  #128,%d1
     move.w  %d1,(%a4)+
     lsl.w   #8,%d3
@@ -607,18 +612,18 @@ bob_poner:
     move.w  %d0,(%a5)+
     move.w  %d0,(%a4)+
     addq.l  #2,%a5
+    add.w   %d4,%d4
+    move.w  %d4,(%a4)+
     swap    %d1
     addi.w  #128,%d1
     move.w  %d1,(%a4)+
-    move.b  %d5,(%a4)+
-    move.b  %d4,(%a4)+
     addq.w  #1,%d6
     cmpi.w  #SPR_MAX-1,%d6
     bcc.s   1f
     rts
 1:  bne.s   2f                          | el último sitio: sigue por el primero (encima de los de debajo del todo)
     st      L+L_LLENA
-    lea     -(SPR_MAX-2)*10(%a4),%a4
+    lea     -(SPR_MAX-2)*SPR(%a4),%a4
     rts
 2:  moveq   #2,%d6                      | (tras el último, el primero)
     rts
@@ -720,35 +725,57 @@ bob_alto:
     movea.l L+L_SPR,%a4
     bra     bob_fuera
 
-| void sat_interpolar(const Spr* s, int n, const int8_t* t): los n sprites (n >= 1) con y + t[dy] y x + t[dx] al puerto de
-| datos del VDP, que ya apunta a la tabla de sprites (escena.c, sat_escribir).
-    .globl  sat_interpolar
+| Los n sprites (n >= 1) al puerto de datos del VDP, que ya apunta a la tabla de sprites (escena.c, sat_escribir).
+| void sat_interpolar(const Spr* s, int n, const int16_t* t): con y + t[dy] y x + t[dx].
+| void sat_copiar(const Spr* s, int n): como están.
+    .globl  sat_interpolar, sat_copiar
+    .set    SAT_UNO, 22                 | bytes por sprite en el bucle
 sat_interpolar:
-    movem.l %d2-%d6/%a3,-(%sp)
-    movea.l 28(%sp),%a0
-    move.w  34(%sp),%d6
-    movea.l 36(%sp),%a3
+    move.l  %a2,-(%sp)
+    movea.l 8(%sp),%a0
+    movea.l 16(%sp),%a2
     lea     0xC00000,%a1
-    subq.w  #1,%d6
-1:  movem.w (%a0)+,%d0-%d3              | y, tamaño y enlace, atributos, x
-    move.b  (%a0)+,%d4
-    ext.w   %d4
-    move.b  0(%a3,%d4.w),%d5
-    ext.w   %d5
-    add.w   %d5,%d0
-    swap    %d0
-    move.w  %d1,%d0
-    move.l  %d0,(%a1)
-    move.b  (%a0)+,%d4
-    ext.w   %d4
-    move.b  0(%a3,%d4.w),%d5
-    ext.w   %d5
-    add.w   %d5,%d3
-    swap    %d2
-    move.w  %d3,%d2
-    move.l  %d2,(%a1)
-    dbf     %d6,1b
-    movem.l (%sp)+,%d2-%d6/%a3
+    move.w  14(%sp),%d0                 | n: de 8 en 8, y se entra en el bucle por los que sobran
+    neg.w   %d0
+    moveq   #7,%d1
+    and.w   %d0,%d1
+    asr.w   #3,%d0                      | -(tandas)
+    not.w   %d0                         | tandas - 1
+    move.w  %d0,-(%sp)
+    mulu.w  #SAT_UNO,%d1
+    jmp     1f(%pc,%d1.w)
+1:
+.rept 8
+2:  move.w  (%a0)+,%d1
+    move.w  0(%a2,%d1.w),%d0
+    add.w   (%a0)+,%d0
+    move.w  %d0,(%a1)
+    move.l  (%a0)+,(%a1)
+    move.w  (%a0)+,%d1
+    move.w  0(%a2,%d1.w),%d0
+    add.w   (%a0)+,%d0
+    move.w  %d0,(%a1)
+3:
+.endr
+    subq.w  #1,(%sp)
+    bpl     1b
+    addq.l  #2,%sp
+    movea.l (%sp)+,%a2
+    rts
+    .if     3b-2b-SAT_UNO
+    .error  "SAT_UNO"
+    .endif
+sat_copiar:
+    movea.l 4(%sp),%a0
+    move.w  10(%sp),%d0
+    lea     0xC00000,%a1
+    subq.w  #1,%d0
+1:  addq.l  #2,%a0
+    move.l  (%a0)+,(%a1)
+    move.w  (%a0)+,(%a1)
+    addq.l  #2,%a0
+    move.w  (%a0)+,(%a1)
+    dbf     %d0,1b
     rts
 
 | Una celda del marcador (escena.c, marcador_celda): los 4 planos de sus 8 filas (m, saltos de 40 y 160 bytes) a un
