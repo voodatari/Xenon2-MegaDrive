@@ -72,7 +72,7 @@ def logo_imagen(m, z):
     pant = [[0] * 320 for _ in range(200)]
     filas = [pixeles(m, LOGO + y * 104, 13) for y in range(LOGO_ALTO)]
     mk = mascara(m, z)
-    x0 = 160 + ((-112 * z) >> 4)
+    x0 = 160 + ((-106 * z) >> 4)    # (el juego, -112: 6 puntos a la izquierda del centro)
     y = 100 + ((-80 * z) >> 4)
     for r in range(LOGO_ALTO):
         if not queda(mk, r):

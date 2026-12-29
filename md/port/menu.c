@@ -91,6 +91,7 @@ typedef struct {
     uint8_t listo;                              // el juego de atrás tiene ya sus celdas: cambiar en el vblank
     uint8_t logo_vram[2];                       // zoom del logotipo en CLOGO(j) (0 = ninguno)
     uint8_t vs[2];                              // scroll vertical de cada plano en el juego de atrás
+    uint8_t dy[2];                              // líneas que baja la pantalla de cada juego (bajar)
     uint8_t nspr[2];                            // sprites de la tabla de cada juego (vdp_sat_cache), sin las estrellas
     uint8_t con_estrellas[2];                   // la pantalla del juego j lleva estrellas
     uint16_t azar;
@@ -208,6 +209,16 @@ void menu_reducida(uint32_t a0, uint32_t d0, uint32_t d1, uint32_t d2, uint32_t 
         actual()->usada = 1;
 }
 
+// Puntos a la derecha para centrar una línea de 20 letras (entera): en la rejilla de 16 puntos del juego, un texto con
+// un número impar de letras queda 8 a la izquierda. (Las reducidas, en proporción.)
+static int centrar(const uint8_t* g) {
+    int a = 0, b = 19;
+    uint8_t izq = menu_mapa22['>'], der = menu_mapa22['<'];     // (sin contar el cursor)
+    while (a < 20 && (!g[a] || g[a] == izq)) ++a;
+    while (b > a && (!g[b] || g[b] == der)) --b;
+    return (a + b) & 1 ? 0 : 8;
+}
+
 static Linea* linea_nueva(Pantalla* p) {
     p->usada = 1;
     return p->nl < LINEAS ? &p->l[p->nl++] : 0;
@@ -217,12 +228,12 @@ static Linea* linea_nueva(Pantalla* p) {
 void menu_texto(const uint8_t* s) {
     Linea* l = linea_nueva(actual());
     if (!l) return;
-    l->x = 0;
     l->y = (int16_t)(OPERANDO16(0x7F18) - 8);
     l->letra = 0;
     l->z = 16;
     l->n = 20;
     for (int i = 0; i < 20; ++i) l->g[i] = menu_mapa22[s[i]];
+    l->x = (int16_t)centrar(l->g);
 }
 void menu_texto_zoom(const uint8_t* s) {
     int16_t z = OPERANDO16(0x7F76);
@@ -255,7 +266,7 @@ void menu_fila16(const uint8_t* s, uint32_t pos) {
     if (!l) return;
     uint32_t o = (pos - VAR32(0x406)) & 0xFFFF;
     l->y = (int16_t)(o / 160);
-    l->x = (int16_t)((o % 160) * 8);
+    l->x = (int16_t)((o % 160) * 8 + 8);         // (centradas: el juego las pone 8 a la izquierda)
     l->letra = 1;
     l->z = 16;
     l->n = 15;
@@ -312,8 +323,8 @@ static void estrellas_mover(void) {
             uint16_t z = e->z8 >> 3;
             uint16_t r = estrella_inv[z - 0x3FF];               // 2^24 / z: 2048-16400 ($8588: asl.l #4, divs)
             int16_t px = (int16_t)(160 + (int16_t)(((int32_t)e->x * (int16_t)r) >> 20));
-            int16_t py = (int16_t)(100 + (int16_t)(((int32_t)e->y * (int16_t)r) >> 20));
-            if ((uint16_t)px < 320 && (uint16_t)py < 200) {
+            int16_t py = (int16_t)(112 + (int16_t)(((int32_t)e->y * (int16_t)r) >> 20));
+            if ((uint16_t)px < 320 && (uint16_t)py < 224) {
                 q->x = (uint16_t)px;
                 q->y = (uint8_t)py;
                 q->c = menu_color_estrella[(z >> 10) & 7];
@@ -548,11 +559,25 @@ static void escribir_planos(const Pantalla* p, int j) {
         if (donde[i] == 2 && p->l[i].z == 16) ((Linea*)&p->l[i])->z = 17;   // 17: entera en sprites
 }
 
+// Líneas que baja la pantalla: las 200 del Amiga van en el centro de las 224; los menús (sin logotipo, solo líneas
+// enteras desde la 4 y con sitio debajo) quedaban pegados arriba y bajan más, todos lo mismo.
+static uint8_t bajar(const Pantalla* p) {
+    int y0 = 200, y1 = 0;
+    for (int i = 0; i < p->nl; ++i) {
+        const Linea* l = &p->l[i];
+        if (p->logo || l->letra || l->z < 16) return 12;
+        if (l->y < y0) y0 = l->y;
+        if (l->y + 22 > y1) y1 = l->y + 22;
+    }
+    return y0 == 4 && y1 <= 170 ? 31 : 12;
+}
+
+static uint8_t spr_dy;                          // lo que bajan los que se escriben (publicar)
 static uint16_t spr_tam;                        // tamaño del último sprite escrito (para cerrar la lista)
 static void spr(uint16_t sat, int n, int y, uint16_t tam, uint16_t attr, int x) {
     uint16_t sr = vdp_tomar();
     VDP_CTRL32 = CMD_VRAM_W(sat + n * 8);
-    VDP_DATA = (uint16_t)(y + 128);
+    VDP_DATA = (uint16_t)(y + 128 + spr_dy);
     VDP_DATA = (uint16_t)(tam << 8 | (n + 1));
     VDP_DATA = attr;
     VDP_DATA = (uint16_t)(x + 128);
@@ -632,7 +657,8 @@ static int sprites(const Pantalla* p, int j) {
         for (int q = 0; q < l->n && n < 80; ++q) {
             if (rr[q] == 0xFF) continue;
             uint16_t patron = zs < 16 ? (uint16_t)(celda + rr[q] * paso) : (uint16_t)(C22 + (l->g[q] - 1) * 6);
-            spr(sat, n++, (2 * l->y + zt - dyc - zs) >> 1, tam, (uint16_t)(0x8000 | patron), 160 - 10 * zs + zs * q);
+            spr(sat, n++, (2 * l->y + zt - dyc - zs) >> 1, tam, (uint16_t)(0x8000 | patron),
+                160 - 10 * zs + zs * q + ((centrar(l->g) * zs) >> 4));
             ++l->ns;
         }
         if (dz && l->ns) {
@@ -823,7 +849,7 @@ static int zoom_imagen(void) {
         }
         c->l = (uint8_t)z;
         int32_t yc = (int32_t)c->yc2 * 16 + (((int32_t)(int16_t)(zv - zs) * c->dyz) >> 8);   // 2y + z, en 1/16
-        uint16_t y = (uint16_t)(zv < 8 ? 0 : (int16_t)((yc - zv) >> 5) + 128);
+        uint16_t y = (uint16_t)(zv < 8 ? 0 : (int16_t)((yc - zv) >> 5) + 128 + M.dy[d]);
         // la tabla de sprites con incremento 8: una pasada por campo (y; tamaño y patrón si cambian; x)
         uint16_t base = (uint16_t)(sat + c->s0 * 8);
         int ns = c->ns;
@@ -844,6 +870,10 @@ static int zoom_imagen(void) {
         }
         VDP_CTRL32 = CMD_VRAM_W(base + 6);
         int16_t x16 = (int16_t)(160 * 16 - 10 * zv + 8 + 128 * 16);
+        int ca = 0, cb = 19;                    // (centrar, con las ranuras)
+        while (ca < 20 && c->ranura[ca] == 0xFF) ++ca;
+        while (cb > ca && c->ranura[cb] == 0xFF) --cb;
+        if (!((ca + cb) & 1)) x16 = (int16_t)(x16 + (zv >> 1));
         for (int q = 0, k = 0; q < 20 && k < ns; ++q, x16 = (int16_t)(x16 + zv)) {
             if (c->ranura[q] == 0xFF) continue;
             VDP_DATA = (uint16_t)(x16 >> 4);
@@ -887,6 +917,7 @@ static void publicar(Pantalla* p) {
         if (!l->letra && l->z == 16 && M.dur && cambio_zoom(p, l, 16, &dyc) > 0) l->z = 18;
         else if (l->z == 16 && M.dur && continua(l) >= 0) l->z = 19;
     }
+    M.dy[j] = spr_dy = bajar(p);
     escribir_planos(p, j);
     M.nspr[j] = (uint8_t)sprites(p, j);
     for (int i = 0; i < p->nl; ++i)
@@ -903,8 +934,8 @@ static void cambiar(int j) {
     vdp_reg(0x05, base_sat[j] >> 9);
     vdp_sat_cache(base_sat[j], M.nspr[j]);
     VDP_CTRL32 = CMD_VSRAM_W(0);
-    VDP_DATA = M.vs[0];
-    VDP_DATA = M.vs[1];
+    VDP_DATA = (uint16_t)(M.vs[0] - M.dy[j]);
+    VDP_DATA = (uint16_t)(M.vs[1] - M.dy[j]);
     M.juego = (uint8_t)j;
     M.listo = 0;
 }

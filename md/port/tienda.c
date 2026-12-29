@@ -69,6 +69,7 @@ extern const uint8_t tienda_persiana[];         // persiana de casilla y 4 ruido
 #define ALTA0 1920                              // $F000-$FFFF: más caché
 #define ALTA_U 16
 #define BASE_SAT 0xD000
+#define ARRIBA 12                               // las 200 líneas del Amiga, en el centro de las 224
 
 #define NDYN 56
 #define NPER 24
@@ -543,7 +544,7 @@ void tienda_entrar(void) {
         const Gid* g = &tienda_gid[id];
         T.gid_hoja[k] = (uint16_t)id;
         for (int i = 0; i < g->npz && T.pz_total < N_PIEZAS; ++i)
-            T.pz_y[T.pz_total++] = (int16_t)((hojas[k].y + tienda_piezas[g->pz + i].dy + 128) |
+            T.pz_y[T.pz_total++] = (int16_t)((hojas[k].y + tienda_piezas[g->pz + i].dy + 128 + ARRIBA) |
                                              (k && hojas[k].signo < 0 ? 0x4000 : 0));
         if (!k) T.pz_panel = T.pz_total;
     }
@@ -557,7 +558,8 @@ void tienda_entrar(void) {
     VDP_CTRL32 = CMD_VRAM_W(VRAM_HSCROLL);
     VDP_DATA32 = 0;
     VDP_CTRL32 = CMD_VSRAM_W(0);
-    VDP_DATA32 = 0;
+    VDP_DATA = (uint16_t)-ARRIBA;
+    VDP_DATA = (uint16_t)-ARRIBA;
     dma(0, tienda_fondo_celdas, (uint32_t)tienda_fondo_n * 16);
     for (int r = 0; r < 32; ++r) fondo_fila(r);
     if (VAR16(0x428)) parche(3, 0);             // dos jugadores
@@ -661,7 +663,7 @@ static uint16_t recortar(int j, const Gid* g, const Pieza* pz, int filas, uint8_
 static inline void poner_sprite(int n, int y, uint8_t tam, uint16_t celda, uint16_t x) {
     if (n >= 80) return;
     uint16_t* d = &T.sat[n * 4];
-    *d++ = (uint16_t)(y + 128);
+    *d++ = (uint16_t)(y + 128 + ARRIBA);
     *d++ = (uint16_t)(tam << 8 | (n + 1));
     *d++ = celda;
     *d = x;                                     // (tal cual: 0 = máscara)
