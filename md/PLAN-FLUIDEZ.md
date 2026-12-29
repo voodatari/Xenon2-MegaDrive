@@ -34,13 +34,26 @@ Reparto con 130 objetos o más (ROM normal, NTSC, ciclos por paso; partidas de l
 | Interpolar, escena_imagen, mapa, caja contra lista, subir patrones | 96K | 103K |
 | TOTAL | 574K | 681K |
 
+## Punto de partida (medido con `medicion/medir.py`, 77c9ed0 + contador)
+
+Porcentaje de imágenes perdidas. "Fija": la partida del Amiga paso a paso (ROM de depuración) con la temporización de
+NTSC calculada; es la misma con cualquier ROM, así que sirve para comparar. "Real": la ROM normal a velocidad de
+consola; la partida se desvía y varía (el nivel 5 da entre 20 y 29 % según la ROM).
+
+| Partida | nivel1 | nivel2 | nivel3 | nivel4 | nivel5 | jefe1 | jefe4 | aval.1 | aval.2 | aval.4 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Fija | 0,0 | 1,5 | 7,0 | 10,9 | 6,6 | 8,6 | 7,6 | 45,2 (70 pasos) | 3,6 | 5,6 |
+| Real | 0,0 | 1,4 | 16,3 | 6,0 | 24,8 | 8,3 | 9,7 | 8,4 | 5,1 | 12,6 |
+
+El contador en pantalla cuesta ~500 ciclos por paso de media (hasta 9 000 cuando repinta).
+
 ## Fases
 
 Cada una se comprueba antes de seguir: misma memoria del juego paso a paso, capturas idénticas, imágenes perdidas
 medidas.
 
-0. **Medir**: contador de imágenes perdidas en pantalla (`--contador`), `medicion/medir.py` y las partidas de avalancha
-   (`level*_flood`, que sueltan todos los sucesos de golpe) como prueba con el máximo de objetos.
+0. **Medir** (hecho): contador de imágenes perdidas en pantalla (`--contador`), `medicion/medir.py` y las partidas de
+   avalancha (`level*_flood`, que sueltan todos los sucesos de golpe y llegan a 160 objetos) como prueba con el máximo.
 1. **Trabajo que sobra**:
    - motor de sonido del Amiga en partida: no se oye y gasta 28-46K. `efectos_preparar` lee de él el canal activo
      (`EF_REGISTROS + 36*(c+1) + 26`) y `EF_DESPACHO` (`$2094`) para saber cuándo acaba un efecto: hace falta otra cosa;
