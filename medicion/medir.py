@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Imágenes perdidas y reparto de la carga, a velocidad de consola (NTSC), con las partidas grabadas.
+"""Imágenes perdidas y reparto de la carga con las partidas grabadas (md/PLAN-FLUIDEZ.md).
 
-Construye (o usa) una ROM normal sin sonido ni intro, la pasa por el banco (`--cobrar-drv --ntsc --partes`) con cada
-partida y resume. Una imagen perdida = una VBL del juego de más en un paso (PLAN-FLUIDEZ.md). Solo cuentan los pasos de
-partida (tras la imagen 1200 y con 12 objetos o más).
+Dos modos:
+  fijo (por defecto): ROM de depuración; la partida es la del Amiga paso a paso (la misma con cualquier ROM), se mide el
+       trabajo de cada paso y las imágenes perdidas en NTSC se calculan con un modelo de la temporización. Sirve para
+       comparar dos ROM (--comparar) y para ver cuánto se gana.
+  real: ROM normal a velocidad de consola (--cobrar-drv --ntsc). Cuenta las VBL de más de verdad, pero la partida se
+       desvía de la grabación y dos ROM no juegan lo mismo (el nivel 5 da entre 20 y 29 % según la ROM).
+Las ROM van sin sonido ni intro (el banco no emula el Z80). Solo cuentan los pasos de partida (tras la imagen 1200 y
+con 12 objetos o más).
 
-uso: python -I medicion/medir.py [partida...] [--rom DIR] [--nombre ETIQUETA] [--paralelo N] [--reparto]
+uso: python -I medicion/medir.py [partida...] [--modo fijo|real] [--nombre ETIQUETA] [--comparar ETIQUETA] [--reparto]
      partidas: de ../Xenon2-Enhanced-Recomp/tests/replays, sin .txt (por defecto, las de PARTIDAS)
 Resultados en medicion/salida/medir/ETIQUETA/ (fuera de git). La ROM de la medida va a una carpeta temporal.
 """
 import argparse
+import math
 import subprocess
 import sys
 import tempfile
@@ -22,6 +28,10 @@ EXE = ROOT / "out" / "banco68k" / "banco.exe"
 ASSETS = ROOT.parent / "build" / "recompdata" / "assets"
 REPLAYS = ROOT.parent / "Xenon2-Enhanced-Recomp" / "tests" / "replays"
 SGDK = ROOT.parent / "deps-md" / "sgdk"
+IMAGEN = 488 * 262                      # ciclos de una imagen NTSC
+MUSICA = 1 / 0.962                      # el Z80 leyendo la música de la ROM se lleva ~4 % (estimación)
+EFECTOS_POR_PASO = 7200                 # música y efectos: reserva de 2000 ciclos por imagen, 3,6 imágenes
+POR_IMAGEN = (8, 11, 12, 13, 22, 23)    # zonas que van por imagen (en el modo fijo se escalan a 3,6 imágenes)
 PARTIDAS = ["level1_play", "level2", "level3", "level4", "level5", "boss1", "level4_boss",
             "level1_flood", "level2_flood", "level4_flood"]
 
@@ -37,12 +47,12 @@ ZONAS_CTRL = {
          "int_imagen", "imagen_entrada", "imagen_tecla", "reloj_imagen", "imagen_vdp"],
     14: ["bob_preparar", "bloque_preparar"],
     15: ["escena_lista.part.0", "escena_lista", "escena_empezar", "escena_tiles", "escena_cambio"],
-    23: ["musica_imagen", "efectos_imagen", "sonido_imagen"]}
+    23: ["musica_imagen", "efectos_imagen", "sonido_imagen"], 24: ["cont_paso", "cont_pintar", "cont_celda"]}
 NOMBRES = {0: "colisiones de punto", 1: "lista de sprites", 2: "curvas", 3: "guion de trayectorias", 4: "formaciones",
            5: "bucles de listas", 6: "caja de objeto", 7: "estrellas", 8: "motor de sonido", 9: "mapa",
            10: "subir patrones", 11: "interpolar", 12: "escena_imagen", 13: "marcador/entrada", 14: "bobs lentos",
            15: "preparar escena", 16: "apuntar objetos", 17: "animación", 19: "resto del juego",
-           20: "resto del controlador", 21: "caja contra lista", 22: "VBL del juego", 23: "música/efectos"}
+           20: "resto del controlador", 21: "caja contra lista", 22: "VBL del juego", 23: "música/efectos", 24: "contador"}
 
 
 def run(cmd, log):
@@ -52,11 +62,11 @@ def run(cmd, log):
         sys.exit("falló (ver %s): %s" % (log, " ".join(str(c) for c in cmd)))
 
 
-def construir(rom_dir, log):
+def construir(rom_dir, log, extra):
     rom_dir.mkdir(parents=True, exist_ok=True)
     (rom_dir / "x2md.bin").unlink(missing_ok=True)      # si falla, no se mide la vieja
     run([sys.executable, "-I", ROOT / "md" / "construir.py", "--assets", ASSETS, "--sin-sonido", "--sin-intro",
-         "--out", rom_dir], log)
+         *extra, "--out", rom_dir], log)
 
 
 def banco_al_dia(log):
@@ -83,46 +93,86 @@ def rangos(rom_dir, salida):
     salida.write_text("\n".join(lineas) + "\n")
 
 
-def medir(nombre, rom_dir, partes, salida, frames):
+def medir(nombre, rom_dir, partes, salida, frames, modo):
     out = salida / (nombre + ".txt")
-    run([EXE, "--consola", "--cobrar-drv", "--ntsc", "--ciclos", "488", "--ganchos", rom_dir / "ganchos.txt",
+    ritmo = ["--cobrar-drv", "--ntsc"] if modo == "real" else []
+    run([EXE, "--consola", *ritmo, "--ciclos", "488", "--ganchos", rom_dir / "ganchos.txt",
          "--assets", ASSETS, "--rom", rom_dir / "x2md.bin", "--mapa", ROOT / "out" / "md" / "consola" / "mapa_banco.txt",
          "--guion", REPLAYS / (nombre + ".txt"), "--frames", frames, "--partes", partes, out], salida / (nombre + ".log"))
     return out
 
 
-def leer(fichero):
-    """Pasos de partida: (imagen, imágenes, VBL del juego, VBL de más, zonas, objetos, carga en ciclos)."""
+def leer(fichero, modo):
+    """Pasos de partida: imagen, imágenes, VBL del juego y de más, ciclos por zona, objetos y trabajo en ciclos."""
     pasos, t_antes = [], None
     for linea in open(fichero):
         v = list(map(int, linea.split()))
-        f, d, zonas, objetos, t, pide = v[0], v[1], v[6:38], v[46:51], v[51], (v[52] + 1) // 2
+        f, d, vdp, zonas, objetos, t, pide = v[0], v[1], v[4], v[6:38], v[46:51], v[51], (v[52] + 1) // 2
         vbl = ((t - t_antes) & 0xFFFF) // 2 if t_antes is not None else 0
         t_antes = t
         if f <= 1200 or d < 2 or d > 12 or sum(objetos) < 12 or max(objetos) >= 300 or not 0 < vbl <= 30:
             # (300: el banco deja de recorrer una lista a medio cambiar)
             continue
+        zonas[18] = 0                                   # la espera no es trabajo
+        if modo == "fijo":
+            zonas[7] = 0                                # las estrellas solo cuestan así en la ROM de depuración
+            for k in POR_IMAGEN:
+                zonas[k] = int(zonas[k] * 3.6 / d)
         pasos.append(dict(f=f, d=d, vbl=vbl, perdidas=max(0, vbl - pide), zonas=zonas, n=sum(objetos),
-                          carga=sum(zonas) - zonas[18]))
+                          objetos=objetos, carga=sum(zonas) + vdp))
     return pasos
 
 
-def resumen(nombre, pasos):
+def modelo(pasos):
+    """Imágenes perdidas en NTSC con los trabajos medidos: cada paso tarda lo que su trabajo y no antes de sus 3 VBL
+    del juego (5 de cada 6 imágenes). Devuelve (% de imágenes perdidas, % de pasos tarde, peor retraso)."""
+    vbl = lambda t: t - t // 6
+    libre, visto, tarde, perdidas, peor = 0.0, 0, 0, 0, 0
+    for p in pasos:
+        libre = max(libre, visto) + (p["carga"] * MUSICA + EFECTOS_POR_PASO) / IMAGEN
+        a_tiempo = visto + 1
+        while vbl(a_tiempo) - vbl(visto) < 3:
+            a_tiempo += 1
+        real = max(a_tiempo, math.ceil(libre - 1e-9))
+        if real > a_tiempo:
+            tarde += 1
+            perdidas += real - a_tiempo
+            peor = max(peor, real - a_tiempo)
+        visto = real
+    return 100 * perdidas / visto, 100 * tarde / len(pasos), peor
+
+
+def resumen(nombre, pasos, modo):
     if not pasos:
         print("%-13s sin pasos de partida" % nombre)
         return
     n = len(pasos)
-    vbl = sum(p["vbl"] for p in pasos)
-    perd = sum(p["perdidas"] for p in pasos)
-    hist = {}
-    for p in pasos:
-        hist[p["d"]] = hist.get(p["d"], 0) + 1
     carga = sorted(p["carga"] for p in pasos)
-    print("%-13s pasos %4d  perdidas %5.1f%% (%4d)  pasos tarde %5.1f%%  peor %d  carga media %6d p99 %6d  "
-          "objetos máx %3d  imágenes/paso %s" % (
-              nombre, n, 100 * perd / vbl, perd, 100 * sum(p["perdidas"] > 0 for p in pasos) / n,
-              max(p["perdidas"] for p in pasos), sum(carga) // n, carga[n * 99 // 100], max(p["n"] for p in pasos),
-              " ".join("%d:%d" % kv for kv in sorted(hist.items()))))
+    if modo == "fijo":
+        perd, tarde, peor = modelo(pasos)
+    else:
+        vbl = sum(p["vbl"] for p in pasos)
+        perd = 100 * sum(p["perdidas"] for p in pasos) / vbl
+        tarde = 100 * sum(p["perdidas"] > 0 for p in pasos) / n
+        peor = max(p["perdidas"] for p in pasos)
+    print("%-13s pasos %4d  perdidas %5.1f%%  pasos tarde %5.1f%%  peor %d  carga media %6d p99 %6d máx %7d  "
+          "objetos máx %3d" % (nombre, n, perd, tarde, peor, sum(carga) // n, carga[n * 99 // 100], carga[-1],
+                               max(p["n"] for p in pasos)))
+
+
+def comparar(nombre, pasos, otros, etiqueta):
+    """Comprueba que es la misma partida que en ETIQUETA (mismos pasos y objetos) y dice cuánto cambia el trabajo."""
+    a, b = [(p["f"], p["objetos"]) for p in pasos], [(p["f"], p["objetos"]) for p in otros]
+    if a != b:
+        k = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+        print("%-13s NO es la misma partida que %s (se separan en el paso %d, imagen %s)" % (
+            nombre, etiqueta, k, a[k][0] if k < len(a) else "-"))
+        return
+    dif = sum(p["carga"] - q["carga"] for p, q in zip(pasos, otros)) // len(pasos)
+    zonas = [sum(p["zonas"][k] - q["zonas"][k] for p, q in zip(pasos, otros)) // len(pasos) for k in range(32)]
+    print("%-13s misma partida que %s; trabajo medio %+d ciclos por paso:" % (nombre, etiqueta, dif),
+          ", ".join("%s %+d" % (NOMBRES.get(k, str(k)), z) for k, z in sorted(enumerate(zonas), key=lambda kz: kz[1])
+                    if abs(z) >= 500))
 
 
 def reparto(datos, minimo=130):
@@ -144,7 +194,10 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("partidas", nargs="*", default=PARTIDAS)
-    ap.add_argument("--rom", help="carpeta con x2md.bin, x2md.elf y ganchos.txt ya construidos")
+    ap.add_argument("--rom", help="carpeta con x2md.bin, x2md.elf y ganchos.txt ya construidos (con su modo)")
+    ap.add_argument("--modo", choices=("fijo", "real"), default="fijo")
+    ap.add_argument("--comparar", help="ETIQUETA de otra medida del modo fijo: misma partida y diferencia de trabajo")
+    ap.add_argument("--extra", default="", help="opciones de construir.py, separadas por comas (p. ej. --contador)")
     ap.add_argument("--nombre", default="actual")
     ap.add_argument("--paralelo", type=int, default=4)
     ap.add_argument("--frames", type=int, default=5500)
@@ -159,15 +212,22 @@ def main():
             rom_dir = Path(args.rom).resolve()
         else:
             rom_dir = Path(tempfile.gettempdir()) / "x2md_medir" / args.nombre
-            construir(rom_dir, salida / "construir.log")
+            construir(rom_dir, salida / "construir.log",
+                      (["--depurar"] if args.modo == "fijo" else []) + [x for x in args.extra.split(",") if x])
         print("ROM de la medida: %s" % (rom_dir / "x2md.bin"))
         partes = salida / "rangos.txt"
         rangos(rom_dir, partes)
         with ThreadPoolExecutor(args.paralelo) as ex:
-            list(ex.map(lambda p: medir(p, rom_dir, partes, salida, args.frames), args.partidas))
-    datos = [(p, leer(salida / (p + ".txt"))) for p in args.partidas]
+            list(ex.map(lambda p: medir(p, rom_dir, partes, salida, args.frames, args.modo), args.partidas))
+        (salida / "modo.txt").write_text(args.modo)
+    modo = (salida / "modo.txt").read_text() if (salida / "modo.txt").exists() else args.modo
+    datos = [(p, leer(salida / (p + ".txt"), modo)) for p in args.partidas]
     for nombre, pasos in datos:
-        resumen(nombre, pasos)
+        resumen(nombre, pasos, modo)
+    if args.comparar:
+        otra = salida.parent / args.comparar
+        for nombre, pasos in datos:
+            comparar(nombre, pasos, leer(otra / (nombre + ".txt"), modo), args.comparar)
     if args.reparto:
         reparto(datos)
 
