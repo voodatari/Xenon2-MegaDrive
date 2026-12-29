@@ -1,34 +1,47 @@
 | SPDX-License-Identifier: GPL-3.0-or-later
-| Lista de sprites de una escena (escena.c, objetos_preparar), de los objetos que apuntó bob_registrar (enganches.s).
-| Para cada uno, del de encima al de abajo: quita los repetidos (el mismo gráfico en el mismo sitio que el de encima:
-| el jefe del nivel 3 repite piezas y en la consola cada copia gasta sprites de la línea), le pone ord (cuántos del mismo
-| objeto del juego van seguidos encima), lo busca en la escena anterior (mismo objeto y ord, hasta 8 por detrás del
-| cursor: el orden casi no cambia) para la interpolación y hace su sprite.
-| Casi todos son los del paso anterior con el mismo gráfico y siguen dentro de la pantalla: esos heredan de su pareja el
-| hueco de los patrones, los atributos y el tamaño, y solo cambia su sitio (camino corto, desde 15). Los demás (31) leen
-| la cabecera del gráfico y buscan sus patrones por la clave; lo que no es un gráfico de una banda (hasta 32 líneas) con
-| los patrones ya en la VRAM va al C: bloques de tiles (bloque_preparar), gráficos más altos (bob_preparar) y patrones que
-| hay que subir (bob_hueco_lento).
-| Los desplazamientos son los de Escena, Huecos y Spr en escena.c (allí se comprueban con _Static_assert).
+| Lista de sprites de una escena (escena.c): del objeto que dibuja el juego a su sprite, de una vez.
+| El bucle de dibujo del juego ($3606-$362E: sus cinco listas de objetos) se hace aquí (eng_dibujo_c): casi todos se
+| dibujan con $128E ($E12 salta ahí) o con nada ($3130, $E48), y su sprite se hace según se recorren, sin llamar a la
+| rutina ni apuntarlos para volver a leerlos. Los demás llaman a la suya, que los apunta con bob_registrar (enganches.s);
+| esos, y lo que se dibuja fuera del bucle, los pasa a sprites lista_procesar. Si al llegar al bucle no se puede empezar
+| la lista (lista_empezar: la anterior aún no está en pantalla, sin zona o sin nivel), o con --exacto, se apunta todo y
+| la hace lista_procesar al preparar la escena.
+| Van en el orden del juego, el de debajo primero. En la tabla del VDP el primero de la cadena es el de encima: cada
+| sprite enlaza con el anterior, y el segundo de la tabla (los dos que tapan el marcador), con el último. Si hay más de
+| los que caben, la tabla da la vuelta y quedan los de encima.
+| Cada objeto deja un registro (Bob) para el paso siguiente: con él se busca su pareja (mismo objeto y ord, cuántos del
+| mismo objeto van seguidos debajo; hasta 8 por delante del cursor, el orden casi no cambia, y en cada una
+| de las cinco listas el cursor va a donde empezó en el paso anterior) para la interpolación. Los que
+| siguen con el mismo gráfico dentro de la pantalla heredan de su pareja hueco, atributos y tamaño (camino corto, en el
+| bucle). Los demás (bob_hacer) leen la cabecera del gráfico y buscan sus patrones por la clave; lo que no es un gráfico
+| de una banda (hasta 32 líneas) con los patrones ya en la VRAM va al C: bloques de tiles (bloque_preparar), gráficos más
+| altos (bob_preparar) y patrones que hay que subir (bob_hueco_lento). Un gráfico igual y en el mismo sitio que el de
+| debajo no se pone (el jefe del nivel 3 repite piezas, y en la consola cada copia gasta sprites de la línea).
+| Los desplazamientos son los de Escena, Lista, Huecos y Spr en escena.c (allí se comprueban con _Static_assert).
 
-    .set    E_BOBS, 0
-    .set    E_OTRA, 4
-    .set    E_LIBRE, 8
-    .set    E_GEN, 16
-    .set    E_N, 18
-    | Registro (Bob): gráfico | tipo << 24, x, y, objeto del juego, dy, dx, ord, hueco ($FF = no es un sprite de una
-    | banda que se vea), atributos y tamaño << 8 de su sprite
-    .set    B_GFX, 0
-    .set    B_X, 4
-    .set    B_Y, 6
-    .set    B_OBJ, 8
-    .set    B_DY, 10
-    .set    B_DX, 11
-    .set    B_ORD, 12
-    .set    B_HUECO, 13
+    .include "juego.inc"
+
+    | Registro (Bob): objeto del juego, gráfico | tipo << 24, x, y, hueco ($FFFF = no es un sprite de una banda que se
+    | vea), tamaño << 8 y atributos de su sprite, ord
+    .set    B_OBJ, 0
+    .set    B_GFX, 2
+    .set    B_X, 6
+    .set    B_Y, 8
+    .set    B_HUECO, 10
+    .set    B_TAM, 12
     .set    B_ATTR, 14
-    .set    B_TAM, 16
+    .set    B_ORD, 16
     .set    BOB, 18
+    | Estado de la lista (L)
+    .set    L_CURSOR, 0                 | siguiente objeto de la escena anterior que se mira
+    .set    L_SPR, 4                    | sitio del siguiente sprite
+    .set    L_SITIO, 8                  | sitio del siguiente objeto
+    .set    L_FIN, 12                   | detrás del último objeto de la escena anterior (hay uno con objeto 0 y ord $FF)
+    .set    L_ULTIMO, 16                | número del último sprite puesto
+    .set    L_LLENA, 18                 | se ha usado el último sitio de la tabla
+    .set    L_ACTIVA, 19
+    .set    L_NAVE, 20                  | x, y de la nave
+    .set    L_NAVED, 24                 | su dy, dx (0 = no se sabe)
     | tablas de los huecos, desde a6 = H + 576 (H.paso)
     .set    H_BASE, 576
     .set    H_CLAVE, 0-H_BASE
@@ -41,363 +54,671 @@
     .set    SPR_MAX, 80
     .set    LINEA_FIN, 192
     .set    MAXD, 64                    | un objeto que salta más que esto entre dos pasos no se interpola
-    | variables en la pila
-    .set    L_PASO, 0                   | [paso] (byte)
-    .set    L_TAM, 2
-    .set    ARG_E, L_TAM+48             | 11 registros guardados + la vuelta
-    .set    ARG_SPR, L_TAM+52
-    .set    ARG_NAVE, L_TAM+56          | x << 16 | y de la nave
-    .set    ARG_NAVED, L_TAM+60         | su dy << 8 | dx en la palabra baja (0 = no se sabe)
 
     .section .text
-    .globl  objetos_lista
-| void objetos_lista(const Escena* e, Spr* spr, uint32_t nave, uint32_t naved): del último objeto apuntado al primero (el de encima, primero), hasta
-| SPR_MAX sprites; deja en nspr cuántos ha puesto. Detrás del último objeto de la escena hay sitio para otro (el tope
-| lo deja libre): ahí se pone uno que no es igual a ninguno.
-| Registros: a2 = objeto, a3 = cursor en la escena anterior (el siguiente que se mira), a4 = su primer objeto,
-| a5 = siguiente sprite, a6 = H.paso, d6 = sprites puestos, d7 = objetos que quedan.
-objetos_lista:
-    movem.l %d2-%d7/%a2-%a6,-(%sp)
-    lea     -L_TAM(%sp),%sp
-    movea.l ARG_E(%sp),%a0
-    movea.l ARG_SPR(%sp),%a5
+| Registros mientras se hace la lista: a3 = cursor, a4 = sitio del sprite, a5 = sitio del objeto, a6 = H.paso,
+| d6 = último sprite puesto, d7.b = paso.
+lista_cargar:
+    movem.l L,%a3-%a5
     lea     H+H_BASE,%a6
-    move.b  paso,L_PASO(%sp)
-    move.w  E_N(%a0),%d7
-    movea.l E_LIBRE(%a0),%a2
-    moveq   #-1,%d0
-    move.l  %d0,B_GFX(%a2)
-    clr.w   B_OBJ(%a2)
-    suba.l  %a3,%a3                     | sin escena anterior: cursor antes del primero
-    movea.w #1,%a4
-    movea.l E_OTRA(%a0),%a1             | la escena anterior, si es de esta generación
-    move.w  E_GEN(%a1),%d0
-    cmp.w   gen,%d0
-    bne.s   1f
-    movea.l E_BOBS(%a1),%a4
-    movea.l E_LIBRE(%a1),%a3            | el cursor empieza en su último objeto
-    lea     -BOB(%a3),%a3
-1:  moveq   #0,%d6                      | tras los que ya hay (nspr)
-    move.b  nspr,%d6
-    move.w  %d6,%d0
-    mulu.w  #10,%d0
-    adda.l  %d0,%a5
-    dbf     %d7,10f
-    bra     99f
-
-10: lea     -BOB(%a2),%a2
-    move.l  (%a2),%d0                   | gráfico | tipo << 24
-    move.w  B_OBJ(%a2),%d4
-    cmp.l   BOB+B_GFX(%a2),%d0
-    bne.s   13f
-    move.l  B_X(%a2),%d1
-    cmp.l   BOB+B_X(%a2),%d1
-    beq     70f                         | repetido del de encima
-13: moveq   #0,%d5                      | ord
-    cmp.w   BOB+B_OBJ(%a2),%d4
-    beq     72f
-14: move.b  %d5,B_ORD(%a2)
-    cmpa.l  %a4,%a3
-    bcs     30f                         | no quedan en la anterior
-    cmp.w   B_OBJ(%a3),%d4
-    bne     20f
-    cmp.b   B_ORD(%a3),%d5
-    bne     20f
-    movea.l %a3,%a0
-15: lea     -BOB(%a0),%a3               | a0 = pareja; el cursor pasa detrás
-    cmp.l   (%a0),%d0
-    bne     25f
-    | el mismo gráfico: lo que se ha movido (la pareja menos este)
-    move.w  B_X(%a2),%d1
-    move.w  B_X(%a0),%d2
-    sub.w   %d1,%d2
-    move.w  B_Y(%a2),%d3
-    move.w  B_Y(%a0),%d5
-    sub.w   %d3,%d5
-    move.w  %d2,%d4
-    addi.w  #MAXD,%d4
-    cmpi.w  #2*MAXD,%d4
-    bhi     30f
-    move.w  %d5,%d4
-    addi.w  #MAXD,%d4
-    cmpi.w  #2*MAXD,%d4
-    bhi     30f
-    move.b  %d5,B_DY(%a2)
-    move.b  %d2,B_DX(%a2)
-    moveq   #0,%d4
-    move.b  B_HUECO(%a0),%d4
-    bmi     31f
-    | con su esquina dentro de la pantalla se ve seguro
-    movea.l %d0,%a1                     | (el 68000 no usa el byte alto de la dirección)
-    sub.w   (%a1),%d1
-    cmpi.w  #320,%d1
-    bcc     31f
-    sub.w   2(%a1),%d3
-    cmpi.w  #LINEA_FIN,%d3
-    bcc     31f
-    | su hueco se usó en el paso anterior (nadie lo ha podido coger desde entonces) o ya en este
-    move.b  0(%a6,%d4.w),%d2
-    cmp.b   L_PASO(%sp),%d2
-    beq.s   17f
-    addq.b  #1,%d2
-    cmp.b   L_PASO(%sp),%d2
-    bne     31f
-    lea     0(%a6,%d4.w),%a1            | (hueco_usar: el hueco y sus unidades)
-    move.b  %d2,(%a1)
-    moveq   #0,%d5
-    move.b  H_U0(%a1),%d5
-    move.b  H_NU(%a1),%d0
-    lea     H_UNIDAD(%a6),%a1
-    adda.w  %d5,%a1
-16: move.b  %d2,(%a1)+
-    subq.b  #1,%d0
-    bne.s   16b
-17: cmpi.w  #SPR_MAX,%d6
-    bcc     91f
-    move.b  %d4,B_HUECO(%a2)
-    addi.w  #128,%d3
-    move.w  %d3,(%a5)+
-    addq.w  #1,%d6
-    move.w  B_TAM(%a0),%d0
-    move.w  %d0,B_TAM(%a2)
-    move.b  %d6,%d0
-    move.w  %d0,(%a5)+
-    move.w  B_ATTR(%a0),%d0
-    move.w  %d0,B_ATTR(%a2)
-    move.w  %d0,(%a5)+
-    addi.w  #128,%d1
-    move.w  %d1,(%a5)+
-    move.w  B_DY(%a2),(%a5)+
-90: dbf     %d7,10b
-99: move.b  %d6,nspr
-    lea     L_TAM(%sp),%sp
-    movem.l (%sp)+,%d2-%d7/%a2-%a6
+    move.w  L+L_ULTIMO,%d6
+    move.b  paso,%d7
+    rts
+lista_guardar:
+    movem.l %a3-%a5,L
+    move.w  %d6,L+L_ULTIMO
+    move.l  %a5,bob_libre
     rts
 
-    | el repetido no se pone (se queda con el objeto y el ord del de encima: es igual a él)
-70: move.w  BOB+B_OBJ(%a2),B_OBJ(%a2)
-    move.b  BOB+B_ORD(%a2),B_ORD(%a2)
-91: st      B_HUECO(%a2)
-    dbf     %d7,10b
-    bra.s   99b
-72: move.b  BOB+B_ORD(%a2),%d5
-    addq.b  #1,%d5
-    bra     14b
+| void lista_procesar(void): los objetos apuntados desde L.sitio hasta bob_libre. Los registros se quedan sin los
+| repetidos (bob_libre baja). Si la lista de objetos dio la vuelta, desde el principio.
+    .globl  lista_procesar
+lista_procesar:
+    movem.l %d2-%d7/%a2-%a6,-(%sp)
+    bsr.s   lista_cargar
+    bsr.s   lista_apuntados
+    bsr.s   lista_guardar
+    movem.l (%sp)+,%d2-%d7/%a2-%a6
+    rts
+lista_apuntados:
+    move.l  bob_libre,-(%sp)
+    movea.l %a5,%a0
+    cmpa.l  (%sp),%a0
+    beq.s   3f
+    bcs.s   1f
+    movea.l construyendo,%a0
+    movea.l (%a0),%a0                   | E_BOBS
+    movea.l %a0,%a5
+    bra.s   2f
+1:  move.w  (%a0)+,%d3
+    move.l  (%a0)+,%d0
+    move.w  (%a0)+,%d1
+    move.w  (%a0)+,%d2
+    addq.l  #8,%a0
+    move.l  %a0,-(%sp)
+    bsr     bob_hacer
+    movea.l (%sp)+,%a0
+2:  cmpa.l  (%sp),%a0
+    bcs.s   1b
+3:  addq.l  #4,%sp
+    rts
 
-    | no es el del cursor: los 7 de detrás
-20: movea.l %a3,%a0
-    moveq   #6,%d3
-21: lea     -BOB(%a0),%a0
-    cmpa.l  %a4,%a0
-    bcs.s   30f
-    cmp.w   B_OBJ(%a0),%d4
-    bne.s   22f
-    cmp.b   B_ORD(%a0),%d5
-    beq     15b
-22: dbf     %d3,21b
-    bra.s   30f
+.ifndef EXACTO
+| Bucle de dibujo del juego ($3606 movea.l $A88.w,a0; sigue en $362E). Con la pila de la escena (el C de los patrones
+| gasta mucha); las rutinas del juego, con la suya. a0 = registro del objeto: +0 activo, +6 rutina de dibujo, +$12 el
+| siguiente, +$16 gráfico, +$20 x, +$24 y. a2 = bob_fin.
+    .globl  eng_dibujo_c
+eng_dibujo_c:
+    movea.l pila_escena_fin,%a0
+    move.l  %a0,%d0
+    beq.s   dib_no
+    move.l  %sp,-(%a0)
+    movea.l %a0,%sp
+    jsr     lista_empezar
+    tst.b   L+L_ACTIVA
+    bne.s   1f
+    movea.l (%sp),%sp
+dib_no:
+    movea.l SOMBRA+0xA88,%a0
+    rts
+1:  bsr     lista_cargar
+    movea.l bob_fin,%a2
+    moveq   #0,%d4
+    bsr.s   dib_inicio
+    movea.l SOMBRA+0xA88,%a0
+    bsr     dib_lista
+    moveq   #2,%d4
+    bsr.s   dib_inicio
+    movea.l SOMBRA+0xAEA,%a0
+    bsr     dib_lista
+    moveq   #4,%d4
+    bsr.s   dib_inicio
+    movea.l SOMBRA+0xB4C,%a0
+    bsr     dib_lista
+    moveq   #6,%d4
+    bsr.s   dib_inicio
+    movea.l SOMBRA+0xBAE,%a0
+    bsr     dib_lista
+    moveq   #8,%d4
+    bsr.s   dib_inicio
+    movea.l SOMBRA+0xC10,%a0
+    bsr     dib_lista
+    bsr     lista_guardar
+    clr.l   objeto_actual
+    movea.l (%sp),%sp
+    addq.l  #4,%sp                      | sin la vuelta a $360A
+.ifdef DEPURAR                          | las cinco listas: movea.l + bsr (la primera movea.l la cobra el gancho), tst, beq y rts
+    move.w  #324,0xA1FF08
+.endif
+    jmp     0x362E
 
-    | otro gráfico (o bloque de tiles) del mismo objeto
-25: move.l  (%a0),%d1
-    eor.l   %d0,%d1
-    btst    #26,%d1
-    bne.s   30f                         | un bloque de tiles y un gráfico: no
-    move.w  B_X(%a0),%d1                | dx = x en la anterior - x
-    move.w  B_X(%a2),%d2
-    btst    #26,%d0
-    beq.s   26f
-    andi.w  #-16,%d1                    | bloque: x lleva las columnas en los 4 bits bajos
-    andi.w  #-16,%d2
-26: sub.w   %d2,%d1
-    move.w  B_Y(%a0),%d2
-    sub.w   B_Y(%a2),%d2                | dy
-    move.w  %d1,%d3                     | si salta más de MAXD, nada
+| Empieza la lista d4 / 2: apunta dónde (bytes desde el primer objeto; en el registro que va delante de él, desde B_X) y
+| pone el cursor donde empezó en la escena anterior, si se apuntó (si han desaparecido muchos objetos de una lista, el
+| cursor no llega a los de detrás: que no pase de esa lista).
+dib_inicio:
+    movea.l construyendo,%a1
+    movea.l (%a1),%a0                   | E_BOBS
+    move.l  %a5,%d0
+    sub.l   %a0,%d0
+    move.w  %d0,B_X-BOB(%a0,%d4.w)
+    movea.l 4(%a1),%a1                  | E_OTRA
+    movea.l (%a1),%a0
+    cmpa.l  L+L_FIN,%a0                 | (sin escena anterior, L.fin está en la ROM)
+    bcc.s   1f
+    move.w  B_X-BOB(%a0,%d4.w),%d0
+    bmi.s   1f
+    lea     0(%a0,%d0.w),%a3
+1:  rts
+
+dib_lista:
+    tst.w   (%a0)
+    beq     dib_fin
+dib_objeto:
+    move.w  8(%a0),%d3                  | (la rutina: todas están por debajo de $60000)
+    cmpi.w  #0xE12,%d3
+    beq.s   dib_e12
+    cmpi.w  #0x128E,%d3
+    beq.s   dib_128e
+    cmpi.w  #0x3130,%d3
+    beq.s   dib_3130
+    cmpi.w  #0xE48,%d3
+    bne     dib_otro
+dib_e48:
+.ifdef DEPURAR                          | (el banco cobra al juego lo que costaba cada vuelta del original)
+cobro_dib1: move.w #122,0xA1FF08
+.endif
+dib_sigue:
+    movea.l 0x12(%a0),%a0
+    tst.w   (%a0)
+    bne.s   dib_objeto
+    rts
+dib_3130:
+.ifdef DEPURAR
+cobro_dib2: move.w #110,0xA1FF08
+dib_sig2:
+.endif
+    movea.l 0x12(%a0),%a0
+    tst.w   (%a0)
+    bne.s   dib_objeto
+    rts
+dib_128e:
+.ifdef DEPURAR
+cobro_dib3: move.w #152,0xA1FF08
+    bra.s   dib_grafico
+.endif
+dib_e12:
+.ifdef DEPURAR
+cobro_dib4: move.w #164,0xA1FF08
+.endif
+dib_grafico:
+    cmpa.l  %a2,%a5
+    bcc     dib_llena
+dib_cabe:
+    move.l  0x16(%a0),%d0
+    move.w  0x20(%a0),%d1
+    move.w  0x24(%a0),%d2
+    move.w  %a0,%d3
+    cmp.w   (%a3)+,%d3                  | ¿el del cursor (con ord 0: el primero que hay de ese objeto)?
+    bne     dib_otro_objeto
+    cmp.l   (%a3)+,%d0                  | ¿con el mismo gráfico?
+    bne     dib_cambia
+    move.w  (%a3)+,%d4
+    sub.w   %d1,%d4                     | dx, dy = lo que se ha movido (la pareja menos este)
+    move.w  (%a3)+,%d5
+    sub.w   %d2,%d5
+    cmp.w   B_Y-BOB(%a5),%d2
+    beq     dib_igual                   | ¿repetido del de debajo?
+2:  move.w  %d4,%d3
     addi.w  #MAXD,%d3
     cmpi.w  #2*MAXD,%d3
-    bhi.s   30f
-    move.w  %d2,%d3
+    bhi     dib_lento10
+    move.w  %d5,%d3
     addi.w  #MAXD,%d3
     cmpi.w  #2*MAXD,%d3
-    bhi.s   30f
-    move.b  %d2,B_DY(%a2)
-    move.b  %d1,B_DX(%a2)
-    bra.s   31f
-30: clr.w   B_DY(%a2)
-    | sin pareja: si está junto a la nave (x - 48..+48, y - 64..+32: lo que acaba de disparar), se mueve con ella
-    move.w  ARG_NAVED+2(%sp),%d1
-    beq.s   31f
-    move.w  B_X(%a2),%d2
-    sub.w   ARG_NAVE(%sp),%d2
-    addi.w  #48,%d2
-    cmpi.w  #96,%d2
-    bhi.s   31f
-    move.w  B_Y(%a2),%d2
-    sub.w   ARG_NAVE+2(%sp),%d2
-    addi.w  #64,%d2
-    cmpi.w  #96,%d2
-    bhi.s   31f
-    move.w  %d1,B_DY(%a2)
-    | el sprite, desde la cabecera del gráfico
-31: cmpi.w  #SPR_MAX,%d6
-    bcc     91b
-    btst    #26,%d0
-    bne     80f                         | bloque de tiles
-    move.l  %d0,%d1
-    andi.l  #0xFFFFFF,%d1
-    movea.l %d1,%a0                     | cabecera: +0 anclaje x, +2 anclaje y, +4 ancho, +6 alto - 1
-    move.w  4(%a0),%d2
-    subq.w  #1,%d2                      | ancho - 1
-    cmpi.w  #31,%d2
-    bhi     91b                         | (no es un gráfico válido)
-    move.w  6(%a0),%d3                  | alto - 1
-    cmpi.w  #31,%d3
-    bhi     81f                         | más de una banda
-    | ¿se ve en x, en la escena o en la interpolación desde la anterior? max(x, x+dx) + ancho > 0, min(x, x+dx) < 320
-    move.w  B_X(%a2),%d4
-    sub.w   (%a0),%d4                   | x
-    move.b  B_DX(%a2),%d5
-    ext.w   %d5                         | dx
-    move.w  %d4,%d1
-    tst.w   %d5
-    bmi.s   42f
-    add.w   %d5,%d1                     | dx >= 0: max = x + dx, min = x
-    add.w   %d2,%d1
-    bmi     91b
-    cmpi.w  #320,%d4
-    bge     91b
-    bra.s   43f
-42: add.w   %d2,%d1                     | dx < 0: max = x, min = x + dx
-    bmi     91b
-    move.w  %d4,%d1
-    add.w   %d5,%d1
+    bhi     dib_lento10
+    movea.l %d0,%a1                     | cabecera del gráfico: +0 anclaje x, +2 anclaje y, +4 ancho, +6 alto - 1
+    move.w  %a0,(%a5)+
+    move.l  %d0,(%a5)+
+    move.w  %d1,(%a5)+
+    move.w  %d2,(%a5)+
+    sub.w   (%a1)+,%d1
+    sub.w   (%a1),%d2
+    cmpi.w  #LINEA_FIN,%d2              | con su esquina dentro de la pantalla se ve seguro
+    bcc     dib_fuera
     cmpi.w  #320,%d1
-    bge     91b
-43: addi.w  #128,%d4
-    move.w  %d4,6(%a5)                  | x del sprite (si no se pone, el sitio sirve para el siguiente)
-    | clave de los patrones: gráfico | modo << 27 (banda 0)
-    andi.l  #0x03000000,%d0
-    lsl.l   #3,%d0
-    add.l   %a0,%d0
-    movea.l %d0,%a1
-    | y: max(sy, sy+dy) + alto > 0, sy + min(0, dy) < LINEA_FIN
-    move.w  B_Y(%a2),%d1
-    sub.w   2(%a0),%d1                  | sy
-    move.b  B_DY(%a2),%d0
-    ext.w   %d0                         | dy
-    bmi.s   44f
-    add.w   %d1,%d0
-    add.w   %d3,%d0
-    bmi     91b
-    cmpi.w  #LINEA_FIN,%d1
-    bge     91b
-    bra.s   45f
-44: add.w   %d1,%d0
-    cmpi.w  #LINEA_FIN,%d0
-    bge     91b
-    move.w  %d1,%d0
-    add.w   %d3,%d0
-    bmi     91b
-    | tamaño del sprite: (celdas de ancho - 1) << 2 | (celdas de alto - 1)
-45: lsr.w   #3,%d2
-    lsl.w   #2,%d2
-    lsr.w   #3,%d3
-    or.w    %d3,%d2
-    | dispersión de la clave (clave_dispersion): (a >> 1) ^ (a >> 8) ^ b ^ (b >> 5), a/b = mitad baja/alta
-    move.l  %a1,%d0
-    move.w  %d0,%d3
-    lsr.w   #1,%d3
-    move.w  %d0,%d4
-    lsr.w   #8,%d4
-    eor.w   %d4,%d3
+    bcc     dib_lento10b
+    move.w  (%a3)+,%d3
+    bmi     dib_lento12b
+    | su hueco se usó en el paso anterior (nadie lo ha podido coger desde entonces) o ya en este
+    move.b  0(%a6,%d3.w),%d0
+    cmp.b   %d7,%d0
+    bne.s   dib_marcar
+3:  move.w  %d3,(%a5)+
+    addi.w  #128,%d2
+    move.w  %d2,(%a4)+
+    move.w  (%a3)+,%d0
+    move.w  %d0,(%a5)+
+    move.b  %d6,%d0
+    move.w  %d0,(%a4)+
+    move.w  (%a3)+,%d0
+    move.w  %d0,(%a5)+
+    move.w  %d0,(%a4)+
+    addi.w  #128,%d1
+    move.w  %d1,(%a4)+
+    move.b  %d5,(%a4)+
+    move.b  %d4,(%a4)+
+    clr.w   (%a5)+                      | ord 0
+    addq.l  #2,%a3
+    addq.w  #1,%d6
+    cmpi.w  #SPR_MAX-1,%d6
+    bcc.s   4f
+    movea.l 0x12(%a0),%a0
+    tst.w   (%a0)
+    bne     dib_objeto
+dib_fin:
+    rts
+4:  bne.s   5f                          | el último sitio: la tabla sigue por el primero
+    st      L+L_LLENA
+    lea     -(SPR_MAX-2)*10(%a4),%a4
+    bra     dib_sigue
+5:  moveq   #2,%d6
+    bra     dib_sigue
+dib_marcar:
+    addq.b  #1,%d0
+    cmp.b   %d7,%d0
+    bne     dib_lento12b                | (no es de la preparación anterior)
+    bsr     hueco_marcar
+    bra.s   3b
+dib_igual:
+    cmp.w   B_X-BOB(%a5),%d1
+    bne     2b
+    cmp.l   B_GFX-BOB(%a5),%d0
+    bne     2b
+    addq.l  #8,%a3                      | repetido: no se pone
+    bra     dib_sigue
+    | mismo gráfico, con la esquina por encima o por debajo de la pantalla: ¿fuera también con la interpolación?
+dib_fuera:
+    tst.w   %d2
+    bmi.s   1f
+    add.w   %d5,%d2                     | y, y + dy >= LINEA_FIN
+    cmpi.w  #LINEA_FIN,%d2
+    bge.s   3f
+    bra     dib_lento10b
+1:  tst.w   %d5                         | y + max(0, dy) + alto <= 0
+    ble.s   2f
+    add.w   %d5,%d2
+2:  add.w   4(%a1),%d2
+    bpl     dib_lento10b
+3:  moveq   #-1,%d0
+    move.l  %d0,(%a5)+                  | sin hueco
+    clr.l   (%a5)+                      | ord 0
+    addq.l  #8,%a3
+    bra     dib_sigue
+dib_llena:                              | (no caben más objetos: se pierden los primeros para el paso siguiente)
+    movea.l construyendo,%a1
+    movea.l (%a1),%a5                   | E_BOBS
+    addq.w  #1,dbg_bobs_perdidos
+    bra     dib_cabe
+    | no es el del cursor: si es un repetido, no está en la anterior y el cursor se queda donde estaba
+dib_otro_objeto:
+    cmp.w   B_Y-BOB(%a5),%d2
+    bne.s   dib_lento2
+    cmp.w   B_X-BOB(%a5),%d1
+    bne.s   dib_lento2
+    cmp.l   B_GFX-BOB(%a5),%d0
+    bne.s   dib_lento2
+    subq.l  #2,%a3
+    bra     dib_sigue
+    | el camino general; antes, el cursor y el sitio del objeto como estaban
+dib_lento12b: subq.l #2,%a3
+dib_lento10b: lea   -10(%a5),%a5
+dib_lento10: subq.l #4,%a3
+    subq.l  #4,%a3
+dib_lento2: subq.l  #2,%a3
+    move.l  0x16(%a0),%d0
+    move.w  0x20(%a0),%d1
+    move.w  0x24(%a0),%d2
+    move.w  %a0,%d3
+    andi.l  #0xFFFFFF,%d0
+    btst    #0,%d0
+    bne     dib_sigue                   | dirección impar: nada (el $107E del juego tampoco lo dibuja)
+    move.l  %a0,-(%sp)
+    bsr     bob_hacer
+dib_vuelve:
+    movea.l (%sp)+,%a0
+    movea.l bob_fin,%a2
+    bra     dib_sigue
+    | la pareja es la del cursor, con otro gráfico (a3 = su x): como bob_pareja
+dib_cambia:
+    andi.l  #0xFFFFFF,%d0
+    btst    #0,%d0
+    bne.s   dib_lento6
+    btst    #2,B_GFX-B_X(%a3)           | (era un bloque de tiles)
+    bne.s   dib_lento6
+    cmp.w   B_Y-BOB(%a5),%d2
+    beq.s   dib_lento6
+    move.l  %a0,-(%sp)
+    pea     dib_vuelve(%pc)
+    move.w  %d3,(%a5)+
+    move.l  %d0,(%a5)+
+    move.w  %d1,(%a5)+
+    move.w  %d2,(%a5)+
+    move.w  #-1,(%a5)
+    clr.b   B_ORD-B_HUECO(%a5)
+    move.w  (%a3)+,%d4
+    sub.w   %d1,%d4
+    move.w  (%a3)+,%d5
+    sub.w   %d2,%d5
+    addq.l  #8,%a3
+    move.w  %d4,%d3
+    addi.w  #MAXD,%d3
+    cmpi.w  #2*MAXD,%d3
+    bhi     bob_quieta
+    move.w  %d5,%d3
+    addi.w  #MAXD,%d3
+    cmpi.w  #2*MAXD,%d3
+    bhi     bob_quieta
+    bra     bob_sprite
+dib_lento6:
+    subq.l  #4,%a3
+    bra     dib_lento2
+    | otra rutina: se llama con la pila del juego, y lo que apunte se hace aquí
+dib_otro:
+    movea.l 6(%a0),%a1
+    cmpi.l  #0x4A680054,(%a1)           | jefe del nivel 4 ($55C34): tst.w $54(a0); beq.s rts; jmp $E12; rts
+    bne.s   1f
+    cmpi.l  #0x67044EF8,4(%a1)
+    bne.s   1f
+    cmpi.l  #0x0E124E75,8(%a1)
+    bne.s   1f
+    tst.w   0x54(%a0)
+    beq.s   dib_jefe_no
+.ifdef DEPURAR
+cobro_dib6: move.w #194,0xA1FF08
+dib_jefe_si:
+.endif
+    bra     dib_grafico
+dib_jefe_no:
+.ifdef DEPURAR
+cobro_dib7: move.w #132,0xA1FF08
+dib_jefe_no2:
+.endif
+    bra     dib_sigue
+1:
+.ifdef DEPURAR
+cobro_dib5: move.w #94,0xA1FF08
+dib_otro2:
+.endif
+    move.l  %a0,-(%sp)
+    move.l  %a0,objeto_actual
+    bsr     lista_guardar
+    movea.l 6(%a0),%a1
+    movea.l pila_escena_fin,%a2
+    movea.l -4(%a2),%sp
+    jsr     (%a1)
+    movea.l pila_escena_fin,%sp
+    lea     -12(%sp),%sp                | la del juego, la vuelta de dib_lista y a0
+    bsr     lista_cargar
+    bsr     lista_apuntados
+    bra     dib_vuelve
+.endif
+
+| El camino general: objeto d3 con el gráfico d0 (tipo << 24) en d1, d2. Lo apunta en a5, lo busca en la escena
+| anterior y hace su sprite. Cambia d0-d5 y a0-a2.
+bob_fuera:
+    addq.l  #8,%a5
+bob_nada:
+    rts
+bob_hacer:
+    cmp.w   B_Y-BOB(%a5),%d2            | repetido del de debajo: no se pone
+    bne.s   1f
+    cmp.w   B_X-BOB(%a5),%d1
+    bne.s   1f
+    cmp.l   B_GFX-BOB(%a5),%d0
+    beq.s   bob_nada
+1:  moveq   #0,%d5                      | ord
+    cmp.w   B_OBJ-BOB(%a5),%d3
+    bne.s   2f
+    move.b  B_ORD-BOB(%a5),%d5
+    addq.b  #1,%d5
+2:  movea.l %a3,%a2                     | la pareja: el del cursor o uno de los 7 de detrás
+    movea.l L+L_FIN,%a1
+    moveq   #7,%d4
+3:  cmpa.l  %a1,%a2
+    bcc.s   bob_sola
+    cmp.w   (%a2),%d3
+    bne.s   4f
+    cmp.b   B_ORD(%a2),%d5
+    beq.s   bob_pareja
+4:  lea     BOB(%a2),%a2
+    dbf     %d4,3b
+bob_sola:
+    move.w  %d3,(%a5)+
+    move.l  %d0,(%a5)+
+    move.w  %d1,(%a5)+
+    move.w  %d2,(%a5)+
+    move.w  #-1,(%a5)
+    move.b  %d5,B_ORD-B_HUECO(%a5)
+bob_quieta:                             | sin interpolar...
+    moveq   #0,%d4
+    moveq   #0,%d5
+    | ... pero si está junto a la nave (x - 48..+48, y - 64..+32: lo que acaba de disparar), se mueve con ella
+    tst.w   L+L_NAVED
+    beq     bob_sprite
+    move.w  %d1,%d3
+    sub.w   L+L_NAVE,%d3
+    addi.w  #48,%d3
+    cmpi.w  #96,%d3
+    bhi     bob_sprite
+    move.w  %d2,%d3
+    sub.w   L+L_NAVE+2,%d3
+    addi.w  #64,%d3
+    cmpi.w  #96,%d3
+    bhi.s   bob_sprite
+    move.b  L+L_NAVED,%d5
+    ext.w   %d5
+    move.b  L+L_NAVED+1,%d4
+    ext.w   %d4
+    bra.s   bob_sprite
+bob_pareja:                             | a2 = pareja, d5.b = ord
+    movea.l %a3,%a1
+    lea     BOB(%a2),%a3                | el cursor pasa detrás
+    move.w  %d3,(%a5)+
+    move.l  %d0,(%a5)+
+    move.w  %d1,(%a5)+
+    move.w  %d2,(%a5)+
+    move.w  #-1,(%a5)
+    move.b  %d5,B_ORD-B_HUECO(%a5)
+    move.w  B_X(%a2),%d4                | dx, dy = lo que se ha movido (la pareja menos este)
+    move.w  B_Y(%a2),%d5
+    sub.w   %d2,%d5
+    move.w  B_GFX(%a2),%d3
     swap    %d0
     eor.w   %d0,%d3
+    btst    #10,%d3
+    bne.s   7f                          | un bloque de tiles y un gráfico: no
+    btst    #10,%d0
+    bne.s   6f
+    swap    %d0
+    sub.w   %d1,%d4
+5:  move.w  %d4,%d3                     | si salta más de MAXD, nada
+    addi.w  #MAXD,%d3
+    cmpi.w  #2*MAXD,%d3
+    bhi.s   8f
+    move.w  %d5,%d3
+    addi.w  #MAXD,%d3
+    cmpi.w  #2*MAXD,%d3
+    bhi.s   8f
+    bra.s   bob_sprite
+6:  swap    %d0
+    andi.w  #-16,%d4                    | bloque: x lleva las columnas en los 4 bits bajos
+    move.w  %d1,%d3
+    andi.w  #-16,%d3
+    sub.w   %d3,%d4
+    bra.s   5b
+7:  swap    %d0
+8:  movea.l %a1,%a3                     | un registro que se ha vuelto a usar: el cursor, donde estaba
+    bra     bob_quieta
+
+    | el sprite, desde la cabecera del gráfico (a5 = B_HUECO del registro, d4 = dx, d5 = dy)
+bob_sprite:
+    cmpi.l  #0x1000000,%d0
+    bcc     bob_tipo
+    movea.l %d0,%a0
+    movea.l %d0,%a1                     | clave de los patrones: el gráfico | modo << 27 (banda 0)
+bob_medidas:                            | cabecera: +0 anclaje x, +2 anclaje y, +4 ancho, +6 alto - 1
+    sub.w   (%a0)+,%d1
+    sub.w   (%a0)+,%d2
+    move.w  (%a0)+,%d3
+    subq.w  #1,%d3                      | ancho - 1
+    cmpi.w  #31,%d3
+    bhi     bob_fuera                   | (no es un gráfico válido)
+    move.w  (%a0),%d0                   | alto - 1
+    cmpi.w  #31,%d0
+    bhi     bob_alto                    | más de una banda
+    cmpi.w  #LINEA_FIN,%d2              | con su esquina dentro de la pantalla se ve seguro
+    bcc     bob_borde
+    cmpi.w  #320,%d1
+    bcc     bob_borde
+    | tamaño del sprite: (celdas de ancho - 1) << 2 | (celdas de alto - 1)
+bob_se_ve:
+    lsr.w   #3,%d3
+    add.w   %d3,%d3
+    add.w   %d3,%d3
+    lsr.w   #3,%d0
+    or.w    %d0,%d3
+    swap    %d1                         | d1 = x : y (deja libre d2)
+    move.w  %d2,%d1
+    move.l  %a1,%d0
+    | dispersión de la clave (clave_dispersion): (a >> 1) ^ (a >> 8) ^ b ^ (b >> 5), a/b = mitad baja/alta
+    move.w  %d0,%d2
+    lsr.w   #1,%d2
+    move.w  %d0,%d7
+    lsr.w   #8,%d7
+    eor.w   %d7,%d2
+    swap    %d0
+    eor.w   %d0,%d2
     lsr.w   #5,%d0
-    eor.w   %d0,%d3
-    andi.w  #0xFF,%d3
+    eor.w   %d0,%d2
+    andi.w  #0xFF,%d2
     lea     H_INDICE(%a6),%a0
-    moveq   #0,%d4
-    move.b  0(%a0,%d3.w),%d4
-    beq.s   46f
-    subq.w  #1,%d4                      | hueco j
-    move.w  %d4,%d0
+    lea     H_CLAVE(%a6),%a2
+    moveq   #0,%d7
+    move.b  0(%a0,%d2.w),%d7
+    beq.s   6f
+    subq.w  #1,%d7                      | hueco j
+    move.w  %d7,%d0
     add.w   %d0,%d0
     add.w   %d0,%d0
-    lea     H_CLAVE(%a6),%a0
-    cmpa.l  0(%a0,%d0.w),%a1            | H.clave[j]
-    beq.s   50f
-46: eori.w  #128,%d3                    | la otra posición
-    lea     H_INDICE(%a6),%a0
-    moveq   #0,%d4
-    move.b  0(%a0,%d3.w),%d4
-    beq     82f
-    subq.w  #1,%d4
-    move.w  %d4,%d0
+    cmpa.l  0(%a2,%d0.w),%a1            | H.clave[j]
+    beq.s   7f
+6:  eori.w  #128,%d2                    | la otra posición
+    moveq   #0,%d7
+    move.b  0(%a0,%d2.w),%d7
+    beq     bob_sube
+    subq.w  #1,%d7
+    move.w  %d7,%d0
     add.w   %d0,%d0
     add.w   %d0,%d0
-    lea     H_CLAVE(%a6),%a0
-    cmpa.l  0(%a0,%d0.w),%a1
-    bne     82f
-    | hueco_usar(j): el hueco y sus unidades son de esta preparación (si no lo eran ya)
-50: lea     0(%a6,%d4.w),%a0            | H.paso + j
-    move.b  L_PASO(%sp),%d0
-    cmp.b   (%a0),%d0
-    beq.s   52f
-    move.b  %d0,(%a0)
-    moveq   #0,%d3
-    move.b  H_U0(%a0),%d3
-    move.b  H_NU(%a0),%d5
-    lea     H_UNIDAD(%a6),%a1
-    adda.w  %d3,%a1
-51: move.b  %d0,(%a1)+
-    subq.b  #1,%d5
-    bne.s   51b
-    | el sprite: y, tamaño y enlace, atributos (línea de paleta << 13 | celda), x (ya puesto), dy, dx
-52: move.b  %d4,B_HUECO(%a2)
-    moveq   #0,%d3
-    move.b  H_LINEA(%a0),%d3
-    ror.w   #3,%d3
-    adda.w  %d4,%a0                     | H.paso + 2j
-    or.w    H_CELDA(%a0),%d3
-    addi.w  #128,%d1
-    move.w  %d1,(%a5)+
-    lsl.w   #8,%d2
-    move.w  %d2,B_TAM(%a2)
-    addq.w  #1,%d6
-    move.b  %d6,%d2
+    cmpa.l  0(%a2,%d0.w),%a1
+    bne     bob_sube
+7:  move.w  %d7,%d2                     | hueco
+    move.b  paso,%d7
+    lea     0(%a6,%d2.w),%a0            | H.paso + j
+    cmp.b   (%a0),%d7
+    beq.s   bob_poner
+    exg     %d2,%d3
+    bsr.s   hueco_marcar
+    exg     %d2,%d3
+    | el sprite: y, tamaño y enlace, atributos (línea de paleta << 13 | celda), x, dy, dx
+bob_poner:
     move.w  %d2,(%a5)+
-    move.w  %d3,B_ATTR(%a2)
+    moveq   #0,%d0
+    move.b  H_LINEA(%a0),%d0
+    ror.w   #3,%d0
+    adda.w  %d2,%a0                     | H.paso + 2j
+    or.w    H_CELDA(%a0),%d0
+    addi.w  #128,%d1
+    move.w  %d1,(%a4)+
+    lsl.w   #8,%d3
     move.w  %d3,(%a5)+
+    move.b  %d6,%d3                     | enlaza con el anterior, que va debajo
+    move.w  %d3,(%a4)+
+    move.w  %d0,(%a5)+
+    move.w  %d0,(%a4)+
     addq.l  #2,%a5
-    move.w  B_DY(%a2),(%a5)+
-    bra     90b
+    swap    %d1
+    addi.w  #128,%d1
+    move.w  %d1,(%a4)+
+    move.b  %d5,(%a4)+
+    move.b  %d4,(%a4)+
+    addq.w  #1,%d6
+    cmpi.w  #SPR_MAX-1,%d6
+    bcc.s   1f
+    rts
+1:  bne.s   2f                          | el último sitio: sigue por el primero (encima de los de debajo del todo)
+    st      L+L_LLENA
+    lea     -(SPR_MAX-2)*10(%a4),%a4
+    rts
+2:  moveq   #2,%d6                      | (tras el último, el primero)
+    rts
+
+| El hueco d3.w y sus unidades son de esta preparación (d7.b = paso). Cambia d0 y a1.
+hueco_marcar:
+    move.w  %d3,-(%sp)
+    lea     0(%a6,%d3.w),%a1
+    move.b  %d7,(%a1)
+    moveq   #0,%d0
+    move.b  H_U0(%a1),%d0
+    move.b  H_NU(%a1),%d3
+    lea     H_UNIDAD(%a6),%a1
+    adda.w  %d0,%a1
+1:  move.b  %d7,(%a1)+
+    subq.b  #1,%d3
+    bne.s   1b
+    move.w  (%sp)+,%d3
+    rts
+
+    | la esquina, fuera de la pantalla: ¿se ve algo, en la escena o en la interpolación desde la anterior?
+bob_borde:
+    movea.w %d0,%a2                     | alto - 1
+    | y: max(sy, sy + dy) + alto > 0, min(sy, sy + dy) < LINEA_FIN
+    add.w   %d2,%d0
+    tst.w   %d5
+    bmi.s   1f
+    add.w   %d5,%d0
+    bmi     bob_fuera
+    cmpi.w  #LINEA_FIN,%d2
+    bge     bob_fuera
+    bra.s   2f
+1:  tst.w   %d0
+    bmi     bob_fuera
+    move.w  %d2,%d0
+    add.w   %d5,%d0
+    cmpi.w  #LINEA_FIN,%d0
+    bge     bob_fuera
+    | y en x: max(sx, sx + dx) + ancho > 0, min(sx, sx + dx) < 320
+2:  move.w  %d1,%d0
+    add.w   %d3,%d0
+    tst.w   %d4
+    bmi.s   3f
+    add.w   %d4,%d0
+    bmi     bob_fuera
+    cmpi.w  #320,%d1
+    bge     bob_fuera
+    bra.s   4f
+3:  tst.w   %d0
+    bmi     bob_fuera
+    move.w  %d1,%d0
+    add.w   %d4,%d0
+    cmpi.w  #320,%d0
+    bge     bob_fuera
+4:  move.w  %a2,%d0
+    bra     bob_se_ve
+    | destello, detrás del decorado o bloque de tiles
+bob_tipo:
+    btst    #26,%d0
+    bne     bob_bloque
+    movea.l %d0,%a0
+    move.l  %d0,%d3
+    andi.l  #0x03000000,%d0
+    lsl.l   #3,%d0
+    andi.l  #0xFFFFFF,%d3
+    add.l   %d3,%d0
+    movea.l %d0,%a1
+    bra     bob_medidas
 
     | patrones que no están: escena.c los busca en el catálogo o los convierte (devuelve el hueco o -1)
-82: movem.l %d1-%d2,-(%sp)
-    move.l  %a2,-(%sp)
+bob_sube:
+    move.b  paso,%d7
+    move.l  %d1,-(%sp)
+    pea     -B_HUECO(%a5)
     move.l  %a1,-(%sp)
     jsr     bob_hueco_lento
     addq.l  #8,%sp
-    movem.l (%sp)+,%d1-%d2
-    move.w  %d0,%d4
-    bmi     91b
-    lea     0(%a6,%d4.w),%a0            | (hueco_subir ya lo ha marcado como usado)
-    bra     52b
-    | bloque de tiles o gráfico de varias bandas: en C (ponen sprites desde nspr)
-80: move.b  %d6,nspr
-    move.l  %a2,-(%sp)
-    jsr     bloque_preparar
-    bra.s   83f
-81: move.b  %d6,nspr
-    move.l  %a2,-(%sp)
-    jsr     bob_preparar
-83: addq.l  #4,%sp
-    moveq   #0,%d6
-    move.b  nspr,%d6
-    movea.l ARG_SPR(%sp),%a5
-    move.w  %d6,%d0
-    mulu.w  #10,%d0
-    adda.l  %d0,%a5
-    bra     91b
+    move.l  (%sp)+,%d1
+    move.w  %d0,%d2
+    bmi     bob_fuera
+    lea     0(%a6,%d2.w),%a0            | (hueco_subir ya lo ha marcado como usado)
+    bra     bob_poner
+    | bloque de tiles o gráfico de varias bandas: en C (spr_poner sigue la lista en L)
+bob_bloque:
+    lea     bloque_preparar,%a1
+    bra.s   1f
+bob_alto:
+    lea     bob_preparar,%a1
+1:  move.w  %d6,L+L_ULTIMO
+    move.l  %a4,L+L_SPR
+    ext.l   %d5
+    move.l  %d5,-(%sp)
+    ext.l   %d4
+    move.l  %d4,-(%sp)
+    pea     -B_HUECO(%a5)
+    jsr     (%a1)
+    lea     12(%sp),%sp
+    move.w  L+L_ULTIMO,%d6
+    movea.l L+L_SPR,%a4
+    bra     bob_fuera
 
 | void sat_interpolar(const Spr* s, int n, const int8_t* t): los n sprites (n >= 1) con y + t[dy] y x + t[dx] al puerto de
 | datos del VDP, que ya apunta a la tabla de sprites (escena.c, sat_escribir).

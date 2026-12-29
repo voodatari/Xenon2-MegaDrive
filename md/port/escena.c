@@ -49,14 +49,14 @@ extern const int8_t interp_tablas[19][256];
 // bits bajos de x, que va en la rejilla de 16; el anclaje es la esquina de arriba a la izquierda). obj = objeto del
 // juego que lo dibuja (registro de la lista de objetos) y ord = cuántos ha dibujado antes ese objeto en el paso: con
 // eso se busca el mismo dibujo en el paso anterior, y d = (anclaje de entonces) - (anclaje de ahora).
-typedef struct {
+typedef struct __attribute__((packed, aligned(2))) {
+    uint16_t obj;              // palabra baja de la dirección del registro del objeto
     uint32_t gfx;
     int16_t x, y;
-    uint16_t obj;              // palabra baja de la dirección del registro del objeto
-    int8_t dy, dx;             // (el orden de Spr: objetos.s los copia juntos)
+    uint16_t hueco;            // si ha salido como un sprite: su hueco ($FFFF = no), tamaño << 8 y atributos, que hereda en
+    uint16_t tam, attr;        // el paso siguiente si no cambia de gráfico (objetos.s)
     uint8_t ord;
-    uint8_t hueco;             // si ha salido como un sprite: su hueco ($FF = no), atributos y tamaño << 8, que hereda en
-    uint16_t attr, tam;        // el paso siguiente si no cambia de gráfico (objetos.s)
+    uint8_t libre;
 } Bob;
 
 // Sprite preparado (valores de la tabla de sprites del VDP con el enlace ya puesto) y su d.
@@ -125,6 +125,33 @@ _Static_assert(__builtin_offsetof(Escena, otra) == 4 && __builtin_offsetof(Escen
                    __builtin_offsetof(Escena, tope) == 12 && __builtin_offsetof(Escena, gen) == 16 &&
                    __builtin_offsetof(Escena, nbobs) == 18 && sizeof(Bob) == 18,
                "enganches.s y objetos.s usan estos desplazamientos");
+_Static_assert(__builtin_offsetof(Bob, gfx) == 2 && __builtin_offsetof(Bob, x) == 6 && __builtin_offsetof(Bob, y) == 8 &&
+                   __builtin_offsetof(Bob, hueco) == 10 && __builtin_offsetof(Bob, tam) == 12 &&
+                   __builtin_offsetof(Bob, attr) == 14 && __builtin_offsetof(Bob, ord) == 16,
+               "enganches.s y objetos.s usan estos desplazamientos");
+
+// La lista de sprites que se está haciendo (objetos.s): se empieza en el bucle de dibujo del juego (lista_empezar) o,
+// si allí no se puede, al preparar la escena.
+typedef struct {
+    const Bob* cursor;         // siguiente objeto de la escena anterior que se mira
+    Spr* spr;                  // sitio del siguiente sprite
+    Bob* sitio;                // sitio del siguiente objeto (los de antes ya tienen su sprite)
+    const Bob* fin;            // detrás del último objeto de la escena anterior
+    uint16_t ultimo;           // número del último sprite puesto (1 = ninguno: los dos primeros tapan el marcador)
+    uint8_t llena;             // se ha usado el último sitio (desde ahí se pisan los de debajo del todo)
+    uint8_t activa;            // empezada en el bucle de dibujo
+    int16_t nave_x, nave_y;    // la nave y su movimiento (dy << 8 | dx; 0 = no se sabe)
+    uint16_t naved;
+} Lista;
+Lista L;
+_Static_assert(__builtin_offsetof(Lista, spr) == 4 && __builtin_offsetof(Lista, sitio) == 8 &&
+                   __builtin_offsetof(Lista, fin) == 12 && __builtin_offsetof(Lista, ultimo) == 16 &&
+                   __builtin_offsetof(Lista, llena) == 18 && __builtin_offsetof(Lista, activa) == 19 &&
+                   __builtin_offsetof(Lista, nave_x) == 20 && __builtin_offsetof(Lista, naved) == 24,
+               "objetos.s usa estos desplazamientos");
+// No es igual a ninguno ni pareja de ninguno: va detrás del último objeto y delante del primero (ahí, objetos.s apunta de
+// x a attr dónde empieza cada una de las cinco listas del juego; < 0 = no se sabe).
+static const Bob bob_final = {0, 0xFFFFFFFF, -1, -1, 0xFFFF, 0xFFFF, 0xFFFF, 0xFF, 0};
 
 Escena escenas[2] = {{.otra = &escenas[1]}, {.otra = &escenas[0]}};
 Escena* construyendo = &escenas[0];
@@ -139,7 +166,7 @@ Bob* bob_fin;                      // pila del hilo del juego para escena_lista 
 uint32_t objeto_actual;                         // registro del objeto que dibuja (enganche de $3672)
 
 uint16_t dbg_escenas, dbg_tiles_desconocidos, dbg_bobs_perdidos, dbg_sprites_perdidos,
-    dbg_conversiones, dbg_bobs_max, dbg_sat_llena,
+    dbg_conversiones, dbg_bobs_max,
     dbg_sin_hueco, dbg_sin_vram, dbg_cola_llena, dbg_spr_ocupada;
 
 static void zona_elegir(void);
@@ -220,6 +247,7 @@ static void escena_reiniciar(Escena* e) {
     e->libre = e->bobs;
     e->foto = 0;
     if (e == construyendo) {
+        L.activa = 0;
         bob_libre = zona ? e->bobs : 0;
         bob_fin = zona ? e->tope : 0;
     }
@@ -275,17 +303,13 @@ static volatile uint8_t marcador_listas_b;
 void escena_lista(void) {
     if (tienda_activa) return;
     Escena* e = construyendo;
-    if (bob_fin) {
-        e->libre = bob_libre;
-        e->nbobs = (uint16_t)((uint16_t)((uint8_t*)bob_libre - (uint8_t*)e->bobs) / (uint16_t)sizeof(Bob));
-    }
-    if (e->nbobs > dbg_bobs_max) dbg_bobs_max = e->nbobs;
     ++dbg_escenas;
     // celdas del marcador escritas en este paso (las rutinas ya han acabado): el vblank las convierte una vez
     marcador_listas |= marcador_celdas;
     marcador_listas_b |= marcador_celdas_b;
     marcador_celdas = marcador_celdas_b = 0;
-    preparar(e);                                // (objetos_lista empareja con la anterior: aún no se ha vaciado)
+    preparar(e);                                // (sus objetos se emparejan con la anterior: aún no se ha vaciado)
+    if (bob_fin) *e->libre = bob_final;         // (el tope deja sitio para él)
     construyendo = e->otra;
     escena_reiniciar(construyendo);
     lista_hecha = 1;
@@ -476,9 +500,9 @@ static void zona_elegir(void) {
             b += SPR2_BOBS;
             resto -= SPR2_BOBS * sizeof(Bob);
         }
-        bobs_cap = (uint16_t)(resto / (2 * sizeof(Bob)));
-        escenas[0].bobs = b;
-        escenas[1].bobs = b + bobs_cap;
+        bobs_cap = (uint16_t)(resto / (2 * sizeof(Bob)) - 1);
+        escenas[0].bobs = b + 1;                // (delante de cada una, uno que no es igual a ninguno: lista_iniciar)
+        escenas[1].bobs = b + 1 + bobs_cap + 1;
         for (int i = 0; i < 2; ++i) {
             escenas[i].tope = escenas[i].bobs + bobs_cap - 1;
             escenas[i].libre = escenas[i].bobs;
@@ -1131,27 +1155,27 @@ static void estrellas_imagen(int n) {
 
 // ---- objetos: lista de sprites --------------------------------------------------------------------------------
 
-uint8_t nspr;
 _Static_assert(sizeof(Spr) == 10 && __builtin_offsetof(Spr, dy) == 8 && __builtin_offsetof(Spr, dx) == 9,
                "objetos.s escribe los sprites así");
 
 static inline void spr_poner(int sy, int sx, int ancho_c, int alto_c, int j, int8_t dx, int8_t dy) {
-    if (nspr >= SPR_MAX) { ++dbg_sat_llena; return; }
-    Spr* s = &lista_llenar()[nspr];
+    Spr* s = L.spr;
     s->y = (int16_t)(128 + sy);
-    s->tam = (uint16_t)(((ancho_c - 1) << 2 | (alto_c - 1)) << 8 | (nspr + 1));
+    s->tam = (uint16_t)(((ancho_c - 1) << 2 | (alto_c - 1)) << 8 | L.ultimo);
     s->attr = (uint16_t)(hueco_linea[j] << 13 | hueco_celda[j]);
     s->x = (int16_t)(128 + sx);
     s->dy = dy;
     s->dx = dx;
-    ++nspr;
+    L.ultimo = L.ultimo == SPR_MAX - 1 ? 2 : (uint16_t)(L.ultimo + 1);      // (como en objetos.s, bob_poner)
+    ++L.spr;
+    if (L.ultimo == SPR_MAX - 1) { L.llena = 1; L.spr -= SPR_MAX - 2; }
 }
 
 static inline int minimo(int a, int b) { return a < b ? a : b; }
 static inline int maximo(int a, int b) { return a > b ? a : b; }
 
 // Gráfico (cualquier alto) o bloque de tiles: el caso general; objetos.s hace en ensamblador el de una banda.
-void bob_preparar(const Bob* b) {
+void bob_preparar(const Bob* b, int dx, int dy) {
     uint32_t g = b->gfx & 0xFFFFFF;
     int modo = (int)(b->gfx >> 24) & 3;
     const int16_t* h = (const int16_t*)g;
@@ -1159,28 +1183,28 @@ void bob_preparar(const Bob* b) {
     if (ancho <= 0 || ancho > 32 || alto <= 0 || alto > 224) return;
     int x = b->x - h[0], y = b->y - h[1];
     // se ve en la escena nueva o en la interpolación desde la anterior
-    int xmin = minimo(x, x + b->dx), xmax = maximo(x, x + b->dx), dymin = minimo(0, b->dy);
+    int xmin = minimo(x, x + dx), xmax = maximo(x, x + dx), dymin = minimo(0, dy);
     if (xmax + ancho <= 0 || xmin >= 320) return;
     int ancho_c = (ancho + 7) >> 3, pb = (ancho + 15) / 16 * 2;
     Fuente f = {(const volatile uint8_t*)(g + 8), (int16_t)(5 * pb), 0, (int16_t)pb, (int16_t)(4 * pb)};
     for (int y0 = 0, banda = 0; y0 < alto; y0 += 32, ++banda) {
         int y1 = alto < y0 + 32 ? alto : y0 + 32;
         int sy = y + y0;
-        if (maximo(sy, sy + b->dy) + (y1 - y0) <= 0) continue;
+        if (maximo(sy, sy + dy) + (y1 - y0) <= 0) continue;
         if (sy + dymin >= LINEA_FIN) break;
         int alto_c = (y1 - y0 + 7) >> 3;
         int j = hueco_de(g | (uint32_t)banda << 24 | (uint32_t)modo << 27, &f, modo, y0, y1, ancho_c, alto_c, 1);
         if (j < 0) { ++dbg_sprites_perdidos; continue; }
-        spr_poner(sy, x, ancho_c, alto_c, j, b->dx, b->dy);
+        spr_poner(sy, x, ancho_c, alto_c, j, (int8_t)dx, (int8_t)dy);
     }
 }
 
 // Bloque de tiles: tiles de 16x16 del banco del nivel (cabecera +8; número > 0 opaco de 128 bytes, < 0 con máscara de
 // 160, 0 vacío), filas seguidas de `cols` palabras.
-void bloque_preparar(const Bob* b) {
+void bloque_preparar(const Bob* b, int dx, int dy) {
     uint8_t tipo = (uint8_t)(b->gfx >> 24);
     int modo = tipo & 3, cols = (b->x & 15) + 1, filas = (tipo >> 3) + 1, bx = b->x & ~15;
-    int dymin = minimo(0, b->dy), dymax = maximo(0, b->dy), dxmin = minimo(0, b->dx);
+    int dymin = minimo(0, dy), dymax = maximo(0, dy), dxmin = minimo(0, dx);
     const int16_t* w = (const int16_t*)(b->gfx & 0xFFFFFF);
     for (int r = 0; r < filas; ++r, w += cols) {
         int sy = b->y + 16 * r;
@@ -1194,7 +1218,7 @@ void bloque_preparar(const Bob* b) {
             uint32_t ta = (uint32_t)tile_fuente(tid, &f);
             int j = hueco_de(ta | (uint32_t)modo << 27 | 1u << 29 | (tid < 0 ? 1u << 30 : 0), &f, modo, 0, 16, 2, 2, 1);
             if (j < 0) { ++dbg_sprites_perdidos; continue; }
-            spr_poner(sy, sx, 2, 2, j, b->dx, b->dy);
+            spr_poner(sy, sx, 2, 2, j, (int8_t)dx, (int8_t)dy);
         }
     }
 }
@@ -1213,9 +1237,8 @@ int bob_hueco_lento(uint32_t k, const Bob* b) {
     return j;
 }
 
-// objetos.s: el último que dibuja el juego, encima: primero. nave = x << 16 | y de la nave en esta escena y
-// naved = su dy << 8 | dx (0 = no se sabe): lo que aparece junto a ella (sus disparos) se mueve con ella en ese paso.
-void objetos_lista(const Escena* e, Spr* spr, uint32_t nave, uint32_t naved);
+// objetos.s: hace los sprites de los objetos apuntados desde L.sitio.
+void lista_procesar(void);
 
 // El registro de la nave: en la primera lista, el que tiene su rutina ($5EFE, tras la del movimiento $5EC4; no siempre
 // el primero: un disparo nuevo va delante). 0 si no está.
@@ -1229,39 +1252,79 @@ static uint16_t nave_registro(void) {
     return 0;
 }
 
-// Su primer dibujo en la escena e (que aún no ha pasado por objetos_lista) y en la
-// anterior (el de ord 0); el movimiento como lo apunta objetos.s (anterior - ahora), o 0.
-static uint32_t nave_mover(const Escena* e, uint32_t* nave) {
+// La nave y su movimiento desde la escena anterior (anterior - ahora, como lo apunta objetos.s): lo que aparece junto a
+// ella (sus disparos) se mueve con ella en ese paso.
+static void nave_mover(const Escena* o) {
+    L.naved = 0;
     uint16_t w = nave_registro();
-    if (!w) return 0;
-    const Bob* fin = e->libre;
-    const Bob* b = e->bobs;
-    while (b < fin && (b->obj != w || (b->gfx & 0x04000000))) ++b;
-    if (b >= fin) return 0;
-    const Escena* o = e->otra;
-    if (o->gen != gen) return 0;
+    if (!w || o->gen != gen) return;
+    const volatile uint8_t* r = (const volatile uint8_t*)(0xFFFF0000u | w);
+    uint16_t dibujo = *(const volatile uint16_t*)(r + 8);
+    if (dibujo == 0x3130 || dibujo == 0xE48) return;            // no se dibuja en este paso
     const Bob* q = o->bobs;
     const Bob* qf = o->libre;
     while (q < qf && (q->obj != w || q->ord || (q->gfx & 0x04000000))) ++q;
-    if (q >= qf) return 0;
-    int16_t dx = (int16_t)(q->x - b->x), dy = (int16_t)(q->y - b->y);
-    if (dx < -64 || dx > 64 || dy < -64 || dy > 64 || (!dx && !dy)) return 0;
-    *nave = (uint32_t)(uint16_t)b->x << 16 | (uint16_t)b->y;
-    return (uint32_t)((uint8_t)dy << 8 | (uint8_t)dx);
+    if (q >= qf) return;
+    int16_t x = *(const volatile int16_t*)(r + 0x20), y = *(const volatile int16_t*)(r + 0x24);
+    int16_t dx = (int16_t)(q->x - x), dy = (int16_t)(q->y - y);
+    if (dx < -MAXD || dx > MAXD || dy < -MAXD || dy > MAXD) return;
+    L.nave_x = x;
+    L.nave_y = y;
+    L.naved = (uint16_t)((uint8_t)dy << 8 | (uint8_t)dx);
 }
 
-static void objetos_preparar(const Escena* e) {
-    nspr = 0;
+// Empieza la lista de sprites de la escena e.
+static void lista_iniciar(const Escena* e) {
+    // la anterior aún no ha llegado a la pantalla (un paso muy corto): su cola de DMA y pub siguen en uso
+    for (uint16_t k = 1; estado_spr == 2 && k; ++k) {}
+    if ((spr_buf & 0x80) && estado_spr != 3 && estado_spr != 1) spr_buf ^= 1;   // la otra: la interrupción sigue con la suya
+    ++paso;                                     // marca de los huecos de patrones usados en esta preparación
+    estado_spr = 1;
+    ncola = 0;
+    L.ultimo = 1;
+    L.llena = 0;
+    L.sitio = e->bobs;
     if (!zona || !vale(e)) return;
     Spr* l = lista_llenar();
     l[0] = (Spr){128 + LINEA_FIN, 3 << 8 | 1, 0, 1, 0, 0};      // las líneas del marcador, sin sprites (ver arriba)
-    l[1] = (Spr){128 + LINEA_FIN, 3 << 8 | 2, 0, 0, 0, 0};
-    nspr = 2;
-    uint32_t nave = 0, naved = nave_mover(e, &nave);
-    objetos_lista(e, l, nave, naved);
-    // la última acaba la lista o la enlaza con las estrellas
-    int s0 = estrellas_primera(nspr);
-    l[nspr - 1].tam = (uint16_t)((l[nspr - 1].tam & 0xFF00) | (estrellas_hay && s0 < SPR_MAX ? s0 : 0));
+    l[1] = (Spr){128 + LINEA_FIN, 3 << 8, 0, 0, 0, 0};
+    L.spr = l + 2;
+    e->bobs[-1] = bob_final;
+    const Escena* o = e->otra;
+    if (o->gen == gen) { L.cursor = o->bobs; L.fin = o->libre; }
+    else L.cursor = L.fin = &bob_final;
+    nave_mover(o);
+}
+
+// Del bucle de dibujo del juego (objetos.s, eng_dibujo_c): L.activa = 1 si se puede hacer ya la lista de sprites. Hace
+// falta la segunda lista (la interrupción sigue con la otra) y que la anterior ya esté en pantalla.
+void lista_empezar(void) {
+    L.activa = 0;
+    if (!zona || !nivel || !(spr_buf & 0x80) || estado_spr == 2 || tienda_activa || menu_activo || !vale(construyendo)) return;
+    lista_iniciar(construyendo);
+    lista_procesar();                           // lo que haya apuntado antes de su bucle
+    L.activa = 1;
+}
+
+// Los objetos que faltan (todos si la lista no se empezó en el bucle de dibujo) y los enlaces: el segundo sprite, con el
+// de encima de todos, y el de debajo del todo, con las estrellas o con ninguno. Devuelve cuántos sprites tiene.
+static uint8_t lista_acabar(Escena* e) {
+    if (!zona || !vale(e)) return 0;
+    lista_procesar();
+    e->libre = bob_libre;
+    e->nbobs = (uint16_t)((uint16_t)((uint8_t*)bob_libre - (uint8_t*)e->bobs) / (uint16_t)sizeof(Bob));
+    if (e->nbobs > dbg_bobs_max) dbg_bobs_max = e->nbobs;
+    Spr* l = lista_llenar();
+    uint16_t u = L.ultimo, n = L.llena ? SPR_MAX : (uint16_t)(u + 1);
+    uint16_t abajo = L.llena && u != SPR_MAX - 1 ? (uint16_t)(u + 1) : 2;
+    int s0 = estrellas_primera(n);
+    uint8_t fin = estrellas_hay && s0 < SPR_MAX ? (uint8_t)s0 : 0;
+    if (u == 1) l[1].tam = (uint16_t)(3 << 8 | fin);
+    else {
+        l[1].tam = (uint16_t)(3 << 8 | u);
+        l[abajo].tam = (uint16_t)((l[abajo].tam & 0xFF00) | fin);
+    }
+    return (uint8_t)n;
 }
 
 // ---- preparar una escena (hilo del juego, en el cambio de pantalla) -------------------------------------------
@@ -1269,19 +1332,16 @@ static void objetos_preparar(const Escena* e) {
 static int16_t prep_lej = -1, prep_map = -1;    // scroll de la escena preparada antes (-1 = no había)
 
 static void preparar(Escena* e) {
+    const Nivel* antes = nivel;
     if (e->lejana_img) nivel_elegir(e->lejana_img);
-    if (!nivel) { e->libre = e->bobs; e->nbobs = 0; return; }     // (la siguiente no se empareja con esta)
-    // la anterior aún no ha llegado a la pantalla (un paso muy corto): su cola de DMA y pub siguen en uso
-    for (uint16_t k = 1; estado_spr == 2 && k; ++k) {}
-    if ((spr_buf & 0x80) && estado_spr != 3) spr_buf ^= 1;   // la otra lista: la interrupción sigue con la suya
-    ++paso;                                     // marca de los huecos de patrones usados en esta preparación
-    estado_spr = 1;
-    ncola = 0;
+    if (!nivel) { L.activa = 0; e->libre = e->bobs; e->nbobs = 0; return; }     // (la siguiente no se empareja con esta)
+    if (!L.activa || nivel != antes) lista_iniciar(e);
+    L.activa = 0;
     if (zona) zona->til_cola = TIL_COLA;
     uint16_t sr = vdp_tomar();
     mapa_presentar(e);
     vdp_soltar(sr);
-    objetos_preparar(e);
+    uint8_t nspr = lista_acabar(e);
     Vista v;
     v.estrellas = estrellas_hay && nspr;
     if (v.estrellas) estrellas_velocidad((int16_t)VAR16(0xCD8));

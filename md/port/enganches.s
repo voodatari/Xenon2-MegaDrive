@@ -35,6 +35,10 @@ eng_curva:  jmp     eng_curva_c         | $9762 lea $98F6,a2: bucle del movimien
     .globl  eng_colision
 eng_colision: jmp   eng_colision_c      | $30F6 movem.w $36(a1),d4-d7: un punto contra las cajas de la lista $B4C
 eng_idx_no:  jmp    eng_idx_no_c        | $35D4 movea.l $A88,a0: el índice de colisiones deja de valer
+    .globl  eng_dibujo
+.ifndef EXACTO
+eng_dibujo:  jmp    eng_dibujo_c        | $3606 movea.l $A88,a0: el bucle de dibujo de los objetos (objetos.s)
+.endif
 eng_idx_si:  jmp    eng_idx_si_c        | $35E4 movea.l $AEA,a0: la lista de enemigos está al día
 eng_idx_guarda: jmp eng_idx_guarda_c    | $95FC lea $4FA,a0: el juego escribe donde está el índice
     .globl  eng_menu_borrar, eng_menu_logo, eng_menu_imagen, eng_menu_texto, eng_menu_punto, eng_menu_copiar
@@ -283,10 +287,10 @@ eng_grafico:
 1:  movea.l bob_libre,%a0
     cmpa.l  bob_fin,%a0
     bcc.s   8f
+    move.w  objeto_actual+2,(%a0)+
     move.l  %d3,(%a0)+
     move.w  %d0,(%a0)+
     move.w  %d1,(%a0)+
-    move.w  objeto_actual+2,(%a0)+
     addq.l  #8,%a0                      | (Bob: 18 bytes)
     move.l  %a0,bob_libre
 9:  addq.l  #4,%sp                      | sin la vuelta tras el bsr
@@ -447,20 +451,20 @@ bob_apuntar:
     rts
 
 | Apunta un objeto en la escena que se llena: d0 = gráfico | tipo << 24, d1.w = x, d2.w = y, y el registro del objeto
-| que dibuja (enganche de $3672). Solo se guarda: objetos_lista (objetos.s) quita los repetidos, los busca en la
-| escena anterior y hace los sprites al preparar la escena. bob_libre/bob_fin son de la escena que se llena (los pone
+| que dibuja (enganche de $3672). Solo se guarda: lista_procesar (objetos.s) quita los repetidos, los busca en la
+| escena anterior y hace los sprites. bob_libre/bob_fin son de la escena que se llena (los pone
 | escena_reiniciar; los dos a 0 si no hay zona). Si se llena, da la vuelta y quedan los de encima. Cambia d0 y a0-a1.
-| Registro (Bob en escena.c): +0 gráfico, +4 x, +6 y, +8 objeto_actual+2; lo demás lo pone objetos_lista.
+| Registro (Bob en escena.c): +0 objeto_actual+2, +2 gráfico, +6 x, +8 y; lo demás lo pone objetos.s.
     .set    E_BOBS, 0
     .globl  bob_registrar
 bob_registrar:
     movea.l bob_libre,%a0
     cmpa.l  bob_fin,%a0
     bcc.s   8f
-1:  move.l  %d0,(%a0)+
+1:  move.w  objeto_actual+2,(%a0)+
+    move.l  %d0,(%a0)+
     move.w  %d1,(%a0)+
     move.w  %d2,(%a0)+
-    move.w  objeto_actual+2,(%a0)+
     addq.l  #8,%a0
     move.l  %a0,bob_libre
 9:  rts

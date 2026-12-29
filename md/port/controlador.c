@@ -31,7 +31,6 @@ static uint8_t cuenta_ntsc;      // en NTSC la VBL del juego va en 5 de cada 6 i
 static uint8_t mando, mando_antes;
 static uint8_t vbl_esta;         // imagen_entrada da al juego la VBL de esta imagen
 static uint8_t tecla_cola[8], tecla_ini, tecla_fin;
-volatile uint32_t dbg_imagenes, dbg_vbl_juego;
 
 static uint8_t leer_mando(void) {
     volatile uint8_t* d = (volatile uint8_t*)0xA10003;
@@ -57,7 +56,6 @@ static void poner_tecla(uint8_t codigo, int suelta) {
 // Mando -> joystick del puerto 2 del Amiga (JOY1DAT en cuadratura) y botón en el bit 7 del puerto A de la CIA-A.
 // Botones extra -> teclas: START = P (pausa), A = ESPACIO, C = ESC.
 int imagen_entrada(void) {
-    ++dbg_imagenes;
     vbl_esta = 0;
     if (opciones[1] && VAR32(0xC9A) != DINERO_MAX) VAR32(0xC9A) = DINERO_MAX;
     HW16(VPOSR) = 0;                       // el haz del Amiga vuelve a la línea 0
@@ -92,7 +90,7 @@ int imagen_entrada(void) {
     }
     // la VBL del juego solo si la tiene activada (INTENA: SET con INTEN y VERTB)
     uint16_t ie = HW16(INTENA);
-    if ((ie & 0x8000) && (ie & 0x4020) == 0x4020) { ++dbg_vbl_juego; vbl_esta = 1; return 1; }
+    if ((ie & 0x8000) && (ie & 0x4020) == 0x4020) { vbl_esta = 1; return 1; }
     return 0;
 }
 
