@@ -177,6 +177,17 @@ MUSICA_GANCHOS += [
     ("level6", 0x6478A, bytes.fromhex("48E700106100003E"), "eng_tienda_callar", 34),
 ]
 MUSICA_PARCHES = [("level6", 0x6477C, bytes.fromhex("48E7F1FE"), bytes.fromhex("4E754E71"))]   # rts
+# Trabajo del motor de sonido del Amiga que no sirve en la consola (md/PLAN-FLUIDEZ.md):
+# - $1B536 espera 512 vueltas (5 142 ciclos) a que Paula pare el canal: dos veces por efecto y una al devolver el canal
+#   a la música. No hay Paula: queda d0.w = $FFFF, como el dbf. La ROM de depuración cobra al juego esos ciclos (su
+#   partida sigue a la del Amiga).
+ESPERA_PAULA = ("game", 0x1B536, bytes.fromhex("303C020051C8FFFE"), bytes.fromhex("303CFFFF4E754E71"))
+COSTE_ESPERA_PAULA = 5142
+# - Con la música grabada (o sin sonido) la música del Amiga no se oye: la VBL no procesa sus 4 canales ($1A15C: como
+#   cuando no suena, va directa al controlador de efectos, $1A14E, que efectos.c necesita). En la ROM de depuración no
+#   (la partida sigue a la del Amiga); medir.py descuenta su zona (ajustes.txt).
+SIN_MUSICA_AMIGA = ("game", 0x1A15C, bytes.fromhex("67F0"), bytes.fromhex("60F0"))
+ZONA_MUSICA_AMIGA = 25          # la zona de medir.py
 SALTOS = {"eng_musica_ini", "eng_musica_fin", "eng_inercia", "eng_tienda_orden", "eng_tienda_callar"}
 ZIG = ROOT.parent / "deps" / "zig" / "zig.exe"
 
@@ -606,6 +617,12 @@ def main():
     # Parches
     jmp = bytes([0x4E, 0xF9]) + sym["cargador"].to_bytes(4, "big")
     parches = [("game", 0x921A, bytes(juego[0x921A:0x9220]), jmp)] + PARCHES + (MUSICA_PARCHES if musica else [])
+    sin_musica = (musica or args.sin_sonido) and not args.exacto
+    if not args.exacto:
+        parches.append(ESPERA_PAULA)
+    if sin_musica and not args.depurar:
+        parches.append(SIN_MUSICA_AMIGA)
+    (out / "ajustes.txt").write_text("sin_zona %d\n" % ZONA_MUSICA_AMIGA if sin_musica else "", encoding="ascii")
     def resolver(antes):            # bytes con una dirección reubicada: HW + desplazamiento, CAB = cabecera
         if not isinstance(antes, tuple):
             return antes
@@ -649,6 +666,8 @@ def main():
                     (bytes.fromhex("4EB9") + dest.to_bytes(4, "big")) + bytes.fromhex("4E71") * ((n - 6) // 2)
         parches.append((mod, amiga, antes, nuevo))
         ganchos.append((amiga if mod == "game" else cons["rom_base"][mod] + amiga - 0x54E00, coste))
+    if not args.exacto:
+        ganchos.append((ESPERA_PAULA[1], COSTE_ESPERA_PAULA))
     for amiga, coste in COSTE_TRAP.items():
         ganchos.append((amiga if amiga < 0x54E00 else cons["rom_base"]["level3"] + amiga - 0x54E00, coste))
     (out / "ganchos.txt").write_text("".join("%X %d\n" % g for g in sorted(ganchos)) +
