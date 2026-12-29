@@ -11,7 +11,7 @@ Dos modos:
 Las ROM van sin sonido ni intro (el banco no emula el Z80). Solo cuentan los pasos de partida (tras la imagen 1200 y
 con 12 objetos o más).
 
-Con --memoria (modo fijo) vuelca además la memoria del juego cada 100 pasos; --comparar la compara con la de la otra
+Con --memoria (modo fijo) vuelca además la memoria del juego cada 33 pasos (al acabar el paso); --comparar la compara con la de la otra
 ETIQUETA (salvo la pila, las pantallas, la copia del mapa que el controlador usa de borrador y los saltos a enganches).
 
 uso: python -I medicion/medir.py [partida...] [--modo fijo|real] [--nombre ETIQUETA] [--comparar ETIQUETA] [--reparto]
@@ -54,7 +54,7 @@ ZONAS_CTRL = {
     15: ["escena_lista.part.0", "escena_lista", "escena_empezar", "escena_tiles", "escena_cambio"],
     23: ["musica_imagen", "efectos_imagen", "sonido_imagen"], 24: ["cont_paso", "cont_pintar", "cont_celda"],
     4: ["eng_formaciones_c", "formacion_buscar"], 27: ["cobro_sucesos", "cobro_formaciones", "cobro_colision", "cobro_dib1", "cobro_dib2", "cobro_dib3", "cobro_dib4", "cobro_dib5", "cobro_dib6", "cobro_dib7"], 28: ["eng_sucesos_c"]}
-NOMBRES = {0: "colisiones de punto", 1: "lista de sprites", 2: "curvas", 3: "guion de trayectorias", 4: "formaciones",
+NOMBRES = {0: "colisiones de punto", 1: "lista de sprites", 2: "mover objetos", 3: "guion de trayectorias", 4: "formaciones",
            5: "bucles de listas", 6: "caja de objeto", 7: "estrellas", 8: "motor de sonido", 9: "mapa",
            10: "subir patrones", 11: "interpolar", 12: "escena_imagen", 13: "marcador/entrada", 14: "bobs lentos",
            15: "preparar escena", 16: "apuntar objetos", 17: "animación", 19: "resto del juego",
@@ -98,7 +98,10 @@ def rangos(rom_dir, salida):
     lineas += ["r %x %x %d" % z for z in ZONAS_JUEGO]
     if "lista_cargar" in dire:                          # objetos.s entero, menos sat_interpolar y lo que va detrás
         lineas += ["r %x %x 1" % (dire["lista_cargar"][0], dire["sat_interpolar"][0])]
+    if "eng_listas_c" in dire:                          # mover.s entero
+        lineas += ["r %x %x 2" % (dire["eng_listas_c"][0], dire["mover_fin"][0])]
     lineas += ["r %x %x %d" % (dire[n] + (z,)) for z, ns in ZONAS_CTRL.items() for n in ns if n in dire]
+    lineas += ["r %x %x 27" % d for n, d in dire.items() if n.startswith("cobro_")]
     salida.write_text("\n".join(lineas) + "\n")
 
 
@@ -108,7 +111,7 @@ def medir(nombre, rom_dir, partes, salida, frames, modo, memoria):
     run([EXE, "--consola", *ritmo, "--ciclos", "488", "--ganchos", rom_dir / "ganchos.txt",
          "--assets", ASSETS, "--rom", rom_dir / "x2md.bin", "--mapa", ROOT / "out" / "md" / "consola" / "mapa_banco.txt",
          "--guion", REPLAYS / (nombre + ".txt"), "--frames", frames, "--partes", partes, out,
-         *(["--volcar-cada", "100:%s" % (salida / "mem" / nombre)] if memoria else [])], salida / (nombre + ".log"))
+         *(["--volcar-pasos", "33:%s" % (salida / "mem" / nombre)] if memoria else [])], salida / (nombre + ".log"))
     return out
 
 
@@ -192,7 +195,8 @@ def comparar(nombre, pasos, otros, etiqueta):
 # Zonas de la memoria del juego que no se comparan: pila, pantallas, copia del mapa del segundo jugador (la consola la
 # usa de borrador para sus escenas).
 SIN_COMPARAR = ((0x43000, 0x43600), (0x44000, 0x54E00), (0x3BCAC, 0x3BCAC + 12000),
-                (0x4FA, 0x9FA))       # copia del marcador (píxeles): ahí va el índice de colisiones
+                (0x4FA, 0x9FA),       # copia del marcador (píxeles): ahí va el índice de colisiones
+                (0x7FDE0, 0x7FE00))   # pila del arranque de la consola
 
 
 def huecos_rom(rom_dir):
@@ -267,7 +271,7 @@ def main():
     ap.add_argument("--paralelo", type=int, default=4)
     ap.add_argument("--frames", type=int, default=5500)
     ap.add_argument("--reparto", action="store_true", help="tabla de ciclos por zona en los pasos con muchos objetos")
-    ap.add_argument("--memoria", action="store_true", help="modo fijo: vuelca la memoria del juego cada 100 pasos")
+    ap.add_argument("--memoria", action="store_true", help="modo fijo: vuelca la memoria del juego cada 33 pasos")
     ap.add_argument("--solo-leer", action="store_true", help="resume los resultados que ya hay en ETIQUETA")
     args = ap.parse_args()
     salida = ROOT / "medicion" / "salida" / "medir" / args.nombre
