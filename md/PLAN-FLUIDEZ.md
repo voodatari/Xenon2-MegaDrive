@@ -62,6 +62,17 @@ Mismas partidas y mismos dos modos que el punto de partida.
   cifras no sirven para comparar una ROM con otra.
 - Comprobado: con los sucesos y las formaciones nativos, la memoria del juego es la misma en 54 volcados de 6 partidas.
 
+## Resultados tras la fase 2
+
+| Partida | nivel1 | nivel2 | nivel3 | nivel4 | nivel5 | jefe1 | jefe4 | aval.1 | aval.2 | aval.4 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Fija | 0,0 | 0,9 | 3,9 | 6,0 | 2,9 | 7,2 | 3,8 | 44,5 (70 pasos) | 2,9 | 3,6 |
+| Real | 0,0 | 0,4 | 10,2 | 7,6 | 9,2 | 2,9 | 8,0 | 8,5 | 3,3 | 5,9 |
+
+- Comprobado: la memoria del juego es la misma que sin el índice en las diez partidas (volcados cada 100 imágenes).
+- Frente al punto de partida (modo fijo), los niveles 3, 4 y 5 pasan de 7,0 / 10,9 / 6,6 % a 3,9 / 6,0 / 2,9 %.
+- La simulación esperaba 8 / 3 / 11 % en esos niveles (prudente 13 / 5 / 17); medido en "Real": 10 / 8 / 9 %.
+
 ## Fases
 
 Cada una se comprueba antes de seguir: misma memoria del juego paso a paso, capturas idénticas, imágenes perdidas
@@ -77,12 +88,13 @@ medidas.
    - formaciones `$362E`-`$3654`: una sola pasada por la lista de enemigos para todos los huecos (`eng_formaciones`);
    - sin hacer, por lo poco que dan: `$683C` calculado solo cuando haga falta (~3K), un índice de las tablas de
      sucesos (~8K cuando el scroll se mueve, 16 B de RAM) y marcador, paleta y mando (~15K en total, poco recortable).
-2. **Colisiones por zonas**: `$30DE` recorre la lista `$B4C` entera por cada punto (misiles `$3A9A`, disparos `$58AA`,
-   nube `$6218`/`$61E6`, tabla `$42D5C`). Tipo `$B8` (184): cabecera de grupo, si el punto está fuera salta a `[+$5A]`.
-   El primer registro que contiene el punto es el golpe (`$3112`, d4=1; al final `$3126` → `jmp $54E0C`). Cajas en +$36.
-   Índice por franjas hecho después de `$35E4`; el tipo se lee del registro al consultar (cambia en ~1,6 % de las
-   consultas) y el índice se marca viejo cuando sale un registro. Comprobado con el banco: en 96 437 consultas las cajas
-   no cambiaron tras `$35E4` y la lista solo en 3 (jefe 1, un registro reciclado).
+2. **Colisiones por zonas** (hecho). `$30DE` recorre la lista `$B4C` entera por cada punto (misiles `$3A9A`, disparos
+   `$58AA`, nube `$6218`/`$61E6`). Desde la segunda consulta de cada paso se hace un índice de 6 franjas de 32 líneas y
+   solo se miran los enemigos de la franja del punto, en el orden de la lista (el golpe es el mismo que daba el
+   recorrido). Detalles y casos raros (grupos con cabecera `$B8`, altas, bajas), en `md/port/enganches.s`. Usa
+   `$4FA`-`$9F9` del juego (1280 B de una copia de píxeles del marcador que la consola no usa). Una consulta cuesta
+   ~1 000 ciclos; hacer el índice, ~25-30K. Con 130 objetos o más en el nivel 4 las colisiones pasan de 155K a 48K por
+   paso; con pocas consultas (jefe 1) salen ~6K más caras.
 3. **Trayectorias en ROM** (idea del usuario): `$988E` fija un estado absoluto (ángulo, fracción 0, velocidad<<8,
    aceleración, cuenta), así que cada tramo es una polilínea fija y el movimiento es P[k+D] − P[k]. Tablas a 4 bytes
    por paso pequeño: unos 0,5 MB (solo los tramos vistos), y quedan ~88 KB en la zona fija y ~60 KB al final. Salidas:
