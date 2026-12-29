@@ -1,0 +1,97 @@
+# Plan para que el juego no pierda imágenes (2026-12-29)
+
+Objetivo: ningún paso de juego llega tarde, tampoco con el máximo de objetos. Sin quitar enemigos, sin bajar la
+velocidad y sin frenar la interpolación (descartado por el usuario). No se reescribe la lógica del juego: cada cambio se
+comprueba contra el original.
+
+## Qué es una imagen perdida
+
+Un paso dura 3 VBL del juego (`$410` = 5, la VBL suma 2 a `$41C`), que en NTSC son 3 o 4 imágenes. Cada VBL del juego
+de más es una imagen perdida (el contador de `construir.py --contador` y `medicion/medir.py` cuentan así). Un paso de
+4 imágenes puede o no ir tarde; por eso se cuenta en VBL y no en imágenes.
+
+## Cuánto hay que recortar
+
+- Un paso corto tiene 383 000 ciclos (3 imágenes NTSC), uno largo 511 000.
+- El juego no pasa de unos 160 objetos: `$6C60` los reparte en `$3F07E`, 158 + 1 de 98 bytes, lista libre `$42A`; si se
+  acaban, `$2418`-`$2436` recicla. Así que hay un peor caso conocido.
+- Cuesta unos 100 000 ciclos fijos y 3 500-4 000 por objeto: las 3 imágenes se agotan con 70-90 objetos. Con 160 hay
+  que costar la mitad.
+
+Reparto con 130 objetos o más (ROM normal, NTSC, ciclos por paso; partidas de los niveles 3 y 5):
+
+| Parte | Nivel 3 | Nivel 5 |
+|---|---|---|
+| Colisiones de punto (`$30DE`) | 60K | 153K |
+| Lista de sprites (`objetos_lista`) | 85K | 102K |
+| Resto del juego | 88K | 97K |
+| Curvas (`$9740`-`$97DA`) | 45K | 30K |
+| Motor de sonido del Amiga (mudo en partida) | 28K | 46K |
+| Caja de cada objeto (`$34EA`) | 33K | 26K |
+| Apuntar los objetos dibujados | 26K | 30K |
+| Marcador, paleta y mando | 29K | 26K |
+| Bucles de las listas | 27K | 27K |
+| Interpolar, escena_imagen, mapa, caja contra lista, subir patrones | 96K | 103K |
+| TOTAL | 574K | 681K |
+
+## Fases
+
+Cada una se comprueba antes de seguir: misma memoria del juego paso a paso, capturas idénticas, imágenes perdidas
+medidas.
+
+0. **Medir**: contador de imágenes perdidas en pantalla (`--contador`), `medicion/medir.py` y las partidas de avalancha
+   (`level*_flood`, que sueltan todos los sucesos de golpe) como prueba con el máximo de objetos.
+1. **Trabajo que sobra**:
+   - motor de sonido del Amiga en partida: no se oye y gasta 28-46K. `efectos_preparar` lee de él el canal activo
+     (`EF_REGISTROS + 36*(c+1) + 26`) y `EF_DESPACHO` (`$2094`) para saber cuándo acaba un efecto: hace falta otra cosa;
+   - `$683C` cuenta objetivos en cada paso (`$4E2`) y solo lo usan los misiles guiados;
+   - `$3554` recorre las tablas de sucesos enteras dos veces por paso;
+   - bucle de formaciones `$362E`-`$3654` (8 huecos, cada uno recorre la lista de enemigos);
+   - marcador, paleta y mando: convertir solo lo que cambia.
+2. **Colisiones por zonas**: `$30DE` recorre la lista `$B4C` entera por cada punto (misiles `$3A9A`, disparos `$58AA`,
+   nube `$6218`/`$61E6`, tabla `$42D5C`). Tipo `$B8` (184): cabecera de grupo, si el punto está fuera salta a `[+$5A]`.
+   El primer registro que contiene el punto es el golpe (`$3112`, d4=1; al final `$3126` → `jmp $54E0C`). Cajas en +$36.
+   Índice por franjas hecho después de `$35E4`; el tipo se lee del registro al consultar (cambia en ~1,6 % de las
+   consultas) y el índice se marca viejo cuando sale un registro. Comprobado con el banco: en 96 437 consultas las cajas
+   no cambiaron tras `$35E4` y la lista solo en 3 (jefe 1, un registro reciclado).
+3. **Trayectorias en ROM** (idea del usuario): `$988E` fija un estado absoluto (ángulo, fracción 0, velocidad<<8,
+   aceleración, cuenta), así que cada tramo es una polilínea fija y el movimiento es P[k+D] − P[k]. Tablas a 4 bytes
+   por paso pequeño: unos 0,5 MB (solo los tramos vistos), y quedan ~88 KB en la zona fija y ~60 KB al final. Salidas:
+   meterlas en los huecos de gráficos en formato Amiga que el catálogo ya no usa (el banco puede demostrar que nadie los
+   lee), o la versión barata (una multiplicación para las rectas y el bucle desenrollado). Rectas: 78 % de las llamadas
+   en el nivel 5, 20 % en el 3, 10 % en el 2, 8 % en el 4, 4 % en el jefe 1.
+4. **Del objeto al sprite, sin listas intermedias**: hoy se apunta cada objeto (~230 ciclos) y después `objetos_lista`
+   (730-960 ciclos cada uno). El 99 % dibuja una sola pieza, y solo 34-46 de los 75-119 que se dibujan por paso se ven
+   en pantalla: descartar antes los de fuera.
+5. **Pulir**: caja del objeto, bucles de las listas, escrituras por filas.
+6. **Repartir los picos**: patrones subidos antes de que hagan falta (buscar VRAM libre llega a 293K en un paso),
+   mapa por partes (`mapa_presentar` hasta 282K), llegada del jefe 1 (~1,03M).
+7. **Empezar el paso hasta 1 imagen antes** (solo si hace falta): absorbe picos a cambio de hasta 17 ms más de retraso
+   del mando, una tercera lista de sprites (800 B) y guardar los patrones un paso más.
+
+## Lo que se espera (simulación, no medida)
+
+Porcentaje de imágenes perdidas en los niveles 3 / 4 / 5 (NTSC). "Prudente" = solo se consigue el 65 % de cada rebaja.
+
+| Tras la fase | Esperado | Prudente |
+|---|---|---|
+| Hoy | 18 / 8 / 26 | |
+| 1 | 13 / 4 / 19 | 15 / 6 / 21 |
+| 2 | 8 / 3 / 11 | 13 / 5 / 17 |
+| 3 | 5 / 2 / 8 | 9 / 3 / 13 |
+| 4 | 1 / 0 / 2 | 6 / 2 / 10 |
+| 5 | 0 / 0 / 1 | 3 / 1 / 7 |
+| 6 | 0 / 0 / 0 | 3 / 1 / 5 |
+| 7 | 0 / 0 / 0 | 0 / 0 / 0,4 |
+
+Ya incluye ~4 % de CPU por la música (el Z80 leyendo la ROM, 9-11 ciclos por acceso según el foro de SpritesMind,
+estimación) y 2 000 ciclos por imagen para los efectos.
+
+## Riesgos y pendientes
+
+- La fase 4 es la reescritura mayor y la que más fallos gráficos puede dar. La fase 3 depende del sitio en la ROM.
+- Las partidas están grabadas a 50 Hz: a velocidad de consola el juego se separa de la grabación (lo que se mide es la
+  carga, no la misma partida).
+- El banco no emula el coste del Z80 leyendo la música; la medida real es en consola, que sigue pendiente.
+- Con los ciclos del Amiga (banco, PAL) la partida del nivel 4 ya tiene 36 pasos de 4 imágenes y 18 de 5 de 1414: el
+  original también se ralentiza en esos sitios.
