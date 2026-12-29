@@ -521,6 +521,11 @@ static int perfil_juego;
 static int cobrar_drv;
 static FILE* paso_log;           // --pasos FICH: por paso, imágenes, ciclos del controlador y de espera del juego
 static uint32_t paso_espera, paso_drv, paso_vdp, paso_cobro;   // paso_cobro: lo cobrado por $A1FF08
+// --partes RANGOS SALIDA: ciclos de cada paso repartidos por zonas del código. RANGOS: líneas "r INI FIN N" (N < 32) y
+// "c PC" (cuenta las veces que se pasa por PC, hasta 8). SALIDA, por paso: imagen, imágenes, controlador, espera, vdp,
+// cobrado, 32 zonas, 8 cuentas, objetos de las 5 listas, $41C y $410 (medicion/medir.py).
+static uint8_t* parte_de; static uint32_t parte_c[64]; static uint32_t cuenta_pc[16], cuenta_n[16]; static int ncuenta;
+static FILE* parte_f;
 static uint32_t ocio_lo = 1, ocio_hi = 0;   // eng_ocio_c (ganchos.txt): espera del juego dentro del controlador
 static int ocio_prev;
 static int espera_last, espera_prev;   // --cobrar-drv: el tiempo del controlador se le quita al juego (como en la consola)  // la instrucción anterior era del controlador; ciclos al empezarla
@@ -971,6 +976,7 @@ static uint32_t amiga_vector(uint32_t v) {   // vector de interrupción del jueg
     if (!traducir(v, &t)) return 0xFFFFFFFF;
     return ((uint32_t)mem[t] << 24 | (uint32_t)mem[t + 1] << 16 | (uint32_t)mem[t + 2] << 8 | mem[t + 3]) & 0xFFFFFF;
 }
+static uint32_t peek_game(uint32_t a, int size);
 static FILE* tlog;
 static uint32_t tlog_f0, tlog_f1;
 static int tlog_line(void);
@@ -999,8 +1005,10 @@ static void instr_hook(unsigned int pc) {
         } else if (perfil_juego && perfil_drv && drv_ultpc < 0x400000 && game_started && frame_no >= perfil_f0 && frame_no <= perfil_f1)
             perfil_drv[drv_ultpc >> 1] += now - drv_last;   // --perfil-juego: también las del juego
         // espera del juego ($2034-$205D: cuenta de VBL y haz): lo que le sobra de cada paso
-        if (paso_log && game_started) {
+        if ((paso_log || parte_f) && game_started) {
             int d = now >= espera_last ? now - espera_last : now;
+            if (parte_f) { if (drv_ultpc < 0x400000) parte_c[parte_de[drv_ultpc >> 1]] += (uint32_t)d;
+                for (int q = 0; q < ncuenta; ++q) if (pc == cuenta_pc[q]) ++cuenta_n[q]; }
             if (espera_prev) paso_espera += (uint32_t)d;
             // (la espera que pasa por el controlador, $212 y eng_ocio_c, y el salto enganchado de $2034 no son trabajo)
             if (drv_prev && !espera_prev && !ocio_prev) paso_drv += (uint32_t)d;
@@ -1031,6 +1039,16 @@ static void instr_hook(unsigned int pc) {
         if (game_started) {
             uint32_t d = frame_no - paso_ult_imagen;
             if (paso_log) fprintf(paso_log, "%u %u %u %u %u %u\n", frame_no, d, paso_drv, paso_espera, paso_vdp, paso_cobro);
+            if (parte_f) {
+                fprintf(parte_f, "%u %u %u %u %u %u", frame_no, d, paso_drv, paso_espera, paso_vdp, paso_cobro);
+                for (int q = 0; q < 32; ++q) { fprintf(parte_f, " %u", parte_c[q]); parte_c[q] = 0; }
+                for (int q = 0; q < 8; ++q) { fprintf(parte_f, " %u", cuenta_n[q]); cuenta_n[q] = 0; }
+                static const uint32_t cab[5] = {0xA88, 0xAEA, 0xB4C, 0xBAE, 0xC10};
+                for (int q = 0; q < 5; ++q) { uint32_t o = peek_game(cab[q], 4) & 0xFFFFFF; int k = 0;
+                    while (o && k < 300 && peek(o, 2)) { ++k; o = peek(o + 0x12, 4) & 0xFFFFFF; } fprintf(parte_f, " %d", k); }
+                // reloj del juego ($41C, +2 por VBL) y lo que pide un paso ($410): para contar las imágenes perdidas
+                fprintf(parte_f, " %u %u\n", peek_game(0x41C, 2), peek_game(0x410, 2));
+            }
             paso_drv = paso_espera = paso_vdp = paso_cobro = 0;
             ++paso_hist[d < 9 ? d : 9];
             paso_ult_imagen = frame_no;
@@ -1348,6 +1366,14 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--volcar-ram") && i + 1 < argc) ram_dump = argv[++i];
         else if (!strcmp(argv[i], "--cobrar-drv")) cobrar_drv = 1;
         else if (!strcmp(argv[i], "--perfil-juego")) perfil_juego = 1;
+        else if (!strcmp(argv[i], "--partes") && i + 2 < argc) {
+            const char* rn = argv[++i]; FILE* pf = fopen(rn, "r"); parte_de = calloc(0x200000, 1); char l[200]; uint32_t a, b, c;
+            if (!pf) { fprintf(stderr, "no puedo abrir %s\n", rn); return 2; }
+            while (fgets(l, sizeof l, pf)) { if (sscanf(l, "r %x %x %u", &a, &b, &c) == 3) for (uint32_t k = a; k < b; k += 2) parte_de[k >> 1] = (uint8_t)c;
+                else if (sscanf(l, "c %x", &a) == 1 && ncuenta < 8) cuenta_pc[ncuenta++] = a; }
+            fclose(pf); parte_f = fopen(argv[++i], "w");
+            if (!parte_f) { fprintf(stderr, "no puedo escribir %s\n", argv[i]); return 2; }
+        }
         else if (!strcmp(argv[i], "--pasos") && i + 1 < argc) paso_log = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--claves") && i + 1 < argc) claves_f = fopen(argv[++i], "w");
         else if (!strcmp(argv[i], "--perfil-drv") && i + 1 < argc) {
