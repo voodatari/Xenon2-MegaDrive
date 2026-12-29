@@ -37,6 +37,7 @@ typedef struct {
     uint16_t cat_n;
     const uint16_t* mapa;          // el mapa original (300 filas de 20 tiles)
     const uint32_t (*cifras)[9];   // las 10 cifras del marcador: su celda y su línea de paleta << 13
+    uint16_t cat_destello;         // 4 * lo que hay entre un gráfico y su destello en el catálogo
 } __attribute__((packed, aligned(2))) Nivel;
 extern const Nivel niveles[];
 
@@ -393,7 +394,7 @@ static inline void vdp_soltar(uint16_t sr) { __asm__ volatile("move.w %0,%%sr" :
 // ---- nivel: patrones en la VRAM --------------------------------------------------------------------------------
 
 #define LEJANA_CELDA 1                          // primera celda de la VRAM de la capa lejana
-static const Nivel* nivel;
+const Nivel* nivel;
 static uint16_t tiles_celda;                    // primera celda de los tiles del mapa
 static uint8_t lejana_fila_en[32];              // fila de celdas de la imagen que tiene cada fila del plano B
 static uint16_t mapa_fila_en[16];               // fila del mapa que tiene cada par de filas del plano A (+1; 0 = nada)
@@ -569,7 +570,7 @@ static void lejana_presentar(int v) {
 // vertical del plano es 16 * (fila de arriba) + [$CD6]: al avanzar solo se escribe la fila que entra. (En el hilo del
 // juego al preparar: la fila nueva no se ve todavía con el scroll de la escena anterior.)
 
-static uint8_t ncola;                           // copias en la cola del próximo vblank (zona->cola)
+uint8_t ncola;                                  // copias en la cola del próximo vblank (zona->cola)
 #define TIL_COLA (40 * 16)                      // palabras del mapa que se dejan para el vblank en cada paso
 
 // Una celda que no está en su sitio s de la VRAM: en el vblank que enseña su fila o, si ya se ve o son muchas, ahora.
@@ -814,32 +815,37 @@ static void marcador_nivel(void) {
 // Tablas de los huecos juntas (objetos.s las alcanza con un registro base; no cambiar el orden).
 typedef struct {
     uint32_t clave[HUECOS];
-    uint16_t celda[HUECOS];
+    uint16_t celda[HUECOS];                     // atributos del sprite: prioridad, línea de paleta << 13 y celda
     uint8_t paso[HUECOS];
-    uint8_t linea[HUECOS];
     uint8_t u0[HUECOS], nu[HUECOS];             // primera unidad y cuántas
     uint8_t indice[256];                        // dispersión de la clave -> hueco + 1 (dos posiciones: h y h ^ 128)
     uint8_t unidad_paso[UNIDADES_MAX];          // última preparación que usó cada unidad
-    uint8_t unidad_dueno[UNIDADES_MAX];         // hueco + 1 que la tiene (0 = ninguno); al final: menu.c usa H entera
+    uint8_t unidad_dueno[UNIDADES_MAX];         // hueco + 1 que la tiene (0 = ninguno)
+    uint8_t menu[96];                           // sin usar aquí: menu.c usa H entera (1728 bytes)
 } Huecos;
 Huecos H;
 _Static_assert(__builtin_offsetof(Huecos, celda) == 384 && __builtin_offsetof(Huecos, paso) == 576 &&
-                   __builtin_offsetof(Huecos, linea) == 672 && __builtin_offsetof(Huecos, u0) == 768 &&
-                   __builtin_offsetof(Huecos, nu) == 864 && __builtin_offsetof(Huecos, indice) == 960 &&
-                   __builtin_offsetof(Huecos, unidad_paso) == 1216 && HUECOS == 96 && UNIDADES_MAX == 256,
+                   __builtin_offsetof(Huecos, u0) == 672 && __builtin_offsetof(Huecos, nu) == 768 &&
+                   __builtin_offsetof(Huecos, indice) == 864 && __builtin_offsetof(Huecos, unidad_paso) == 1120 &&
+                   __builtin_offsetof(Huecos, unidad_dueno) == 1376 && HUECOS == 96 && UNIDADES_MAX == 256 &&
+                   COLA_MAX == 48 && sizeof(Copia) == 8 && __builtin_offsetof(Zona, cola) == 1480 &&
+                   __builtin_offsetof(Nivel, cat_claves) == 32 && __builtin_offsetof(Nivel, cat_datos) == 36 &&
+                   __builtin_offsetof(Nivel, cat_destello) == 50,
                "objetos.s usa estos desplazamientos");
 #define hueco_clave H.clave
 #define hueco_celda H.celda
 #define hueco_paso H.paso
-#define hueco_linea H.linea
 #define hueco_u0 H.u0
 #define hueco_nu H.nu
 #define indice H.indice
 #define unidad_paso H.unidad_paso
 #define unidad_dueno H.unidad_dueno
-static uint16_t zona_celda[3], zona_u0[4];      // zona z: unidades zona_u0[z]..zona_u0[z+1]-1 desde la celda zona_celda[z]
-static uint16_t n_unidades, rover;
-static uint8_t turno;
+struct { uint16_t celda[3], u0[4]; } zonas_vram;   // zona z: unidades u0[z]..u0[z+1]-1 desde la celda celda[z]
+#define zona_celda zonas_vram.celda
+#define zona_u0 zonas_vram.u0
+#define n_unidades zona_u0[3]
+uint16_t rover;
+uint8_t turno;
 uint8_t paso;
 
 static void objetos_nivel(uint16_t libre) {
@@ -854,7 +860,7 @@ static void objetos_nivel(uint16_t libre) {
         zona_u0[z] = u;
         u = (uint16_t)(u + n);
     }
-    zona_u0[3] = n_unidades = u;
+    n_unidades = u;
     for (int i = 0; i < UNIDADES_MAX; ++i) { unidad_paso[i] = (uint8_t)(paso - 100); unidad_dueno[i] = 0; }
     for (int i = 0; i < HUECOS; ++i) { hueco_clave[i] = 0; hueco_nu[i] = 0; hueco_paso[i] = (uint8_t)(paso - 100); }
     for (int i = 0; i < 256; ++i) indice[i] = 0;
@@ -1022,7 +1028,7 @@ static int hueco_subir(uint32_t k, uint8_t h, const Fuente* f, int modo, int y0,
     if (c) {
         const void* src = (const void*)(*c & 0xFFFFFF);
         uint16_t palabras = (uint16_t)(celdas << 4);
-        hueco_linea[j] = (uint8_t)(*c >> 24);
+        hueco_celda[j] |= (uint16_t)(*c >> 24 << 13);
         if (cola && zona && ncola < COLA_MAX) {
             Copia* q = &zona->cola[ncola++];
             q->vram = (uint16_t)(hueco_celda[j] * 32);
@@ -1036,7 +1042,7 @@ static int hueco_subir(uint32_t k, uint8_t h, const Fuente* f, int modo, int y0,
         }
         return j;
     }
-    hueco_linea[j] = banda_subir(f, modo, y0, y1, ancho_c, alto_c, hueco_celda[j]);
+    hueco_celda[j] |= (uint16_t)(banda_subir(f, modo, y0, y1, ancho_c, alto_c, hueco_celda[j]) << 13);
 #ifdef DEPURAR
     *(volatile uint32_t*)0xA1FF00 = nivel ? nivel->lejana : 0;   // puerto del banco: patrones convertidos aquí
     *(volatile uint32_t*)0xA1FF04 = k;
@@ -1057,7 +1063,7 @@ static int tile_hueco(int16_t tid, uint16_t* e) {
     uint32_t ta = (uint32_t)tile_fuente(tid, &f);
     int j = hueco_de(ta | 1u << 29 | (tid < 0 ? 1u << 30 : 0), &f, 0, 0, 16, 2, 2, 0);
     if (j < 0) return 0;
-    uint16_t a = (uint16_t)(hueco_linea[j] << 13 | hueco_celda[j]);
+    uint16_t a = hueco_celda[j];
     e[0] = a; e[1] = (uint16_t)(a + 1); e[2] = (uint16_t)(a + 2); e[3] = (uint16_t)(a + 3);
     return 1;
 }
@@ -1147,7 +1153,7 @@ static inline void spr_poner(int sy, int sx, int ancho_c, int alto_c, int j, int
     Spr* s = L.spr;
     s->y = (int16_t)(128 + sy);
     s->tam = (uint16_t)(((ancho_c - 1) << 2 | (alto_c - 1)) << 8 | L.ultimo);
-    s->attr = (uint16_t)(hueco_linea[j] << 13 | hueco_celda[j]);
+    s->attr = hueco_celda[j];
     s->x = (int16_t)(128 + sx);
     s->dy2 = (int16_t)(dy * 2);
     s->dx2 = (int16_t)(dx * 2);

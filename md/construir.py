@@ -548,12 +548,14 @@ def main():
     residente = catalogo.enumerar(juego, 0x400, bases[0])
     rayos = rayo_lista(juego, cons["rom_base"]["level5"])
     vistas, cabeceras = set(), set(residente)
+    residentes = {k for v in claves.values() for k in v if (k & 0xFFFFFF) < bases[0] and not k >> 29 & 1}
     for far, nombre, nf, nt, trio in niveles:
         mod = max(b for b in bases if b <= far)
         modulo = catalogo.enumerar(juego, mod, min([b for b in bases if b > mod] + [len(juego)]))
         vistas |= claves_tiles[far] | set(claves.get(far, []))
         cabeceras |= set(modulo)
-        todas = catalogo.claves_nivel(juego, claves_tiles[far] | set(claves.get(far, [])), residente, modulo)
+        # (los gráficos residentes, los mismos en todos los niveles: así están en el mismo sitio del catálogo)
+        todas = catalogo.claves_nivel(juego, claves_tiles[far] | set(claves.get(far, [])) | residentes, residente, modulo)
         n = cat.nivel(far, juego, sorted(todas), trio, len(juego), rayos)
         print("catálogo %s: %d claves" % (nombre, n))
     # patrones en el sitio de los píxeles originales (al montar la ROM: hasta entonces hacen falta los originales)
@@ -567,9 +569,13 @@ def main():
             assert 0 < n < 0x8000, "muestra rara en $%X" % a
             otros.append((a + 6, a + 6 + n))
             a += 6 + n
-    huecos = [] if args.exacto else catalogo.huecos_originales(juego, vistas, cabeceras, otros)
+    huecos, notas = ([], []) if args.exacto else catalogo.huecos_originales(juego, vistas, cabeceras, otros,
+                                                                            cat.indices(juego))
     patrones_rom = cat.repartir(huecos)
-    (obj / "huecos.txt").write_text("".join("%X %X\n" % h for h in huecos), encoding="ascii")
+    (obj / "huecos.txt").write_text("".join("%X %X\n" % h for h in huecos + [(a, a + len(b)) for a, b in notas]),
+                                    encoding="ascii")
+    patrones_rom += notas
+    print("catálogo: %d gráficos con anotación" % len(notas))
     print("catálogo: %d KB de patrones y %d KB en el sitio de los originales" % (
         len(cat.datos) // 1024, sum(len(p) for _, p in patrones_rom) // 1024))
     (obj / "catalogo.bin").write_bytes(bytes(cat.datos))
@@ -584,6 +590,7 @@ def main():
         t.append("    .long %s_cc, %s_cd" % (nombre, nombre))
         t.append("    .word %d" % len(cat.niveles[far]))
         t.append("    .long 0x%X, %s_ci" % (mapas[far], nombre))
+        t.append("    .word %d" % (4 * cat.destello(far)))
     t.append("    .long 0")
     for far, nombre, nf, nt, trio in niveles:
         t.append("    .even")
@@ -678,6 +685,9 @@ def main():
     fin = len(rom)
     for a, pat in patrones_rom:
         rom[a:a + len(pat)] = pat
+    anotados = {a - 8 for a, _ in notas}
+    for a in cabeceras:                 # lo que parece una anotación lo es
+        assert a in anotados or rom[a + 8:a + 10] != catalogo.MAGIA.to_bytes(2, "big"), "anotación falsa en $%X" % a
     for addr, data in elf_cargas(elf):
         if addr < 0x400:
             assert addr + len(data) <= 0x400, "el arranque no cabe antes de $400"

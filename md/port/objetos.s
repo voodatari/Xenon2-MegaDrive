@@ -46,11 +46,25 @@
     .set    H_BASE, 576
     .set    H_CLAVE, 0-H_BASE
     .set    H_CELDA, 384-H_BASE
-    .set    H_LINEA, 672-H_BASE
-    .set    H_U0, 768-H_BASE
-    .set    H_NU, 864-H_BASE
-    .set    H_INDICE, 960-H_BASE
-    .set    H_UNIDAD, 1216-H_BASE
+    .set    H_U0, 672-H_BASE
+    .set    H_NU, 768-H_BASE
+    .set    H_INDICE, 864-H_BASE
+    .set    H_UNIDAD, 1120-H_BASE
+    .set    H_DUENO, 1376-H_BASE
+    .set    HUECOS, 96
+    | anotación de un gráfico de una banda (gen/catalogo.py), en el sitio de sus píxeles originales
+    .set    MAGIA, 0x4AFC
+    .set    G_MAGIA, 8
+    .set    G_HASH, 10                  | dispersión de su clave (la del destello, con el bit 6 cambiado)
+    .set    G_TAM, 12                   | tamaño del sprite << 8
+    .set    G_CAT, 14                   | 4 * sitio en el catálogo del nivel
+    .set    G_PAL, 16                   | palabras de sus patrones
+    | Nivel y Zona
+    .set    N_CLAVES, 32
+    .set    N_DATOS, 36
+    .set    N_DESTELLO, 50
+    .set    Z_COLA, 1480
+    .set    COLA_MAX, 48
     .set    SPR_MAX, 80
     .set    SPR, 12
     .set    LINEA_FIN, 192
@@ -280,6 +294,7 @@ dib_cabe:
     bne     dib_objeto
 dib_fin:
     rts
+dib_ultimo:
 4:  bne.s   5f                          | el último sitio: la tabla sigue por el primero
     st      L+L_LLENA
     lea     -(SPR_MAX-2)*SPR(%a4),%a4
@@ -353,9 +368,128 @@ dib_vuelve:
     bra     dib_sigue
     | la pareja es la del cursor, con otro gráfico (a3 = su x): como bob_pareja
 dib_cambia:
-    andi.l  #0xFFFFFF,%d0
     btst    #0,%d0
-    bne.s   dib_lento6
+    bne     dib_lento6
+    movea.l %d0,%a1
+    andi.l  #0xFFFFFF,%d0
+    cmpi.w  #MAGIA,G_MAGIA(%a1)
+    bne     dib_cambia_lento
+    | con anotación: todo aquí, si está dentro de la pantalla y sus patrones ya están en la VRAM
+    btst    #2,B_GFX-B_X(%a3)           | (era un bloque de tiles)
+    bne     dib_lento6
+    cmp.w   B_Y-BOB(%a5),%d2
+    beq     dib_lento6
+    move.w  %d3,(%a5)+
+    move.l  %d0,(%a5)+
+    move.w  %d1,(%a5)+
+    move.w  %d2,(%a5)+
+    move.w  (%a3)+,%d4
+    sub.w   %d1,%d4
+    move.w  (%a3)+,%d5
+    sub.w   %d2,%d5
+    addq.l  #8,%a3
+    moveq   #MAXD,%d3
+    add.w   %d4,%d3
+    cmpi.w  #2*MAXD,%d3
+    bhi     dib_c_quieta
+    moveq   #MAXD,%d3
+    add.w   %d5,%d3
+    cmpi.w  #2*MAXD,%d3
+    bhi     dib_c_quieta
+    sub.w   (%a1)+,%d1
+    sub.w   (%a1)+,%d2
+    cmpi.w  #LINEA_FIN,%d2
+    bcc     dib_c_borde
+    cmpi.w  #320,%d1
+    bcc     dib_c_borde
+    swap    %d1                         | d1 = x : y
+    move.w  %d2,%d1
+    move.w  G_HASH-4(%a1),%d2
+    lea     0(%a6,%d2.w),%a1
+    moveq   #0,%d3
+    move.b  H_INDICE(%a1),%d3           | hueco + 1
+    beq.s   2f
+    move.w  %d3,%d2
+    add.w   %d2,%d2
+    add.w   %d2,%d2
+    lea     0(%a6,%d2.w),%a1
+    cmp.l   H_CLAVE-4(%a1),%d0
+    bne.s   2f
+1:  subq.w  #1,%d3
+    lea     0(%a6,%d3.w),%a1
+    cmp.b   (%a1),%d7
+    bne     dib_c_marcar
+dib_c_poner:
+    move.w  %d3,(%a5)+
+    adda.w  %d3,%a1
+    move.w  H_CELDA(%a1),%d2
+    movea.l %d0,%a1
+    move.w  G_TAM(%a1),%d0
+    add.w   %d5,%d5
+    move.w  %d5,(%a4)+
+    addi.w  #128,%d1
+    move.w  %d1,(%a4)+
+    move.w  %d0,(%a5)+
+    move.b  %d6,%d0
+    move.w  %d0,(%a4)+
+    move.w  %d2,(%a5)+
+    move.w  %d2,(%a4)+
+    clr.w   (%a5)+                      | ord 0
+    add.w   %d4,%d4
+    move.w  %d4,(%a4)+
+    swap    %d1
+    addi.w  #128,%d1
+    move.w  %d1,(%a4)+
+    addq.w  #1,%d6
+    cmpi.w  #SPR_MAX-1,%d6
+    bcc     dib_ultimo
+    movea.l 0x12(%a0),%a0
+    tst.w   (%a0)
+    bne     dib_objeto
+    rts
+2:  movea.l %d0,%a1                     | la otra posición
+    move.w  G_HASH(%a1),%d2
+    eori.w  #128,%d2
+    lea     0(%a6,%d2.w),%a1
+    moveq   #0,%d3
+    move.b  H_INDICE(%a1),%d3
+    beq.s   dib_c_sube
+    move.w  %d3,%d2
+    add.w   %d2,%d2
+    add.w   %d2,%d2
+    lea     0(%a6,%d2.w),%a1
+    cmp.l   H_CLAVE-4(%a1),%d0
+    beq.s   1b
+dib_c_sube:
+    move.l  %a0,-(%sp)
+    pea     dib_vuelve(%pc)
+    clr.b   B_ORD-B_HUECO(%a5)
+    move.w  #-1,(%a5)
+    movea.l %d0,%a1
+    move.w  G_HASH(%a1),%d2
+    move.w  G_TAM(%a1),%d3
+    bra     bob_sube_nota
+dib_c_marcar:
+    move.l  %d0,-(%sp)
+    bsr     hueco_marcar
+    move.l  (%sp)+,%d0
+    lea     0(%a6,%d3.w),%a1
+    bra     dib_c_poner
+dib_c_borde:
+    move.w  B_X-B_HUECO(%a5),%d1
+    move.w  B_Y-B_HUECO(%a5),%d2
+    move.l  %a0,-(%sp)
+    pea     dib_vuelve(%pc)
+    move.w  #-1,(%a5)
+    clr.b   B_ORD-B_HUECO(%a5)
+    bra     bob_sprite
+dib_c_quieta:
+    move.l  %a0,-(%sp)
+    pea     dib_vuelve(%pc)
+    move.w  #-1,(%a5)
+    clr.b   B_ORD-B_HUECO(%a5)
+    bra     bob_quieta
+dib_cambia_lento:
     btst    #2,B_GFX-B_X(%a3)           | (era un bloque de tiles)
     bne.s   dib_lento6
     cmp.w   B_Y-BOB(%a5),%d2
@@ -545,11 +679,23 @@ bob_medidas:                            | cabecera: +0 anclaje x, +2 anclaje y, 
     bcc     bob_borde
     | tamaño del sprite: (celdas de ancho - 1) << 2 | (celdas de alto - 1)
 bob_se_ve:
-    lsr.w   #3,%d3
+    cmpi.w  #MAGIA,G_MAGIA-6(%a0)
+    bne.s   5f
+    swap    %d1                         | con anotación
+    move.w  %d2,%d1
+    addq.l  #G_HASH-6,%a0
+    movem.w (%a0)+,%d2-%d3
+    move.l  %a1,%d0
+    btst    #27,%d0
+    beq.s   bob_busca
+    eori.w  #0x40,%d2
+    bra.s   bob_busca
+5:  lsr.w   #3,%d3
     add.w   %d3,%d3
     add.w   %d3,%d3
     lsr.w   #3,%d0
     or.w    %d0,%d3
+    lsl.w   #8,%d3
     swap    %d1                         | d1 = x : y (deja libre d2)
     move.w  %d2,%d1
     move.l  %a1,%d0
@@ -564,6 +710,8 @@ bob_se_ve:
     lsr.w   #5,%d0
     eor.w   %d0,%d2
     andi.w  #0xFF,%d2
+    | d2 = dispersión, a1 = clave, d3 = tamaño << 8, d1 = x : y
+bob_busca:
     lea     H_INDICE(%a6),%a0
     lea     H_CLAVE(%a6),%a2
     moveq   #0,%d7
@@ -593,19 +741,15 @@ bob_se_ve:
     exg     %d2,%d3
     bsr.s   hueco_marcar
     exg     %d2,%d3
-    | el sprite: dy por 2, y, tamaño y enlace, atributos (línea de paleta << 13 | celda), dx por 2, x
+    | el sprite: dy por 2, y, tamaño y enlace, atributos, dx por 2, x
 bob_poner:
     move.w  %d2,(%a5)+
-    moveq   #0,%d0
-    move.b  H_LINEA(%a0),%d0
-    ror.w   #3,%d0
     adda.w  %d2,%a0                     | H.paso + 2j
-    or.w    H_CELDA(%a0),%d0
+    move.w  H_CELDA(%a0),%d0
     add.w   %d5,%d5
     move.w  %d5,(%a4)+
     addi.w  #128,%d1
     move.w  %d1,(%a4)+
-    lsl.w   #8,%d3
     move.w  %d3,(%a5)+
     move.b  %d6,%d3                     | enlaza con el anterior, que va debajo
     move.w  %d3,(%a4)+
@@ -696,6 +840,17 @@ bob_tipo:
     | patrones que no están: escena.c los busca en el catálogo o los convierte (devuelve el hueco o -1)
 bob_sube:
     move.b  paso,%d7
+    cmpi.w  #MAGIA,G_MAGIA(%a1)
+    bne.s   bob_sube_c
+    eori.w  #128,%d2                    | (bob_busca la deja en la segunda posición)
+bob_sube_nota:
+    bsr.s   hueco_subir_s
+    bcs.s   bob_sube_c
+    tst.w   %d2
+    bmi     bob_fuera
+    lea     0(%a6,%d2.w),%a0
+    bra     bob_poner
+bob_sube_c:
     move.l  %d1,-(%sp)
     pea     -B_HUECO(%a5)
     move.l  %a1,-(%sp)
@@ -706,6 +861,191 @@ bob_sube:
     bmi     bob_fuera
     lea     0(%a6,%d2.w),%a0            | (hueco_subir ya lo ha marcado como usado)
     bra     bob_poner
+
+| hueco_subir de escena.c para un gráfico con anotación: a1 = clave, d2 = su dispersión, d7.b = paso. Devuelve en d2 el
+| hueco (-1: no hay sitio), o el acarreo puesto y nada hecho si le toca al C. Cambia d0, a0-a2.
+hueco_subir_s:
+    movem.l %d1/%d3-%d6/%a3-%a4,-(%sp)
+    movea.l nivel,%a0
+    move.w  G_CAT(%a1),%d0
+    move.l  %a1,%d1
+    btst    #28,%d1                     | detrás del decorado
+    bne.s   1f
+    btst    #27,%d1
+    beq.s   2f
+    add.w   N_DESTELLO(%a0),%d0
+2:  movea.l N_CLAVES(%a0),%a2
+    cmpa.l  0(%a2,%d0.w),%a1
+    bne.s   1f
+    cmpi.b  #COLA_MAX,ncola
+    bcs.s   3f
+1:  movem.l (%sp)+,%d1/%d3-%d6/%a3-%a4
+    move.w  #1,%ccr
+    rts
+3:  movea.l N_DATOS(%a0),%a2
+    movea.l 0(%a2,%d0.w),%a3            | dirección de los patrones | línea de paleta << 24
+    | un hueco (d3) sin usar en esta preparación ni en la anterior
+    moveq   #0,%d3
+    move.b  turno,%d3
+    moveq   #HUECOS-1,%d4
+1:  move.b  %d7,%d0
+    sub.b   0(%a6,%d3.w),%d0
+    subq.b  #2,%d0
+    bcc.s   3f
+    addq.w  #1,%d3
+    cmpi.w  #HUECOS,%d3
+    bcs.s   2f
+    moveq   #0,%d3
+2:  dbf     %d4,1b
+    addq.w  #1,dbg_sin_hueco
+    bra     8f
+3:  move.w  %d3,%d0
+    addq.w  #1,%d0
+    cmpi.w  #HUECOS,%d0
+    bcs.s   4f
+    moveq   #0,%d0
+4:  move.b  %d0,turno
+    | d5 unidades seguidas libres de una misma zona, desde d4; d6 = las que faltan por mirar
+    moveq   #48,%d5
+    add.w   G_PAL(%a1),%d5
+    lsr.w   #6,%d5
+    move.w  rover,%d4
+    move.w  zonas_vram+12,%d6
+1:  tst.w   %d6
+    ble     7f
+    cmp.w   zonas_vram+12,%d4
+    bcs.s   2f
+    moveq   #0,%d4
+2:  lea     zonas_vram+8,%a0
+3:  move.w  (%a0)+,%d0                  | fin de su zona
+    cmp.w   %d0,%d4
+    bcc.s   3b
+    move.w  %d4,%d1
+    add.w   %d5,%d1
+    cmp.w   %d0,%d1
+    bls.s   4f
+    sub.w   %d0,%d6                     | no caben en lo que queda de zona
+    add.w   %d4,%d6
+    move.w  %d0,%d4
+    bra.s   1b
+4:  lea     H_UNIDAD(%a6),%a2
+    adda.w  %d4,%a2
+    move.w  %d5,%d1
+    subq.w  #1,%d1
+5:  move.b  %d7,%d0
+    sub.b   (%a2)+,%d0
+    subq.b  #2,%d0
+    dbcs    %d1,5b
+    bcc.s   6f
+    move.w  %d5,%d0                     | una está en uso: detrás de ella
+    sub.w   %d1,%d0
+    add.w   %d0,%d4
+    sub.w   %d0,%d6
+    bra.s   1b
+6:  move.w  %d4,%d0
+    add.w   %d5,%d0
+    move.w  %d0,rover
+    movea.l %a0,%a4                     | detrás del fin de su zona
+    | las que tenía el hueco quedan sin dueño
+    move.b  %d3,%d6
+    addq.b  #1,%d6
+    lea     0(%a6,%d3.w),%a0
+    moveq   #0,%d1
+    move.b  H_NU(%a0),%d1
+    beq.s   3f
+    moveq   #0,%d0
+    move.b  H_U0(%a0),%d0
+    lea     H_DUENO(%a6),%a2
+    adda.w  %d0,%a2
+1:  cmp.b   (%a2)+,%d6
+    bne.s   2f
+    clr.b   -1(%a2)
+2:  subq.w  #1,%d1
+    bne.s   1b
+    | y lo que ocupaba estas ya no está
+3:  move.b  %d4,H_U0(%a0)
+    move.b  %d5,H_NU(%a0)
+    move.b  %d7,(%a0)
+    lea     H_DUENO(%a6),%a2
+    adda.w  %d4,%a2
+4:  moveq   #0,%d0
+    move.b  (%a2),%d0
+    beq.s   5f
+    add.w   %d0,%d0
+    add.w   %d0,%d0
+    lea     0(%a6,%d0.w),%a0
+    clr.l   H_CLAVE-4(%a0)
+5:  move.b  %d7,H_UNIDAD-H_DUENO(%a2)
+    move.b  %d6,(%a2)+
+    subq.w  #1,%d5
+    bne.s   4b
+    | índice: la primera posición, o la segunda si en la primera hay otro en uso
+    lea     H_INDICE(%a6),%a2
+    adda.w  %d2,%a2
+    moveq   #0,%d0
+    move.b  (%a2),%d0
+    beq.s   6f
+    lea     -1(%a6,%d0.w),%a0
+    move.b  %d7,%d1
+    sub.b   (%a0),%d1
+    subq.b  #2,%d1
+    bcc.s   6f
+    add.w   %d0,%d0
+    add.w   %d0,%d0
+    lea     0(%a6,%d0.w),%a0
+    tst.l   H_CLAVE-4(%a0)
+    beq.s   6f
+    eori.w  #128,%d2
+    lea     H_INDICE(%a6),%a2
+    adda.w  %d2,%a2
+6:  move.b  %d6,(%a2)
+    move.w  %d3,%d0
+    add.w   %d0,%d0
+    add.w   %d0,%d0
+    lea     0(%a6,%d0.w),%a0
+    move.l  %a1,H_CLAVE(%a0)
+    | atributos: prioridad, línea de paleta y celda
+    move.w  %d4,%d0
+    sub.w   -4(%a4),%d0                 | primera unidad de su zona
+    add.w   %d0,%d0
+    add.w   %d0,%d0
+    add.w   -10(%a4),%d0                | y su primera celda
+    move.l  %a3,%d1
+    swap    %d1
+    clr.b   %d1
+    lsl.w   #5,%d1
+    or.w    %d0,%d1
+    ori.w   #0x8000,%d1
+    move.w  %d3,%d2
+    add.w   %d2,%d2
+    lea     0(%a6,%d2.w),%a0
+    move.w  %d1,H_CELDA(%a0)
+    | la copia, a la cola del vblank
+    moveq   #0,%d1
+    move.b  ncola,%d1
+    addq.b  #1,ncola
+    lsl.w   #3,%d1
+    movea.l zona,%a2
+    lea     Z_COLA(%a2),%a2
+    adda.w  %d1,%a2
+    lsl.w   #5,%d0
+    move.w  %d0,(%a2)+
+    move.w  G_PAL(%a1),(%a2)+
+    move.l  %a3,%d0
+    andi.l  #0xFFFFFF,%d0
+    move.l  %d0,(%a2)
+    addq.w  #1,dbg_conversiones
+    move.w  %d3,%d2
+    movem.l (%sp)+,%d1/%d3-%d6/%a3-%a4
+    move.w  #0,%ccr
+    rts
+7:  addq.w  #1,dbg_sin_vram
+8:  addq.w  #1,dbg_sprites_perdidos
+    moveq   #-1,%d2
+    movem.l (%sp)+,%d1/%d3-%d6/%a3-%a4
+    move.w  #0,%ccr
+    rts
+
     | bloque de tiles o gráfico de varias bandas: en C (spr_poner sigue la lista en L)
 bob_bloque:
     lea     bloque_preparar,%a1

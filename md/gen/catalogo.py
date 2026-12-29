@@ -173,10 +173,16 @@ def leer_claves(path):
     return {k: sorted(v) for k, v in por_nivel.items()}
 
 
-def huecos_originales(mem, claves, cabeceras, otros):
+MAGIA = 0x4AFC
+
+
+def huecos_originales(mem, claves, cabeceras, otros, indices):
     """Trozos [desde, hasta) de la ROM con los píxeles de los gráficos de las claves: con sus patrones en el catálogo
     nadie los lee, y se aprovechan para guardar patrones. Se respetan las cabeceras (anclaje y tamaño) y los tiles: la
-    colisión con el decorado ($2D52) lee sus máscaras. otros: más trozos sin uso (construir.py)."""
+    colisión con el decorado ($2D52) lee sus máscaras. otros: más trozos sin uso (construir.py). Los primeros 10 bytes de
+    los píxeles de los gráficos de indices (Catalogo.indices), para su anotación. Devuelve los trozos y [(dirección,
+    anotación)]: lo que objetos.s calcularía cada vez: MAGIA, dispersión de la clave (escena.c, clave_dispersion), tamaño
+    del sprite << 8, 4 * sitio en el catálogo y palabras de sus patrones."""
     usa = bytearray(len(mem) + 1)
     for a, b in otros:
         usa[a:b] = b"\1" * (b - a)
@@ -191,13 +197,21 @@ def huecos_originales(mem, claves, cabeceras, otros):
             usa[a:a + 160] = bytes(160)
     for a in cabeceras:
         usa[a:a + 8] = bytes(8)
+    notas = []
+    for a, i in sorted(indices.items()):
+        if all(usa[a + 8:a + 18]):
+            usa[a + 8:a + 18] = bytes(10)
+            an, al = (s16(mem, a + 4) + 7) >> 3, (s16(mem, a + 6) + 8) >> 3
+            h = ((a & 0xFFFF) >> 1 ^ (a & 0xFFFF) >> 8 ^ a >> 16 ^ a >> 21) & 0xFF
+            notas.append((a + 8, b"".join(x.to_bytes(2, "big") for x in (
+                MAGIA, h, ((an - 1) << 2 | (al - 1)) << 8, 4 * i, an * al * 16))))
     out, a = [], usa.find(1)
     while a >= 0:
         b = usa.find(0, a)
         if b - a >= 32:
             out.append((a + 1 & ~1, b & ~1))
         a = usa.find(1, b)
-    return out
+    return out, notas
 
 
 class Catalogo:
@@ -226,6 +240,23 @@ class Catalogo:
             if n - len(pat) >= 32:
                 bisect.insort(libres, (n - len(pat), a + len(pat)))
         return escribir
+
+    def destello(self, far):
+        """Lo que hay entre un gráfico de una banda y su destello en el catálogo de un nivel."""
+        return sum(1 for k, _ in self.niveles[far] if isinstance(k, str) or k < 1 << 27)
+
+    def indices(self, mem):
+        """{gráfico de una banda: sitio en el catálogo} de los que están en el mismo sitio en todos sus niveles."""
+        out, mal = {}, set()
+        for far, tabla in self.niveles.items():
+            sitio = {k: i for i, (k, _) in enumerate(tabla)}
+            d = self.destello(far)
+            for k, i in sitio.items():
+                if isinstance(k, str) or k >= 1 << 24 or s16(mem, k + 6) > 31:
+                    continue
+                if sitio.get(k | 1 << 27) != i + d or out.setdefault(k, i) != i:
+                    mal.add(k)
+        return {k: i for k, i in out.items() if k not in mal}
 
     def nivel(self, far, mem, claves, trio, rom_fin, rayos=()):
         """rayos: (nombre, gráfico) de los que están en la ROM detrás del juego, por orden de dirección."""
