@@ -37,7 +37,7 @@ PARTIDAS = ["level1_play", "level2", "level3", "level4", "level5", "boss1", "lev
 
 # Zonas de código: rangos del juego (dirección del Amiga = la de la ROM) y símbolos del controlador.
 ZONAS_JUEGO = [(0x200, 0x400, 16), (0x2034, 0x205E, 18), (0x212, 0x218, 18), (0x9600, 0x98F6, 3), (0x362E, 0x3656, 4),
-               (0x3656, 0x367E, 5), (0x34EA, 0x3518, 6), (0x22DA, 0x2400, 7), (0x19F00, 0x1B800, 8),
+               (0x3656, 0x367E, 5), (0x34EA, 0x3518, 6), (0x22DA, 0x2400, 7), (0x19F00, 0x1B800, 8), (0x1A15E, 0x1B216, 25), (0x1B536, 0x1B53E, 26),
                (0x2C5A, 0x2C92, 17), (0x3052, 0x30DE, 21), (0x200A, 0x2034, 21), (0x20C2, 0x22DA, 22)]
 ZONAS_CTRL = {
     0: ["eng_colision_c"], 1: ["objetos_lista"], 2: ["eng_curva_c"], 18: ["eng_ocio_c"],
@@ -52,7 +52,7 @@ NOMBRES = {0: "colisiones de punto", 1: "lista de sprites", 2: "curvas", 3: "gui
            5: "bucles de listas", 6: "caja de objeto", 7: "estrellas", 8: "motor de sonido", 9: "mapa",
            10: "subir patrones", 11: "interpolar", 12: "escena_imagen", 13: "marcador/entrada", 14: "bobs lentos",
            15: "preparar escena", 16: "apuntar objetos", 17: "animación", 19: "resto del juego",
-           20: "resto del controlador", 21: "caja contra lista", 22: "VBL del juego", 23: "música/efectos", 24: "contador"}
+           20: "resto del controlador", 21: "caja contra lista", 22: "VBL del juego", 23: "música/efectos", 24: "contador", 25: "música del Amiga", 26: "espera de Paula"}
 
 
 def run(cmd, log):
@@ -102,7 +102,7 @@ def medir(nombre, rom_dir, partes, salida, frames, modo):
     return out
 
 
-def leer(fichero, modo):
+def leer(fichero, modo, sin_zonas=()):
     """Pasos de partida: imagen, imágenes, VBL del juego y de más, ciclos por zona, objetos y trabajo en ciclos."""
     pasos, t_antes = [], None
     for linea in open(fichero):
@@ -114,6 +114,9 @@ def leer(fichero, modo):
             # (300: el banco deja de recorrer una lista a medio cambiar)
             continue
         zonas[18] = 0                                   # la espera no es trabajo
+        if modo == "fijo":
+            for k in sin_zonas:                         # lo que la ROM normal ya no hace (ajustes.txt)
+                zonas[k] = 0
         if modo == "fijo":
             zonas[7] = 0                                # las estrellas solo cuestan así en la ROM de depuración
             for k in POR_IMAGEN:
@@ -220,14 +223,20 @@ def main():
         with ThreadPoolExecutor(args.paralelo) as ex:
             list(ex.map(lambda p: medir(p, rom_dir, partes, salida, args.frames, args.modo), args.partidas))
         (salida / "modo.txt").write_text(args.modo)
+        aj = rom_dir / "ajustes.txt"
+        (salida / "ajustes.txt").write_text(aj.read_text() if aj.exists() else "")
     modo = (salida / "modo.txt").read_text() if (salida / "modo.txt").exists() else args.modo
-    datos = [(p, leer(salida / (p + ".txt"), modo)) for p in args.partidas]
+    def sin_zonas(carpeta):
+        f = carpeta / "ajustes.txt"
+        return [int(l.split()[1]) for l in f.read_text().splitlines() if l.startswith("sin_zona ")] if f.exists() else []
+
+    datos = [(p, leer(salida / (p + ".txt"), modo, sin_zonas(salida))) for p in args.partidas]
     for nombre, pasos in datos:
         resumen(nombre, pasos, modo)
     if args.comparar:
         otra = salida.parent / args.comparar
         for nombre, pasos in datos:
-            comparar(nombre, pasos, leer(otra / (nombre + ".txt"), modo), args.comparar)
+            comparar(nombre, pasos, leer(otra / (nombre + ".txt"), modo, sin_zonas(otra)), args.comparar)
     if args.reparto:
         reparto(datos)
 
