@@ -20,6 +20,7 @@ uso: python -I medicion/medir.py [partida...] [--modo fijo|real] [--nombre ETIQU
 Resultados en medicion/salida/medir/ETIQUETA/ (fuera de git). La ROM de la medida va a una carpeta temporal.
 """
 import argparse
+import json
 import math
 import subprocess
 import sys
@@ -45,9 +46,9 @@ ZONAS_JUEGO = [(0x200, 0x400, 16), (0x2034, 0x205E, 18), (0x212, 0x218, 18), (0x
                (0x2C5A, 0x2C92, 17), (0x3052, 0x30DE, 21), (0x200A, 0x2034, 21), (0x20C2, 0x22DA, 22)]
 ZONAS_CTRL = {
     0: ["eng_colision_c", "colision_lineal", "idx_hacer", "idx_anadir", "idx_bandas", "idx_uno", "idx_masc", "idx_salto", "idx_sig"], 2: ["eng_curva_c"], 18: ["eng_ocio_c"],
-    9: ["mapa_presentar", "tile_hueco"], 10: ["hueco_subir", "bob_hueco_lento", "dma_vram"], 11: ["sat_interpolar"],
+    9: ["mapa_presentar", "tile_hueco", "tile_dinamico", "tile_subir", "mapa_fila_s"], 10: ["hueco_subir", "bob_hueco_lento", "dma_vram"], 11: ["sat_interpolar"],
     12: ["escena_imagen", "estrellas_avanzar"],
-    13: ["marcador_presentar", "escena_cada_imagen", "escena_paleta", "marcador_celda_s", "marcador_prueba",
+    13: ["marcador_presentar", "escena_cada_imagen", "escena_paleta", "marcador_celda_s", "marcador_prueba", "marcador_cifra",
          "int_imagen", "imagen_entrada", "imagen_tecla", "reloj_imagen", "imagen_vdp"],
     14: ["bob_preparar", "bloque_preparar"],
     15: ["escena_lista.part.0", "escena_lista", "escena_empezar", "escena_tiles", "escena_cambio"],
@@ -194,14 +195,35 @@ SIN_COMPARAR = ((0x43000, 0x43600), (0x44000, 0x54E00), (0x3BCAC, 0x3BCAC + 1200
                 (0x4FA, 0x9FA))       # copia del marcador (píxeles): ahí va el índice de colisiones
 
 
-def comparar_memoria(nombre, salida, otra):
+def huecos_rom(rom_dir):
+    """Trozos de la ROM con los gráficos originales donde ahora van patrones convertidos (construir.py)."""
+    f = rom_dir / "obj_port" / "huecos.txt"
+    return [tuple(int(x, 16) for x in l.split()) for l in open(f, encoding="ascii")] if f.exists() else []
+
+
+def tapar_huecos(volcado, huecos, bases):
+    """El volcado (direcciones del Amiga) con los huecos a cero. El módulo cargado, por la capa lejana de su cabecera."""
+    v = bytearray(volcado)
+    lejana = int.from_bytes(v[0x54E01:0x54E04], "big")
+    base = max((b for b in bases if b <= lejana), default=None)
+    for lo, hi in huecos:
+        if hi <= 0x54E00:
+            v[lo:hi] = bytes(hi - lo)
+        elif base is not None and base <= lo < base + len(v) - 0x54E00:
+            lo, hi = lo - base + 0x54E00, min(hi - base + 0x54E00, len(v))
+            v[lo:hi] = bytes(hi - lo)
+    return bytes(v)
+
+
+def comparar_memoria(nombre, salida, otra, huecos):
+    bases = sorted(json.loads((ROOT / "out/md/consola/consola.json").read_text(encoding="ascii"))["rom_base"].values())
     mios = sorted(salida.glob("mem/%s_*.bin" % nombre), key=lambda f: int(f.stem.rsplit("_", 1)[1]))
     n = 0
     for f in mios:
         g = otra / "mem" / f.name
         if not g.exists():
             continue
-        a, b = f.read_bytes(), g.read_bytes()
+        a, b = (tapar_huecos(x.read_bytes(), huecos, bases) for x in (f, g))
         n += 1
         for base in range(0, len(a), 4096):
             if a[base:base + 4096] == b[base:base + 4096]:
@@ -283,7 +305,8 @@ def main():
         otra = salida.parent / args.comparar
         for nombre, pasos in datos:
             comparar(nombre, pasos, leer(otra / (nombre + ".txt"), modo, sin_zonas(otra)), args.comparar)
-            comparar_memoria(nombre, salida, otra)
+            comparar_memoria(nombre, salida, otra, sorted(set(huecos_rom(rom_dir) + huecos_rom(
+                Path(tempfile.gettempdir()) / "x2md_medir" / args.comparar))))
     if args.reparto:
         reparto(datos)
 
