@@ -39,32 +39,37 @@ EFECTOS_POR_PASO = 7200                 # música y efectos: reserva de 2000 cic
 POR_IMAGEN = (8, 11, 12, 13, 22, 23)    # zonas que van por imagen (en el modo fijo se escalan a 3,6 imágenes)
 PARTIDAS = ["level1_play", "level2", "level3", "level4", "level5", "boss1", "level4_boss",
             "level1_flood", "level2_flood", "level4_flood"]
+# En esta avalancha el juego original se queda en un bucle sin fin (listas de objetos rotas) en la imagen 1520; si el
+# bucle es del controlador, que no gasta tiempo del juego, el banco no acabaría nunca.
+FRAMES_MAX = {"level1_flood": 1519}
 
 # Zonas de código: rangos del juego (dirección del Amiga = la de la ROM) y símbolos del controlador.
 ZONAS_JUEGO = [(0x200, 0x400, 16), (0x2034, 0x205E, 18), (0x212, 0x218, 18), (0x9600, 0x98F6, 3), (0x362E, 0x3656, 4),
                (0x3656, 0x367E, 5), (0x34EA, 0x3518, 6), (0x22DA, 0x2400, 7), (0x19F00, 0x1B800, 8), (0x1A15E, 0x1B216, 25), (0x1B536, 0x1B53E, 26), (0x3554, 0x35D2, 28),
-               (0x2C5A, 0x2C92, 17), (0x3052, 0x30DE, 21), (0x200A, 0x2034, 21), (0x20C2, 0x22DA, 22)]
+               (0x2C5A, 0x2C92, 17), (0x3052, 0x30DE, 21), (0x200A, 0x2034, 21), (0x5550, 0x556C, 21), (0x683C, 0x6862, 29), (0x3286, 0x32AA, 29), (0x20C2, 0x22DA, 22)]
 ZONAS_CTRL = {
     0: ["eng_colision_c", "colision_lineal", "idx_hacer", "idx_anadir", "idx_bandas", "idx_uno", "idx_masc", "idx_salto", "idx_sig"], 2: ["eng_curva_c"], 18: ["eng_ocio_c"],
     9: ["mapa_presentar", "tile_hueco", "tile_dinamico", "tile_subir", "mapa_fila_s"], 10: ["hueco_subir", "bob_hueco_lento", "dma_vram"], 11: ["sat_interpolar"],
     12: ["escena_imagen", "estrellas_avanzar"],
-    13: ["marcador_presentar", "escena_cada_imagen", "escena_paleta", "marcador_celda_s", "marcador_prueba", "marcador_cifra",
+    13: ["marcador_presentar", "escena_cada_imagen", "escena_paleta", "marcador_celda_s", "marcador_prueba", "marcador_cifra", "eng_marcador_energia_c", "barra_columnas",
          "int_imagen", "imagen_entrada", "imagen_tecla", "reloj_imagen", "imagen_vdp"],
     14: ["bob_preparar", "bloque_preparar"],
     15: ["escena_lista.part.0", "escena_lista", "escena_empezar", "escena_tiles", "escena_cambio"],
     23: ["musica_imagen", "efectos_imagen", "sonido_imagen"], 24: ["cont_paso", "cont_pintar", "cont_celda"],
-    4: ["eng_formaciones_c", "formacion_buscar"], 27: ["cobro_sucesos", "cobro_formaciones", "cobro_colision", "cobro_dib1", "cobro_dib2", "cobro_dib3", "cobro_dib4", "cobro_dib5", "cobro_dib6", "cobro_dib7"], 28: ["eng_sucesos_c"]}
+    4: ["eng_formaciones_c", "formacion_buscar"], 27: ["cobro_sucesos", "cobro_formaciones", "cobro_colision", "cobro_dib1", "cobro_dib2", "cobro_dib3", "cobro_dib4", "cobro_dib5", "cobro_dib6", "cobro_dib7"], 28: ["eng_sucesos_c", "eng_sucesos_mov"], 21: ["eng_nave_c", "eng_nave_caja_c"],
+    29: ["eng_cuenta_c"]}
 NOMBRES = {0: "colisiones de punto", 1: "lista de sprites", 2: "mover objetos", 3: "guion de trayectorias", 4: "formaciones",
            5: "bucles de listas", 6: "caja de objeto", 7: "estrellas", 8: "motor de sonido", 9: "mapa",
            10: "subir patrones", 11: "interpolar", 12: "escena_imagen", 13: "marcador/entrada", 14: "bobs lentos",
            15: "preparar escena", 16: "apuntar objetos", 17: "animación", 19: "resto del juego",
            20: "resto del controlador", 21: "caja contra lista", 22: "VBL del juego", 23: "música/efectos", 24: "contador", 25: "música del Amiga", 26: "espera de Paula",
-           27: "cobro (depuración)", 28: "tablas de sucesos"}
+           27: "cobro (depuración)", 28: "tablas de sucesos",
+           29: "contar enemigos"}
 
 
 def run(cmd, log):
     with open(log, "wb") as f:
-        r = subprocess.run([str(c) for c in cmd], stdout=f, stderr=subprocess.STDOUT, cwd=ROOT)
+        r = subprocess.run([str(c) for c in cmd], stdout=f, stderr=subprocess.STDOUT, cwd=ROOT, timeout=240)
     if r.returncode:
         sys.exit("falló (ver %s): %s" % (log, " ".join(str(c) for c in cmd)))
 
@@ -93,7 +98,9 @@ def rangos(rom_dir, salida):
     dire = {}
     for i, (a, n) in enumerate(sym[:-1]):
         if a >= ctrl:
-            dire.setdefault(n, (a, sym[i + 1][0]))
+            # (los cobros de dentro de una función no la parten: cobro.inc)
+            dire.setdefault(n, (a, next((b for b, m in sym[i + 1:] if b > a and
+                                         (n.startswith("cobro_") or not m.startswith(("cobro_", "sigue_")))), a)))
     lineas = ["r 0 400000 19", "r %x %x 20" % (ctrl, ctrl + 0x20000)]
     lineas += ["r %x %x %d" % z for z in ZONAS_JUEGO]
     if "lista_cargar" in dire:                          # objetos.s entero, menos sat_interpolar y lo que va detrás
@@ -110,7 +117,7 @@ def medir(nombre, rom_dir, partes, salida, frames, modo, memoria):
     ritmo = ["--cobrar-drv", "--ntsc"] if modo == "real" else []
     run([EXE, "--consola", *ritmo, "--ciclos", "488", "--ganchos", rom_dir / "ganchos.txt",
          "--assets", ASSETS, "--rom", rom_dir / "x2md.bin", "--mapa", ROOT / "out" / "md" / "consola" / "mapa_banco.txt",
-         "--guion", REPLAYS / (nombre + ".txt"), "--frames", frames, "--partes", partes, out,
+         "--guion", REPLAYS / (nombre + ".txt"), "--frames", min(frames, FRAMES_MAX.get(nombre, frames)), "--partes", partes, out,
          *(["--volcar-pasos", "33:%s" % (salida / "mem" / nombre)] if memoria else [])], salida / (nombre + ".log"))
     return out
 
