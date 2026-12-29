@@ -62,6 +62,20 @@ PARCHES = [
     # menú principal con cuatro líneas (la cuarta, OPTIONS: port/opciones.s): move.w #2,(sp) -> #3; cmpi.w #3,(sp) -> #4
     ("game", 0x8D6C, bytes.fromhex("3EBC0002"), bytes.fromhex("3EBC0003")),
     ("game", 0x8D88, bytes.fromhex("0C570003"), bytes.fromhex("0C570004")),
+    # sin los carteles de carga (ENTERING SHOP, RELOADING LEVEL n y LOADING LEVEL n con su zoom): el cartucho no carga.
+    # Al aparecer, solo su pantalla en negro (bsr $6FE8); al irse, nada (detrás ya hay otro bsr $6FE8).
+    ("game", 0x9010, bytes.fromhex("6100FC4E"), bytes.fromhex("6100DFD6")),
+    ("game", 0x9052, bytes.fromhex("6100FC3C"), bytes.fromhex("4E714E71")),
+    ("game", 0x909A, bytes.fromhex("6100FBD4"), bytes.fromhex("6100DF4C")),
+    ("game", 0x90FE, bytes.fromhex("6100FBA0"), bytes.fromhex("4E714E71")),
+    ("game", 0x9190, bytes.fromhex("6100FADE"), bytes.fromhex("6100DE56")),
+    ("game", 0x91E0, bytes.fromhex("6100FABE"), bytes.fromhex("4E714E71")),
+    # y durante la carga, la VBL de siempre ($20C2): la de carga ($2098) redibuja el cartel (con su tamaño a 0, divide
+    # por cero). Operando de los cuatro move.l #$2098,$6C.
+    ("game", 0x8FC0, bytes.fromhex("00002098"), bytes.fromhex("000020C2")),
+    ("game", 0x902E, bytes.fromhex("00002098"), bytes.fromhex("000020C2")),
+    ("game", 0x90BA, bytes.fromhex("00002098"), bytes.fromhex("000020C2")),
+    ("game", 0x91B0, bytes.fromhex("00002098"), bytes.fromhex("000020C2")),
 ]
 
 # Enganches en las rutinas de dibujo (md/port/enganches.s): (módulo, dirección, bytes que tiene que haber,
