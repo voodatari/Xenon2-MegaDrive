@@ -87,6 +87,24 @@ Mismas partidas y mismos dos modos que el punto de partida.
   4.1.B y 5.1, 36 capturas), 34 idénticas a las de la fase 3 y 2 con diferencias solo en algunas filas; ningún sprite
   perdido por falta de sitio en la VRAM. Sin probar: partida a dos y consola real.
 
+## Resultados tras la fase 6
+
+| Partida | nivel1 | nivel2 | nivel3 | nivel4 | nivel5 | jefe1 | jefe4 | aval.1 | aval.2 | aval.4 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Fija | 0,0 | 0,4 | 1,9 | 3,9 | 0,7 | 5,1 | 2,4 | 40,0 (70 pasos) | 1,9 | 2,6 |
+| Real | 0,0 | 0,0 | 2,6 | 0,3 | 0,5 | 1,5 | 4,1 | 5,8 | 1,5 | 5,3 |
+
+- Es lo que daba la simulación de recortar los tres picos. Trabajo medio por paso frente a la fase 4: 9-25K menos.
+- Lo que queda ya no son picos, es carga sostenida con 130 objetos o más (lista de sprites 110-130K, curvas 70-115K,
+  resto del juego 50-65K). Las cargas de nivel (0,8-1,7M) siguen igual: la pantalla está cambiando.
+- Comprobado: memoria del juego idéntica en las diez partidas; 1184 capturas del banco, 3 distintas (una cifra de la
+  puntuación que cambia un paso antes); `--exacto`, igual que antes en los niveles 3 y 5 y el jefe 4; ninguna
+  instrucción lee los bytes reutilizados en 19 partidas.
+- **Cuelgue de la fase 4, arreglado** (c4e108c): al volver de la rutina propia de un objeto (`dib_otro`) la pila estaba
+  una instrucción en la cima, encima de lo guardado; si el vblank caía ahí, error de dirección (fondo rojo). Salió en
+  3.1 en Genesis Plus GX; el banco no lo ve. Con el arreglo, 18 secciones de 60 000 imágenes sin una excepción.
+- Sin probar: partida a dos en Genesis Plus GX y consola real.
+
 ## Fases
 
 Cada una se comprueba antes de seguir: misma memoria del juego paso a paso, capturas idénticas, imágenes perdidas
@@ -127,8 +145,17 @@ medidas.
    Probado y descartado: buscar en los huecos los patrones que pierden su sitio en el índice (tres claves en dos
    posiciones); cuesta lo mismo que ahorra.
 5. **Pulir**: caja del objeto, bucles de las listas, escrituras por filas.
-6. **Repartir los picos**: patrones subidos antes de que hagan falta (buscar VRAM libre llega a 293K en un paso),
-   mapa por partes (`mapa_presentar` hasta 282K), llegada del jefe 1 (~1,03M).
+6. **Repartir los picos** (hecho, antes que la 5):
+   - marcador: el repaso de cada segundo volvía a convertir lo que ya estaba bien (hasta 109K). Ahora la barra de
+     energía solo rehace las celdas que cambian, las cifras van convertidas en la ROM y se repasa un grupo cada 5
+     imágenes: 13K de media y 19K en casi todos los pasos;
+   - patrones: los picos (hasta 307K) no eran buscar VRAM, eran gráficos que no estaban en el catálogo y se convertían
+     jugando. Ahora se catalogan todos los que hay en los datos del juego (`catalogo.py`, `enumerar`), en normal y en
+     destello: 1334 en vez de los 838 de las partidas grabadas. Para que quepan, los patrones van en el sitio de los
+     píxeles originales, de la capa lejana y (con `--mp3`) de las muestras de Paula, que ya no lee nadie;
+   - mapa: cada fila la monta `mapa_fila_s` (ensamblador) con una tabla por tile, y los tiles de la caché se marcan con
+     una máscara por fila. Hasta 15K menos por paso y los picos de 130-150K quedan en unos 45K;
+   - queda: 24 patrones nuevos en un mismo paso (nivel 3, ~90K) y la llegada del jefe 1 (~0,8M, cambia la pantalla).
 7. **Empezar el paso hasta 1 imagen antes** (solo si hace falta): absorbe picos a cambio de hasta 17 ms más de retraso
    del mando, una tercera lista de sprites (800 B) y guardar los patrones un paso más.
 

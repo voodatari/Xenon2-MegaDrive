@@ -13,7 +13,7 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
 - **Dos jugadores** (`escena_cambia_mapa`): el mapa del que espera se guarda como la lista de tiles que ha cambiado, y
   el resto de esos 12 000 bytes es la zona de trabajo de las escenas. Mirado en el banco; en Genesis Plus GX, no.
 - **Objetos** (nave, enemigos, disparos, jefes): sprites del VDP. Los patrones se convierten al construir la ROM
-  (catálogo por nivel) y se suben a la VRAM por DMA en el vblank cuando hacen falta. Los bloques de tiles de los
+  (catálogo por nivel, con todos los gráficos de los datos del juego) y se suben a la VRAM por DMA en el vblank cuando hacen falta. Los bloques de tiles de los
   objetos grandes van al plano A.
 - **Marcador**: plano window, celda a celda cuando cambia.
 - **Rayos y estrellas**: el cuerpo de los rayos anchos del jugador (`$64A0`) y del rayo vertical de los enemigos del
