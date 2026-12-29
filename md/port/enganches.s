@@ -370,6 +370,9 @@ eng_ocio_c:
 | El fondo del marcador se pinta en las dos pantallas con los punteros que deja el borrado (líneas 192 de cada una):
 | aquí los dos van al búfer del marcador (la reubicación lleva ahí las líneas 192-199 de ambas).
 eng_panel_c:
+    ori.w   #0x03FF,marcador_grupos
+    move.b  #2,marcador_sucio
+    st      marcador_barra
     lea     MARCADOR_RAM,%a0
     movea.l %a0,%a1
     lea     0x19A9E,%a2
@@ -1222,13 +1225,45 @@ eng_cambia_mapa_c:
 | Rutinas del marcador: apuntan las columnas (celdas de 8 píxeles) que escribe cada una, bit c de marcador_celdas (0-31)
 | o c-32 de marcador_celdas_b (un byte); al acabar el paso (escena_lista) pasan al vblank, que las convierte.
 eng_marcador_energia_c:                 | $16C6, si hay que dibujar la barra (39 píxeles desde x=91 o x=190)
+    sf      SOMBRA+0xA6B                | (después, la rutina carga d0-d4, a0 y a1)
+    moveq   #0,%d0
+    move.w  SOMBRA+0xCC6,%d0            | píxeles encendidos: solo cambian los que van de lo que había a esto
+    cmpi.w  #39,%d0
+    bls.s   1f
+    moveq   #39,%d0
+1:  moveq   #0,%d1
+    move.b  marcador_barra,%d1          | lo que había (+$80, la del jugador 2)
+    moveq   #91,%d3
+    move.b  %d0,%d2
     tst.w   SOMBRA+0x428
-    bne.s   1f
-    ori.l   #0x0001F800,marcador_celdas | columnas 11-16
-    bra.s   2f
-1:  ori.l   #0x1F800000,marcador_celdas | jugador 2: columnas 23-28
-2:  sf      SOMBRA+0xA6B
-    rts
+    beq.s   2f
+    move.w  #190,%d3
+    tas     %d2
+2:  move.b  %d2,marcador_barra
+    eor.b   %d1,%d2
+    beq.s   7f                          | igual
+    bmi.s   5f                          | la del otro jugador
+    andi.w  #0x7F,%d1
+    cmpi.w  #39,%d1
+    bhi.s   5f                          | $7F o $FF: no se sabe lo que hay
+    cmp.w   %d1,%d0
+    bcc.s   3f
+    exg     %d0,%d1
+3:  subq.w  #1,%d0                      | de d1 a d0
+    bra.s   6f
+5:  moveq   #0,%d1
+    moveq   #38,%d0
+6:  add.w   %d3,%d1
+    add.w   %d3,%d0
+    lsr.w   #3,%d1
+    lsr.w   #3,%d0
+    moveq   #0,%d4
+4:  bset    %d1,%d4                     | columnas 11-16 o 23-28
+    addq.w  #1,%d1
+    cmp.w   %d0,%d1
+    bls.s   4b
+    or.l    %d4,marcador_celdas
+7:  rts
 eng_marcador_iconos_c:                  | $176E: columna 17 o 22
     tst.w   SOMBRA+0x428
     bne.s   1f
@@ -1252,6 +1287,7 @@ eng_marcador_cifra_c:                   | $67D2: a1 = la cifra en la línea 192 
 eng_marcador_inicio_c:                  | todo
     ori.w   #0x03FF,marcador_grupos
     move.b  #2,marcador_sucio
+    st      marcador_barra
     tst.w   SOMBRA+0x428
     rts
 

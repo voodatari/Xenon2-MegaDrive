@@ -203,7 +203,11 @@ ZIG = ROOT.parent / "deps" / "zig" / "zig.exe"
 ENV = dict(os.environ)
 
 
-def rayo_graficos(juego, base5):
+LEJANA_CELDA = 1                         # la de escena.c: detrás van los tiles del mapa
+RAYO_ALTOS = list(range(1, 9)) + [32]
+
+
+def rayo_filas(juego, base5):
     """Cuerpo de los rayos: la misma línea en todas sus filas, alineada a la izquierda.
     - 0-2: rayos anchos del jugador ($64A0), tabla $663A del juego: 5 palabras largas por ancho (máscara invertida y
       los 4 planos; 8, 12 y 16 puntos).
@@ -218,12 +222,25 @@ def rayo_graficos(juego, base5):
         filas.append((8 + 4 * w, (v[1], v[2], v[3], v[4], v[0] ^ 0xFFFF)))
     m = base5 - 0x54E00
     filas.append((12, (pal(m + 0x56A82), pal(m + 0x56A88), pal(m + 0x56A88), pal(m + 0x56A8E), pal(m + 0x56A7C))))
+    return filas
+
+
+def rayo_lista(juego, base5):
+    """(símbolo, gráfico) de cada trozo, en el orden de rayo_graficos (el de sus direcciones)."""
+    out = []
+    for w, (ancho, v) in enumerate(rayo_filas(juego, base5)):
+        fila = b"".join(x.to_bytes(2, "big") for x in v)
+        out.extend(("rayo_%d_%d" % (w, h), bytes((0, 0, 0, 0, 0, ancho, 0, h - 1)) + fila * h) for h in RAYO_ALTOS)
+    return out
+
+
+def rayo_graficos(juego, base5):
+    filas = rayo_filas(juego, base5)
     t = ["    .globl rayo_graficos", "    .even", "rayo_graficos:"]
-    altos = list(range(1, 9)) + [32]
-    t.extend("    .long rayo_%d_%d" % (w, h) for w in range(len(filas)) for h in altos)
+    t.extend("    .long rayo_%d_%d" % (w, h) for w in range(len(filas)) for h in RAYO_ALTOS)
     for w, (ancho, v) in enumerate(filas):
         fila = "    .word 0x%04X, 0x%04X, 0x%04X, 0x%04X, 0x%04X" % v
-        for h in altos:
+        for h in RAYO_ALTOS:
             t.append("rayo_%d_%d:" % (w, h))
             t.append("    .word 0, 0, %d, %d" % (ancho, h - 1))
             t.extend([fila] * h)
@@ -498,9 +515,8 @@ def main():
         except IndexError:
             continue
         nombre = "nivel_%d" % int(sec)
-        directa, lista, fuente, filas = til.tabla()
-        datos = {"fc": cel.datos()[32:], "ft": tabla, "tc": til.datos(), "td": directa, "tl": lista,
-                 "tu": fuente, "tr": filas}
+        directa, junto = til.tabla(LEJANA_CELDA + len(cel.lista) - 1)
+        datos = {"fc": cel.datos()[32:], "ft": tabla, "tc": til.datos(), "td": directa, "tj": junto}
         for k, v in datos.items():
             (obj / ("%s_%s.bin" % (nombre, k))).write_bytes(v if isinstance(v, bytes) else
                                                            b"".join(x.to_bytes(2, "big") for x in v))
@@ -513,10 +529,34 @@ def main():
     # Catálogo de patrones de los objetos (catalogo.py): por nivel, claves ordenadas y dónde están sus patrones.
     cat = catalogo.Catalogo()
     claves = catalogo.leer_claves(GEN / "claves_graficos.txt")
+    bases = sorted(cons["rom_base"].values())
+    residente = catalogo.enumerar(juego, 0x400, bases[0])
+    rayos = rayo_lista(juego, cons["rom_base"]["level5"])
+    vistas, cabeceras = set(), set(residente)
     for far, nombre, nf, nt, trio in niveles:
-        n = cat.nivel(far, juego, sorted(claves_tiles[far] | set(claves.get(far, []))), trio, len(juego))
+        mod = max(b for b in bases if b <= far)
+        modulo = catalogo.enumerar(juego, mod, min([b for b in bases if b > mod] + [len(juego)]))
+        vistas |= claves_tiles[far] | set(claves.get(far, []))
+        cabeceras |= set(modulo)
+        todas = catalogo.claves_nivel(juego, claves_tiles[far] | set(claves.get(far, [])), residente, modulo)
+        n = cat.nivel(far, juego, sorted(todas), trio, len(juego), rayos)
         print("catálogo %s: %d claves" % (nombre, n))
-    print("catálogo: %d KB de patrones" % (len(cat.datos) // 1024))
+    # patrones en el sitio de los píxeles originales (al montar la ROM: hasta entonces hacen falta los originales)
+    # y también en las imágenes de la capa lejana (van convertidas aparte) y, sin el sonido de Paula (con --mp3 los
+    # efectos son FM), en las 20 muestras de $1BB80: longitud (4), frecuencia (2) y datos; el juego solo lee eso
+    otros = [(n[0], n[0] + 192 * 80) for n in niveles]
+    if args.mp3 or args.sin_sonido:
+        a = 0x1BB80
+        for _ in range(20):
+            n = int.from_bytes(juego[a:a + 4], "big")
+            assert 0 < n < 0x8000, "muestra rara en $%X" % a
+            otros.append((a + 6, a + 6 + n))
+            a += 6 + n
+    huecos = [] if args.exacto else catalogo.huecos_originales(juego, vistas, cabeceras, otros)
+    patrones_rom = cat.repartir(huecos)
+    (obj / "huecos.txt").write_text("".join("%X %X\n" % h for h in huecos), encoding="ascii")
+    print("catálogo: %d KB de patrones y %d KB en el sitio de los originales" % (
+        len(cat.datos) // 1024, sum(len(p) for _, p in patrones_rom) // 1024))
     (obj / "catalogo.bin").write_bytes(bytes(cat.datos))
     t.append("niveles:")
     for far, nombre, nf, nt, trio in niveles:
@@ -524,18 +564,20 @@ def main():
         t.append("    .word %d" % nf)
         t.append("    .long %s_ft, %s_tc" % (nombre, nombre))
         t.append("    .word %d" % nt)
-        t.append("    .long %s_td, %s_tl, %s_tu, %s_tr" % ((nombre,) * 4))
+        t.append("    .long %s_td, %s_tj" % (nombre, nombre))
         t.append("    .byte %d, %d, %d, 0" % trio)
         t.append("    .long %s_cc, %s_cd" % (nombre, nombre))
         t.append("    .word %d" % len(cat.niveles[far]))
-        t.append("    .long 0x%X" % mapas[far])
+        t.append("    .long 0x%X, %s_ci" % (mapas[far], nombre))
     t.append("    .long 0")
     for far, nombre, nf, nt, trio in niveles:
         t.append("    .even")
+        t.append("%s_ci:" % nombre)
+        t.extend("    .long " + ", ".join("0x%08X" % v for v in c) for c in graficos.cifras_marcador(juego, trio))
         t.append("%s_cc:" % nombre)
-        t.extend("    .long 0x%X" % k for k, _ in cat.niveles[far])
+        t.extend("    .long %s" % (k if isinstance(k, str) else "0x%X" % k) for k, _ in cat.niveles[far])
         t.append("%s_cd:" % nombre)
-        t.extend("    .long catalogo + 0x%X" % d for _, d in cat.niveles[far])
+        t.extend("    .long %s + 0x%X" % (cat.sitio[p], linea << 24) for _, (p, linea) in cat.niveles[far])
     # Interpolación (escena.c): round(d * (N - f) / N) para d = -128..127, N = 3 (f = 1, 2) y N = 4 (f = 1, 2, 3).
     t.append("    .globl interp_tablas")
     t.append("interp_tablas:")
@@ -546,7 +588,7 @@ def main():
     t.append("catalogo:")
     t.append('    .incbin "%s"' % (obj / "catalogo.bin").as_posix())
     for far, nombre, nf, nt, trio in niveles:
-        for suf in ("fc", "ft", "tc", "td", "tl", "tu", "tr"):
+        for suf in ("fc", "ft", "tc", "td", "tj"):
             t.append("    .even")
             t.append("%s_%s:" % (nombre, suf))
             t.append('    .incbin "%s"' % (obj / ("%s_%s.bin" % (nombre, suf))).as_posix())
@@ -613,6 +655,8 @@ def main():
 
     rom = juego
     fin = len(rom)
+    for a, pat in patrones_rom:
+        rom[a:a + len(pat)] = pat
     for addr, data in elf_cargas(elf):
         if addr < 0x400:
             assert addr + len(data) <= 0x400, "el arranque no cabe antes de $400"

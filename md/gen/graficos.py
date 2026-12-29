@@ -131,6 +131,23 @@ def celda_vdp(px8, trio):
     return out, linea, mal
 
 
+CIFRAS = 0x1981E                         # 8x8, 0-9 (residente): 4 planos de un byte por línea
+
+
+def cifras_marcador(mem, trio):
+    """Las 10 cifras de la puntuación como las deja el marcador (escena.c): 8 filas de celda y la línea de paleta << 13
+    (la primera, 1-3, cuyo índice cambiado no sale en la cifra)."""
+    out = []
+    for n in range(10):
+        px = [[sum(((mem[CIFRAS + n * 32 + y * 4 + p] >> (7 - x)) & 1) << p for p in range(4)) for x in range(8)]
+              for y in range(8)]
+        usados = {v for f in px for v in f}
+        linea = next((k for k in (1, 2, 3) if trio[k - 1] not in usados), 0)
+        z = trio[linea - 1] if linea else 0
+        out.append([sum((v or z) << (28 - 4 * x) for x, v in enumerate(f)) for f in px] + [linea << 13])
+    return out
+
+
 class TilesNivel:
     """Tiles del mapa de un nivel: celdas sin repetir y, por tile, sus 4 entradas de plano (arriba izq., arriba der.,
     abajo izq., abajo der.; número de celda desde 1, volteos y línea de paleta)."""
@@ -151,21 +168,23 @@ class TilesNivel:
                 e.append(n | (linea << 13) if n else 0)
             self.entradas[t] = e
 
-    def tabla(self):
-        """Tabla directa con el número de orden del tile + 1 (0 = no está): 4096 palabras, los opacos por tid / 2 y los
-        de máscara 2048 más allá (los números son todos impares y menores que 4096: el banco empieza en 16 bytes y sus
-        tiles ocupan 128 o 160). Y la lista de entradas (4 palabras por tile), de dónde sale cada una y las filas."""
-        directa = [0] * 4096
+    def tabla(self, celda):
+        """Tabla directa con 20 * (número de orden del tile + 1) (0 = no está): 4096 palabras, los opacos por tid / 2 y
+        los de máscara 2048 más allá (los números son todos impares y menores que 4096: el banco empieza en 16 bytes y
+        sus tiles ocupan 128 o 160). Y 10 palabras por tile: primera y última fila en las que vale, sus 4 entradas del
+        plano A (celda = la de la VRAM del sitio 1; con prioridad alta) y de dónde se sube cada una (variante de su
+        sitio << 10 | celda desde 0 en datos())."""
+        puesto = {c: i for i, c in enumerate(self.orden)}
+        directa, junto = [0] * 4096, []
         for i, tid in enumerate(self.tids):
             assert tid & 1 and not tid & 0x7000
-            directa[((tid & 0xFFF) >> 1) + (2048 if tid < 0 else 0)] = i + 1
-        lista = [(v & ~0x7FF) | self.sitio[v & 0x7FF] if v else 0 for tid in self.tids for v in self.entradas[tid]]
-        # de dónde se sube cada entrada (variante de su sitio << 10 | celda desde 0 en datos()) y las filas del tile
-        puesto = {c: i for i, c in enumerate(self.orden)}
-        fuente = [self.variante[v & 0x7FF] << 10 | puesto[v & 0x7FF] if v else 0
-                  for tid in self.tids for v in self.entradas[tid]]
-        filas = [f for tid in self.tids for f in self.filas[tid]]
-        return directa, lista, fuente, filas
+            directa[((tid & 0xFFF) >> 1) + (2048 if tid < 0 else 0)] = 20 * (i + 1)
+            e = self.entradas[tid]
+            junto += self.filas[tid]
+            junto += [0x8000 | (v & ~0x7FF) | self.sitio[v & 0x7FF] + celda - 1 if v else 0 for v in e]
+            junto += [self.variante[v & 0x7FF] << 10 | puesto[v & 0x7FF] if v else 0 for v in e]
+        assert 20 * len(self.tids) < 0x8000 and self.sitios + celda < 0x800
+        return directa, junto
 
     def datos(self):
         return b"".join(cell_bytes(self.cel.lista[c]) for c in self.orden)
@@ -206,7 +225,7 @@ def tiles_mapa(mem, banco, mapa, palabras=6000):
         ultima[s] = lo
         t.sitio[c], t.variante[c] = s + 1, usos[s]
         usos[s] += 1
-    assert max(usos) < 64 and len(t.orden) < 1024
+    assert max(usos) < 63 and len(t.orden) < 1024
     t.sitios = len(ultima)
     # filas en las que se puede usar cada tile (todas sus celdas tienen allí su sitio)
     t.filas = {tid: (max([rango[e & 0x7FF][0] for e in t.entradas[tid] if e] or [0]),

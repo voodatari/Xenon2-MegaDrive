@@ -919,6 +919,121 @@ marcador_prueba:
     tst.b   %d2
     rts
 
+| ---- mapa: una fila del plano A (mapa_escribir_fila en escena.c, con el VDP tomado) ----------------------------
+| w, puesto, m, dir, entera, cola, variante, directa, junto, dinamicos. Un tile del mapa inicial tiene en junto su
+| intervalo de filas, sus 4 entradas y, de cada una, la celda y la variante: si su sitio no la tiene, se sube.
+    .set MF, 48
+    .globl mapa_fila_s
+mapa_fila_s:
+    movem.l %d2-%d7/%a2-%a6,-(%sp)
+    movea.l MF(%sp),%a0                 | w
+    movea.l MF+4(%sp),%a1               | puesto
+    move.l  MF+8(%sp),%d3               | m
+    move.l  MF+12(%sp),%d6              | dir
+    movea.l MF+24(%sp),%a4              | variante
+    movea.l MF+28(%sp),%a6              | directa
+    movea.l MF+32(%sp),%a2              | junto
+    move.l  MF+36(%sp),%d2              | dinamicos
+    lea     0xC00004,%a5
+    move.w  #0x7FF,%d7
+    moveq   #19,%d5
+    tst.l   MF+16(%sp)
+    bne.s   .Lmf_entera
+.Lmf_parte:                               | ya estaba: solo los que cambian
+    move.w  (%a0)+,%d4
+    cmp.w   (%a1)+,%d4
+    bne.s   1f
+    addi.l  #0x40000,%d6
+    dbf     %d5,.Lmf_parte
+    bra.w   .Lmf_fin
+1:  move.w  %d4,-2(%a1)
+    bra.s   .Lmf_tile
+.Lmf_entera:
+    move.w  (%a0)+,%d4
+    move.w  %d4,(%a1)+
+.Lmf_tile:
+    move.w  %d4,%d0
+    beq.w   .Lmf_vacio
+    btst    #0,%d0                      | del mapa: impares y menores que $1000 (graficos.py)
+    beq.w   .Lmf_dinamico
+    andi.w  #0x7000,%d0
+    bne.w   .Lmf_dinamico
+    move.w  %d4,%d0
+    bpl.s   1f
+    ori.w   #0x1000,%d0
+1:  andi.w  #0x1FFE,%d0
+    move.w  0(%a6,%d0.w),%d0
+    beq.w   .Lmf_dinamico
+    lea     0(%a2,%d0.w),%a3
+    cmp.w   (%a3)+,%d3
+    bcs.w   .Lmf_dinamico
+    cmp.w   (%a3)+,%d3
+    bhi.w   .Lmf_dinamico
+    .rept 4
+    move.w  (%a3)+,%d0
+    beq.s   1f
+    and.w   %d7,%d0
+    move.b  6(%a3),%d1
+    cmp.b   0(%a4,%d0.w),%d1
+    beq.s   1f
+    bsr.w   .Lmf_subir
+1:
+    .endr
+    bclr    %d5,%d2
+    move.l  %d6,(%a5)
+    move.l  -8(%a3),-4(%a5)
+    move.l  %d6,%d0
+    addi.l  #0x800000,%d0
+    move.l  %d0,(%a5)
+    move.l  -4(%a3),-4(%a5)
+.Lmf_sigue:
+    addi.l  #0x40000,%d6
+    subq.w  #1,%d5
+    bmi.s   .Lmf_fin
+    tst.l   MF+16(%sp)
+    bne.w   .Lmf_entera
+    bra.w   .Lmf_parte
+.Lmf_fin:
+    move.l  %d2,%d0
+    movem.l (%sp)+,%d2-%d7/%a2-%a6
+    rts
+.Lmf_vacio:
+    bclr    %d5,%d2
+    moveq   #0,%d1
+    move.l  %d6,(%a5)
+    move.l  %d1,-4(%a5)
+    move.l  %d6,%d0
+    addi.l  #0x800000,%d0
+    move.l  %d0,(%a5)
+    move.l  %d1,-4(%a5)
+    bra.s   .Lmf_sigue
+.Lmf_dinamico:
+    movem.l %a0-%a1,-(%sp)
+    move.l  %d6,-(%sp)
+    ext.l   %d4
+    move.l  %d4,-(%sp)
+    jsr     tile_dinamico
+    addq.l  #8,%sp
+    movem.l (%sp)+,%a0-%a1
+    bset    %d5,%d2
+    tst.l   %d0
+    bne.s   .Lmf_sigue
+    bclr    %d5,%d2
+    bra.s   .Lmf_sigue
+.Lmf_subir:                               | d0 = celda de la VRAM, d1 = byte alto de su origen
+    move.b  %d1,0(%a4,%d0.w)
+    move.l  MF+4+20(%sp),%d1            | cola
+    movem.l %a0-%a1,-(%sp)
+    move.l  %d1,-(%sp)
+    move.w  6(%a3),%d1
+    andi.l  #0x3FF,%d1
+    move.l  %d1,-(%sp)
+    move.l  %d0,-(%sp)
+    jsr     tile_subir
+    lea     12(%sp),%sp
+    movem.l (%sp)+,%a0-%a1
+    rts
+
     .balign 2
 ninguno: .long  0xFFFFFFFF              | un objeto que no es igual a ninguno (id 255, ord 255)
     .word   0, 0
