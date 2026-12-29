@@ -377,9 +377,13 @@ dib_cambia:
     | con anotación: todo aquí, si está dentro de la pantalla y sus patrones ya están en la VRAM
     btst    #2,B_GFX-B_X(%a3)           | (era un bloque de tiles)
     bne     dib_lento6
-    cmp.w   B_Y-BOB(%a5),%d2
+    cmp.w   B_Y-BOB(%a5),%d2            | ¿repetido del de debajo?
+    bne.s   3f
+    cmp.w   B_X-BOB(%a5),%d1
+    bne.s   3f
+    cmp.l   B_GFX-BOB(%a5),%d0
     beq     dib_lento6
-    move.w  %d3,(%a5)+
+3:  move.w  %d3,(%a5)+
     move.l  %d0,(%a5)+
     move.w  %d1,(%a5)+
     move.w  %d2,(%a5)+
