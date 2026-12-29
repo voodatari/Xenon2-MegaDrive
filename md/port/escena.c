@@ -723,6 +723,9 @@ static const uint32_t plano_a_nibbles[4][256] = {PT256(0), PT256(1), PT256(2), P
 static uint16_t marcador_suma[10];
 static uint8_t marcador_valido;
 static uint8_t marcador_linea[40];              // línea de paleta de cada celda
+#ifdef CONTADOR
+static uint32_t cont_visto = 0xFFFFFFFF;        // lo que hay pintado del contador (total y peor)
+#endif
 volatile uint8_t marcador_sucio;                // lo ponen los enganches de las rutinas del marcador
 volatile uint16_t marcador_grupos;              // y los grupos de 4 celdas que tocan (se miran sus sumas)
 
@@ -782,6 +785,9 @@ static void marcador_nivel(void) {
     }
     marcador_valido = 0;
     marcador_sucio = 2;
+#ifdef CONTADOR
+    cont_visto = 0xFFFFFFFF;                    // las filas del borde se han borrado: el contador se vuelve a pintar
+#endif
 }
 
 // ---- objetos: patrones en la VRAM -----------------------------------------------------------------------------
@@ -1303,6 +1309,73 @@ static void preparar(Escena* e) {
     estado_spr = 3;
 }
 
+#ifdef CONTADOR
+// ---- --contador: imágenes perdidas, bajo el marcador -----------------------------------------------------------
+// Cada VBL del juego de más en un paso de partida es una imagen perdida (md/PLAN-FLUIDEZ.md). Se enseñan el total (4
+// cifras) y el peor paso (1) en la fila 26 de la ventana, con 3 celdas libres entre el borde y la ventana. Cifras de
+// 3x5 en 4x8, dos por celda. No cuentan los intervalos de más de 30 VBL (cargas y pausas).
+#define CONTADOR_CELDA (BORDE_CELDA + 1)
+#define CONTADOR_FILA 26
+_Static_assert((CONTADOR_CELDA + 3) * 32 <= VRAM_WINDOW + 24 * 128, "las celdas del contador pisan la ventana");
+
+static const uint8_t cont_fuente[10][5] = {{7,5,5,5,7}, {2,6,2,2,7}, {7,1,7,4,7}, {7,1,7,1,7}, {5,5,7,1,1},
+                                           {7,4,7,1,7}, {7,4,7,5,7}, {7,1,1,1,1}, {7,5,7,5,7}, {7,5,7,1,7}};
+static uint16_t cont_hora, cont_peor;
+static uint8_t cont_total[4];                 // total en cifras (la de la izquierda primero): sin dividir
+
+// Una celda con las cifras a y b (0-9, o 10 = en blanco): cada fila sale de las máscaras de 4 píxeles de sus dos
+// cifras (sin desplazamientos variables, que en el 68000 son caros).
+static const uint16_t cont_mascara[8] = {0x0000, 0x00F0, 0x0F00, 0x0FF0, 0xF000, 0xF0F0, 0xFF00, 0xFFF0};
+static void cont_celda(uint16_t celda, int a, int b, uint32_t fondo, uint32_t tinta) {
+    VDP_CTRL32 = CMD_VRAM_W(celda * 32);
+    for (int f = 0; f < 8; ++f) {
+        uint32_t m = 0;
+        if (f >= 1 && f <= 5)
+            m = (uint32_t)(a < 10 ? cont_mascara[cont_fuente[a][f - 1]] : 0) << 16 |
+                (b < 10 ? cont_mascara[cont_fuente[b][f - 1]] : 0);
+        VDP_DATA32 = (fondo & ~m) | (tinta & m);
+    }
+}
+
+static void cont_pintar(void) {
+    uint32_t v = (uint32_t)cont_total[0] << 24 | (uint32_t)cont_total[1] << 16 | cont_total[2] << 12 |
+                 cont_total[3] << 8 | cont_peor;
+    if (v == cont_visto || !nivel) return;
+    cont_visto = v;
+    // fondo: el índice que la línea de paleta 1 tiene en negro; tinta: el color más claro de la paleta del juego
+    uint32_t fondo = nivel->trio[0], tinta = fondo;
+    int mejor = -1;
+    for (int i = 0; i < 16; ++i) {
+        uint16_t c = ((volatile uint16_t*)(HW_BASE + 0x180))[i];
+        int brillo = ((c >> 8) & 15) + ((c >> 4) & 15) + (c & 15);
+        if (i != (int)fondo && brillo > mejor) { mejor = brillo; tinta = (uint32_t)i; }
+    }
+    uint16_t sr = vdp_tomar();
+    uint32_t cf = nibble_x8[fondo], ct = nibble_x8[tinta];
+    cont_celda(CONTADOR_CELDA, cont_total[0], cont_total[1], cf, ct);
+    cont_celda(CONTADOR_CELDA + 1, cont_total[2], cont_total[3], cf, ct);
+    cont_celda(CONTADOR_CELDA + 2, 10, cont_peor, cf, ct);
+    VDP_CTRL32 = CMD_VRAM_W(VRAM_WINDOW + CONTADOR_FILA * 128 + 1 * 2);
+    for (int k = 0; k < 3; ++k) VDP_DATA = (uint16_t)(0x8000 | 1 << 13 | (CONTADOR_CELDA + k));
+    vdp_soltar(sr);
+}
+
+// En cada cambio de pantalla de una partida (sin meterla dentro de escena_cambio, para poder medirla: medir.py).
+static __attribute__((noinline)) void cont_paso(void) {
+    uint16_t ahora = *(volatile uint16_t*)(SOMBRA + 0x41C);
+    uint16_t vbl = (uint16_t)(ahora - cont_hora) >> 1;
+    uint16_t pide = (uint16_t)(*(volatile uint16_t*)(SOMBRA + 0x410) + 1) >> 1;
+    cont_hora = ahora;
+    if (vbl > pide && vbl <= 30) {
+        uint16_t d = (uint16_t)(vbl - pide);
+        for (uint16_t i = 0; i < d; ++i)
+            for (int k = 3; k >= 0 && ++cont_total[k] > 9; --k) cont_total[k] = 0;
+        if (d > cont_peor) cont_peor = d > 9 ? 9 : d;
+    }
+    cont_pintar();
+}
+#endif
+
 // Cambio de pantalla del juego ($205E): la escena preparada se ve desde el vblank siguiente, como en el Amiga. Las
 // esperas que no entran por $202E (las de $2026: menús, pantallas enteras) preparan aquí.
 // Los pasos que no dibujan el juego ni objetos (menús, mensajes) son de menu.c: no se prepara la escena del juego (lo
@@ -1323,6 +1396,9 @@ void escena_cambio(void) {
         return;
     }
     juego_dibujado = 0;
+#ifdef CONTADOR
+    cont_paso();
+#endif
     if (!lista_hecha) escena_lista();
     lista_hecha = 0;
     if (estado_spr == 3) {
@@ -1365,6 +1441,9 @@ void escena_paleta(const volatile uint16_t* color) {
     }
     if (!cambio) return;
     paleta_trio = trio;
+#ifdef CONTADOR
+    cont_visto = 0xFFFFFFFF;                    // el color de las cifras se elige otra vez (fundidos)
+#endif
     uint16_t c0 = 0;
     VDP_CTRL32 = CMD_CRAM_W(0);
     if (trio == menu_paletas) {                 // menús: líneas 1-3 con los colores a medias del degradado (gen/menus.py)

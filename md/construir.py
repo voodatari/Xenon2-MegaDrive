@@ -378,6 +378,8 @@ def main():
     ap.add_argument("--sin-sonido", action="store_true", help="sin mezclar el sonido (para medir lo que cuesta)")
     ap.add_argument("--sin-intro", action="store_true",
                     help="sin la intro del disco 1 aunque esté assets/intro.bin (el banco de pruebas arranca en el juego)")
+    ap.add_argument("--contador", action="store_true",
+                    help="contador de imágenes perdidas bajo el marcador (total y peor paso)")
     ap.add_argument("--mp3", help="música grabada: el MP3 de la canción (01-Megablast.mp3 de la carpeta music del "
                     "port de PC); ROM de 8 MB")
     ap.add_argument("--efectos-prueba", action="store_true",
@@ -388,6 +390,8 @@ def main():
     args = ap.parse_args()
     if args.depurar:
         CFLAGS.append("-DDEPURAR")
+    if args.contador:
+        CFLAGS.append("-DCONTADOR")
     if args.sin_sonido or args.exacto:     # la ROM exacta es para comparar la lógica con el Amiga: sin sonido
         CFLAGS.append("-DSIN_SONIDO")
     CFLAGS.append("-DTA_N=%d" % args.ta)
