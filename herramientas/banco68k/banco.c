@@ -1040,7 +1040,8 @@ static void instr_hook(unsigned int pc) {
         ++steps;
         if (game_started) {
             uint32_t d = frame_no - paso_ult_imagen;
-            if (paso_log) fprintf(paso_log, "%u %u %u %u %u %u\n", frame_no, d, paso_drv, paso_espera, paso_vdp, paso_cobro);
+            if (paso_log) fprintf(paso_log, "%u %u %u %u %u %u %u %u\n", frame_no, d, paso_drv, paso_espera, paso_vdp, paso_cobro,
+                                   (unsigned)peek_game(0xCCE, 2) / 40, (unsigned)peek_game(0xCD6, 2));   // (y la posición del mapa)
             if (parte_f) {
                 fprintf(parte_f, "%u %u %u %u %u %u", frame_no, d, paso_drv, paso_espera, paso_vdp, paso_cobro);
                 for (int q = 0; q < 32; ++q) { fprintf(parte_f, " %u", parte_c[q]); parte_c[q] = 0; }
