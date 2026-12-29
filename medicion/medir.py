@@ -11,7 +11,11 @@ Dos modos:
 Las ROM van sin sonido ni intro (el banco no emula el Z80). Solo cuentan los pasos de partida (tras la imagen 1200 y
 con 12 objetos o más).
 
+Con --memoria (modo fijo) vuelca además la memoria del juego cada 100 pasos; --comparar la compara con la de la otra
+ETIQUETA (salvo la pila, las pantallas, la copia del mapa que el controlador usa de borrador y los saltos a enganches).
+
 uso: python -I medicion/medir.py [partida...] [--modo fijo|real] [--nombre ETIQUETA] [--comparar ETIQUETA] [--reparto]
+     [--memoria]
      partidas: de ../Xenon2-Enhanced-Recomp/tests/replays, sin .txt (por defecto, las de PARTIDAS)
 Resultados en medicion/salida/medir/ETIQUETA/ (fuera de git). La ROM de la medida va a una carpeta temporal.
 """
@@ -37,7 +41,7 @@ PARTIDAS = ["level1_play", "level2", "level3", "level4", "level5", "boss1", "lev
 
 # Zonas de código: rangos del juego (dirección del Amiga = la de la ROM) y símbolos del controlador.
 ZONAS_JUEGO = [(0x200, 0x400, 16), (0x2034, 0x205E, 18), (0x212, 0x218, 18), (0x9600, 0x98F6, 3), (0x362E, 0x3656, 4),
-               (0x3656, 0x367E, 5), (0x34EA, 0x3518, 6), (0x22DA, 0x2400, 7), (0x19F00, 0x1B800, 8), (0x1A15E, 0x1B216, 25), (0x1B536, 0x1B53E, 26),
+               (0x3656, 0x367E, 5), (0x34EA, 0x3518, 6), (0x22DA, 0x2400, 7), (0x19F00, 0x1B800, 8), (0x1A15E, 0x1B216, 25), (0x1B536, 0x1B53E, 26), (0x3554, 0x35D2, 28),
                (0x2C5A, 0x2C92, 17), (0x3052, 0x30DE, 21), (0x200A, 0x2034, 21), (0x20C2, 0x22DA, 22)]
 ZONAS_CTRL = {
     0: ["eng_colision_c"], 1: ["objetos_lista"], 2: ["eng_curva_c"], 18: ["eng_ocio_c"],
@@ -47,12 +51,14 @@ ZONAS_CTRL = {
          "int_imagen", "imagen_entrada", "imagen_tecla", "reloj_imagen", "imagen_vdp"],
     14: ["bob_preparar", "bloque_preparar"],
     15: ["escena_lista.part.0", "escena_lista", "escena_empezar", "escena_tiles", "escena_cambio"],
-    23: ["musica_imagen", "efectos_imagen", "sonido_imagen"], 24: ["cont_paso", "cont_pintar", "cont_celda"]}
+    23: ["musica_imagen", "efectos_imagen", "sonido_imagen"], 24: ["cont_paso", "cont_pintar", "cont_celda"],
+    4: ["eng_formaciones_c", "formacion_buscar"], 27: ["cobro_sucesos", "cobro_formaciones"], 28: ["eng_sucesos_c"]}
 NOMBRES = {0: "colisiones de punto", 1: "lista de sprites", 2: "curvas", 3: "guion de trayectorias", 4: "formaciones",
            5: "bucles de listas", 6: "caja de objeto", 7: "estrellas", 8: "motor de sonido", 9: "mapa",
            10: "subir patrones", 11: "interpolar", 12: "escena_imagen", 13: "marcador/entrada", 14: "bobs lentos",
            15: "preparar escena", 16: "apuntar objetos", 17: "animación", 19: "resto del juego",
-           20: "resto del controlador", 21: "caja contra lista", 22: "VBL del juego", 23: "música/efectos", 24: "contador", 25: "música del Amiga", 26: "espera de Paula"}
+           20: "resto del controlador", 21: "caja contra lista", 22: "VBL del juego", 23: "música/efectos", 24: "contador", 25: "música del Amiga", 26: "espera de Paula",
+           27: "cobro (depuración)", 28: "tablas de sucesos"}
 
 
 def run(cmd, log):
@@ -93,12 +99,13 @@ def rangos(rom_dir, salida):
     salida.write_text("\n".join(lineas) + "\n")
 
 
-def medir(nombre, rom_dir, partes, salida, frames, modo):
+def medir(nombre, rom_dir, partes, salida, frames, modo, memoria):
     out = salida / (nombre + ".txt")
     ritmo = ["--cobrar-drv", "--ntsc"] if modo == "real" else []
     run([EXE, "--consola", *ritmo, "--ciclos", "488", "--ganchos", rom_dir / "ganchos.txt",
          "--assets", ASSETS, "--rom", rom_dir / "x2md.bin", "--mapa", ROOT / "out" / "md" / "consola" / "mapa_banco.txt",
-         "--guion", REPLAYS / (nombre + ".txt"), "--frames", frames, "--partes", partes, out], salida / (nombre + ".log"))
+         "--guion", REPLAYS / (nombre + ".txt"), "--frames", frames, "--partes", partes, out,
+         *(["--volcar-cada", "100:%s" % (salida / "mem" / nombre)] if memoria else [])], salida / (nombre + ".log"))
     return out
 
 
@@ -115,6 +122,7 @@ def leer(fichero, modo, sin_zonas=()):
             continue
         zonas[18] = 0                                   # la espera no es trabajo
         if modo == "fijo":
+            zonas[27] = 0                               # el cálculo del cobro solo está en la de depuración
             for k in sin_zonas:                         # lo que la ROM normal ya no hace (ajustes.txt)
                 zonas[k] = 0
         if modo == "fijo":
@@ -178,6 +186,35 @@ def comparar(nombre, pasos, otros, etiqueta):
                     if abs(z) >= 500))
 
 
+# Zonas de la memoria del juego que no se comparan: pila, pantallas, copia del mapa del segundo jugador (la consola la
+# usa de borrador para sus escenas).
+SIN_COMPARAR = ((0x43000, 0x43600), (0x44000, 0x54E00), (0x3BCAC, 0x3BCAC + 12000))
+
+
+def comparar_memoria(nombre, salida, otra):
+    mios = sorted(salida.glob("mem/%s_*.bin" % nombre), key=lambda f: int(f.stem.rsplit("_", 1)[1]))
+    n = 0
+    for f in mios:
+        g = otra / "mem" / f.name
+        if not g.exists():
+            continue
+        a, b = f.read_bytes(), g.read_bytes()
+        n += 1
+        for base in range(0, len(a), 4096):
+            if a[base:base + 4096] == b[base:base + 4096]:
+                continue
+            for i in range(base, min(base + 4096, len(a))):
+                if a[i] == b[i] or any(lo <= i < hi for lo, hi in SIN_COMPARAR):
+                    continue
+                j = i & ~1          # el destino de un jsr o jmp a un enganche ($4EB8, $4EB9, $4EF9) cambia al construir
+                if a[j - 2:j] in (b"\x4e\xb8", b"\x4e\xb9", b"\x4e\xf9") or a[j - 4:j - 2] in (b"\x4e\xb9", b"\x4e\xf9"):
+                    continue
+                print("%-13s MEMORIA DISTINTA en %s: $%06X (%02X, antes %02X)" % (nombre, f.name, i, a[i], b[i]))
+                return
+    if n:
+        print("%-13s memoria del juego idéntica en %d volcados" % (nombre, n))
+
+
 def reparto(datos, minimo=130):
     sel = [(n, [p for p in d if p["n"] >= minimo]) for n, d in datos]
     sel = [(n, d) for n, d in sel if len(d) >= 20]
@@ -205,6 +242,7 @@ def main():
     ap.add_argument("--paralelo", type=int, default=4)
     ap.add_argument("--frames", type=int, default=5500)
     ap.add_argument("--reparto", action="store_true", help="tabla de ciclos por zona en los pasos con muchos objetos")
+    ap.add_argument("--memoria", action="store_true", help="modo fijo: vuelca la memoria del juego cada 100 pasos")
     ap.add_argument("--solo-leer", action="store_true", help="resume los resultados que ya hay en ETIQUETA")
     args = ap.parse_args()
     salida = ROOT / "medicion" / "salida" / "medir" / args.nombre
@@ -221,7 +259,12 @@ def main():
         partes = salida / "rangos.txt"
         rangos(rom_dir, partes)
         with ThreadPoolExecutor(args.paralelo) as ex:
-            list(ex.map(lambda p: medir(p, rom_dir, partes, salida, args.frames, args.modo), args.partidas))
+            if args.memoria:
+                (salida / "mem").mkdir(exist_ok=True)
+                for f in (salida / "mem").glob("*.bin"):
+                    f.unlink()
+            list(ex.map(lambda p: medir(p, rom_dir, partes, salida, args.frames, args.modo, args.memoria),
+                        args.partidas))
         (salida / "modo.txt").write_text(args.modo)
         aj = rom_dir / "ajustes.txt"
         (salida / "ajustes.txt").write_text(aj.read_text() if aj.exists() else "")
@@ -237,6 +280,7 @@ def main():
         otra = salida.parent / args.comparar
         for nombre, pasos in datos:
             comparar(nombre, pasos, leer(otra / (nombre + ".txt"), modo, sin_zonas(otra)), args.comparar)
+            comparar_memoria(nombre, salida, otra)
     if args.reparto:
         reparto(datos)
 
