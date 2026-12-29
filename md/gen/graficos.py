@@ -152,15 +152,63 @@ class TilesNivel:
             self.entradas[t] = e
 
     def tabla(self):
-        """Tabla directa: 16384 palabras (opacos por tid, con máscara en 8192 + (tid & $1FFF)) con el número de
-        orden del tile + 1 (0 = no está), y la lista de entradas (4 palabras por tile)."""
-        directa = [0] * 16384
+        """Tabla directa con el número de orden del tile + 1 (0 = no está): 4096 palabras, los opacos por tid / 2 y los
+        de máscara 2048 más allá (los números son todos impares y menores que 4096: el banco empieza en 16 bytes y sus
+        tiles ocupan 128 o 160). Y la lista de entradas (4 palabras por tile), de dónde sale cada una y las filas."""
+        directa = [0] * 4096
         for i, tid in enumerate(self.tids):
-            directa[(tid & 0x1FFF) + (8192 if tid < 0 else 0)] = i + 1
-        lista = [v for tid in self.tids for v in self.entradas[tid]]
-        return directa, lista
+            assert tid & 1 and not tid & 0x7000
+            directa[((tid & 0xFFF) >> 1) + (2048 if tid < 0 else 0)] = i + 1
+        lista = [(v & ~0x7FF) | self.sitio[v & 0x7FF] if v else 0 for tid in self.tids for v in self.entradas[tid]]
+        # de dónde se sube cada entrada (variante de su sitio << 10 | celda desde 0 en datos()) y las filas del tile
+        puesto = {c: i for i, c in enumerate(self.orden)}
+        fuente = [self.variante[v & 0x7FF] << 10 | puesto[v & 0x7FF] if v else 0
+                  for tid in self.tids for v in self.entradas[tid]]
+        filas = [f for tid in self.tids for f in self.filas[tid]]
+        return directa, lista, fuente, filas
+
+    def datos(self):
+        return b"".join(cell_bytes(self.cel.lista[c]) for c in self.orden)
+
+
+# Filas del mapa que separan a dos celdas que comparten sitio en la VRAM: 13 visibles, 3 que aún guarda el plano A y
+# margen (el jugador puede hacer retroceder el mapa).
+SEPARA = 20
 
 
 def tiles_mapa(mem, banco, mapa, palabras=6000):
+    """TilesNivel con el reparto de la VRAM: no hace falta tener a la vez las celdas de todo el mapa. Cada celda tiene
+    un sitio fijo (1..sitios), que comparten las que salen en filas alejadas; el controlador (mapa_escribir_fila) sube
+    las de una fila cuando entra en pantalla."""
     tids = [int.from_bytes(mem[mapa + 2 * i:mapa + 2 * i + 2], "big", signed=True) for i in range(palabras)]
-    return TilesNivel(mem, banco, tids)
+    t = TilesNivel(mem, banco, tids)
+    rango = {}                          # celda -> [primera, última fila], de sus tiles enteros
+    filas = {}
+    for i, tid in enumerate(tids):
+        if tid:
+            f = filas.setdefault(tid, [i // 20, i // 20])
+            f[1] = i // 20
+    for tid, (a, b) in filas.items():
+        for e in t.entradas[tid]:
+            if e:
+                r = rango.setdefault(e & 0x7FF, [a, b])
+                r[0], r[1] = min(r[0], a), max(r[1], b)
+    # en el orden en que entran (el mapa se recorre de la última fila a la primera), en el primer sitio libre: las de
+    # una fila quedan casi siempre seguidas, en la ROM y en la VRAM, y se suben en pocas copias
+    t.orden = sorted(rango, key=lambda c: (-rango[c][1], c))
+    ultima, t.sitio, t.variante, usos = [], {}, {}, []
+    for c in t.orden:
+        lo, hi = rango[c]
+        s = next((s for s, u in enumerate(ultima) if u - hi >= SEPARA), len(ultima))
+        if s == len(ultima):
+            ultima.append(0)
+            usos.append(0)
+        ultima[s] = lo
+        t.sitio[c], t.variante[c] = s + 1, usos[s]
+        usos[s] += 1
+    assert max(usos) < 64 and len(t.orden) < 1024
+    t.sitios = len(ultima)
+    # filas en las que se puede usar cada tile (todas sus celdas tienen allí su sitio)
+    t.filas = {tid: (max([rango[e & 0x7FF][0] for e in t.entradas[tid] if e] or [0]),
+                     min([rango[e & 0x7FF][1] for e in t.entradas[tid] if e] or [299])) for tid in t.tids}
+    return t

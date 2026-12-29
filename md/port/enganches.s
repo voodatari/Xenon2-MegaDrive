@@ -27,8 +27,9 @@ eng_marcador_inicio: jmp eng_marcador_inicio_c    | $668C tst.w $428
     .globl  eng_tiles, eng_tiles_destello
 eng_tiles:  jmp     eng_tiles_c         | $E8A jmp $18B6: bloque de tiles de un objeto (a1 tiles, d0-d3)
 eng_tiles_destello: jmp eng_tiles_destello_c  | $E96 jmp $1BD0: lo mismo, en blanco
-    .globl  eng_objeto, eng_copia_mapa
+    .globl  eng_objeto, eng_copia_mapa, eng_cambia_mapa
 eng_copia_mapa: jmp eng_copia_mapa_c    | $6F9A lea $3BCAC,a1: copia del mapa para el segundo jugador
+eng_cambia_mapa: jmp eng_cambia_mapa_c  | $6EA4 lea $3BCAC,a1: cambia el mapa de trabajo por la copia
     .globl  eng_curva
 eng_curva:  jmp     eng_curva_c         | $9762 lea $98F6,a2: bucle del movimiento en curva de los objetos
     .globl  eng_colision
@@ -472,11 +473,23 @@ eng_tiles_apuntar:
 
 | Copia del mapa (a0) para el segundo jugador: el juego la hace igual; antes, el controlador suelta ese sitio (con un
 | jugador nadie la lee después y es la zona de las escenas).
+| Los dos bucles del juego los hace escena.c y se sigue detrás de ellos (d0, d1, a0 y a1 no se usan después).
 eng_copia_mapa_c:
-    movem.l %d0-%d1/%a0,-(%sp)
     jsr     escena_copia_mapa
-    movem.l (%sp)+,%d0-%d1/%a0
-    lea     ZONA_1P,%a1
+.ifdef DEPURAR
+    move.w  #45000,0xA1FF08             | lo que tardaba el juego: 3000 veces 30 ciclos
+    move.w  #45000,0xA1FF08
+.endif
+    move.l  #0x6FAA,(%sp)
+    rts
+eng_cambia_mapa_c:
+    jsr     escena_cambia_mapa
+.ifdef DEPURAR
+    move.w  #54000,0xA1FF08             | 3000 veces 54
+    move.w  #54000,0xA1FF08
+    move.w  #54000,0xA1FF08
+.endif
+    move.l  #0x6EB8,(%sp)
     rts
 
 | Rutinas del marcador: apuntan las columnas (celdas de 8 píxeles) que escribe cada una, bit c de marcador_celdas (0-31)

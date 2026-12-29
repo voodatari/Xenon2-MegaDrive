@@ -26,14 +26,17 @@ typedef struct {
     uint16_t lej_n;
     const uint16_t* lej_tabla;     // 40x24 entradas (celda desde 1, con volteos; 0 = vacía)
     const uint16_t* til_celdas;    // celdas de los tiles del mapa
-    uint16_t til_n;
-    const uint16_t* til_directa;   // 16384: número de tile del mapa -> orden + 1 (máscara: 8192 + (tid & $1FFF))
-    const uint16_t* til_lista;     // 4 entradas por tile (celda desde 1, volteos, línea de paleta)
+    uint16_t til_n;                // sitios que ocupan en la VRAM (los comparten las que salen en filas alejadas)
+    const uint16_t* til_directa;   // 4096: número de tile del mapa / 2 -> orden + 1 (con máscara: 2048 más allá)
+    const uint16_t* til_lista;     // 4 entradas por tile (sitio desde 1, volteos, línea de paleta)
+    const uint16_t* til_fuente;    // y de dónde sale cada una: variante de su sitio << 10 | celda en til_celdas
+    const uint16_t* til_filas;     // por tile, primera y última fila del mapa en las que puede usar esos sitios
     uint8_t trio[4];               // índice que cada línea de paleta 1-3 cambia por COLOR00 (negro opaco)
     const uint32_t* cat_claves;    // catálogo de patrones de los objetos (catalogo.py): claves ordenadas
     const uint32_t* cat_datos;     // dirección de sus patrones | línea de paleta << 24
     uint16_t cat_n;
-} Nivel;
+    const uint16_t* mapa;          // el mapa original (300 filas de 20 tiles)
+} __attribute__((packed, aligned(2))) Nivel;
 extern const Nivel niveles[];
 
 // Interpolación (construir.py): fila (N, f) = round(d * (N - f) / N) para d = -128..127, N = 3 (f = 1, 2) y
@@ -71,12 +74,13 @@ typedef struct {
 #define SPR_MAX 80
 #define ESTRELLAS 48
 #define COLA_MAX 48
+#define TIL_SITIOS 480         // celdas del mapa en la VRAM (gen/graficos.py: 137-432)
 #define PILA_PALABRAS 256
 #define MAXD 64                // un objeto que salta más que esto entre dos pasos no se interpola
 
-// Zona de RAM de las escenas (no la hay en la RAM fija del controlador): en las partidas de un jugador, la copia del
-// mapa del segundo jugador ($3BCAC, que entonces no se usa: enganche de $6F9A); si no, lo que dejan libre las islas
-// de los módulos de los niveles 1-5 (construir.py; solo vale con un nivel cargado: la tienda la ocupa).
+// Zona de RAM de las escenas (no la hay en la RAM fija del controlador): la copia del mapa del segundo jugador
+// ($3BCAC), que se guarda de otra forma (escena_copia_mapa); hasta que empieza el primer nivel, lo que dejan libre las
+// islas de los módulos de los niveles 1-5 (construir.py; solo vale con un nivel cargado: la tienda la ocupa).
 //  - foto del mapa: el juego cambia el mapa de trabajo (tiles animados) después de dibujarlo en $17D6 y antes del
 //    cambio de pantalla; para no ir un paso por delante, en $17D6 se copian las 13 filas visibles;
 //  - lista de sprites, cola de DMA del próximo vblank y pila del hilo del juego para preparar;
@@ -84,15 +88,17 @@ typedef struct {
 //  - objetos de las dos escenas (la que se llena y la anterior).
 typedef struct {
     uint16_t foto[FOTO_FILAS * 20];
-    uint16_t foto_suma[FOTO_FILAS];
     Spr spr[SPR_MAX];
     Copia cola[COLA_MAX];
     uint16_t pila[PILA_PALABRAS];
     struct { int32_t vel, y; } estrella[ESTRELLAS];   // 16.16: líneas por imagen; y del sprite (128-319)
     int16_t estrella_v, estrella_desde;
+    uint16_t til_cola;                                 // palabras del mapa que aún caben en este vblank
+    uint16_t puesto[16][20];                           // los tiles que tiene cada par de filas del plano A
+    uint8_t til_variante[TIL_SITIOS];                  // la que tiene cada sitio de las celdas del mapa ($FF = nada)
     Bob bobs[];
 } Zona;
-#define ZONA_1P_TAM 12000
+#define ZONA_1P_TAM (GUARDA_MAPA - ZONA_1P)
 #define SPR2_BOBS ((SPR_MAX * sizeof(Spr) + sizeof(Bob) - 1) / sizeof(Bob))   // la segunda lista, en Bobs
 
 // Los objetos los usa el ensamblador (enganches.s y objetos.s): no cambiar el orden de los primeros campos.
@@ -130,8 +136,8 @@ Bob* bob_fin;                      // pila del hilo del juego para escena_lista 
 uint32_t objeto_actual;                         // registro del objeto que dibuja (enganche de $3672)
 
 uint16_t dbg_escenas, dbg_tiles_desconocidos, dbg_bobs_perdidos, dbg_sprites_perdidos,
-    dbg_conversiones, dbg_negro_fallido, dbg_bloques_raros, dbg_bobs_max, dbg_sat_llena,
-    dbg_sin_hueco, dbg_sin_vram, dbg_copias, dbg_cola_llena, dbg_spr_ocupada;
+    dbg_conversiones, dbg_bobs_max, dbg_sat_llena,
+    dbg_sin_hueco, dbg_sin_vram, dbg_cola_llena, dbg_spr_ocupada;
 
 static void zona_elegir(void);
 static uint8_t juego_dibujado;                  // escena_empezar desde el último cambio de pantallas
@@ -148,17 +154,53 @@ void escena_carga(uint32_t sector) {
     escena_reiniciar(construyendo);
 }
 
-// Enganche de $6F9A (lea $3BCAC,a1 de la copia del mapa al empezar un nivel): la copia va a pisar la zona, así que
-// se deja de usar (sin sprites hasta la escena siguiente); con un jugador nadie la vuelve a leer y es la zona de las
-// escenas desde la siguiente.
-void escena_copia_mapa(void) {
+// El mapa del segundo jugador. El juego guarda en $3BCAC una copia entera (12000 bytes) al empezar un nivel ($6F9A) y la
+// cambia por el mapa de trabajo al cambiar de jugador ($6EA4). Aquí ese sitio es la zona de las escenas: el mapa
+// original está en la ROM y se guardan solo los tiles que ha cambiado el jugador que espera (menos de 100 en las
+// partidas grabadas), al final de la zona (la tienda tampoco lo pisa).
+#define GUARDA_MAX 230
+typedef struct { uint16_t n, sobran; struct { uint16_t i, tid; } t[GUARDA_MAX]; } Guarda;
+#define GUARDA ((Guarda*)GUARDA_MAPA)
+_Static_assert(GUARDA_MAPA + sizeof(Guarda) == ZONA_1P + 12000, "GUARDA_MAPA (construir.py)");
+
+static void escena_parar(void) {                // sin escenas: su zona se puede usar para otra cosa
     uint16_t sr = vdp_tomar();
-    zona_1p_ok = VAR16(0x422) != 2;
     zona = 0;                                   // (zona_elegir la vuelve a poner, con otra generación)
     if (!++gen) gen = 1;
     zona_elegir();
     escena_reiniciar(construyendo);
     vdp_soltar(sr);
+}
+void escena_copia_mapa(void) {
+    GUARDA->n = 0;
+    zona_1p_ok = 1;
+    escena_parar();
+}
+void escena_cambia_mapa(void) {
+    const Nivel* n = niveles;
+    uint32_t lejana = CAB32(0) & 0xFFFFFF;
+    while (n->lejana && n->lejana != lejana) ++n;
+    if (!n->lejana) return;
+    zona_1p_ok = 0;                             // sin zona mientras se usa para la lista nueva
+    uint8_t libre = zona_libre_ok;
+    zona_libre_ok = 0;
+    escena_parar();
+    Guarda* g = (Guarda*)ZONA_1P;
+    uint16_t* w = (uint16_t*)(CAB32(4) & 0xFFFFFF);
+    const uint16_t* r = n->mapa;
+    uint16_t k = 0;
+    for (uint16_t i = 0; i < 6000; ++i, ++w, ++r) {
+        if (*w == *r) continue;
+        if (k < GUARDA_MAX) { g->t[k].i = i; g->t[k].tid = *w; ++k; }
+        *w = *r;
+    }
+    g->n = k;
+    w -= 6000;
+    for (uint16_t i = 0; i < GUARDA->n; ++i) w[GUARDA->t[i].i] = GUARDA->t[i].tid;
+    for (uint16_t i = 0; i < sizeof(Guarda) / 4; ++i) ((volatile uint32_t*)GUARDA)[i] = ((const uint32_t*)g)[i];
+    zona_libre_ok = libre;
+    zona_1p_ok = 1;
+    escena_parar();
 }
 
 static inline int vale(const Escena* e) { return zona && e->gen == gen; }
@@ -175,11 +217,7 @@ static void escena_reiniciar(Escena* e) {
     }
 }
 
-// Suma de una fila del mapa (10 palabras largas): si cambia, la fila se reescribe.
-static inline uint16_t fila_suma(uint32_t s) { return (uint16_t)(s ^ (s >> 16)); }
-#define SUMA_PASO(s, v) ((s) = ((s) << 1 | (s) >> 31) + (v))
-
-static const uint16_t* mapa_fila(const Escena* e, uint16_t m, uint16_t* suma);
+static const uint16_t* mapa_fila(const Escena* e, uint16_t m);
 void bob_apuntar(uint32_t gfx, int32_t x, int32_t y);
 uint8_t estrellas_hay;                          // $233A pintó estrellas en el paso (enganche de $2346)
 
@@ -201,35 +239,19 @@ void escena_empezar(void) {
         int16_t filas = m0 >= 300 ? 0 : (300 - m0 < FOTO_FILAS ? (int16_t)(300 - m0) : FOTO_FILAS);
         const uint32_t* src = (const uint32_t*)(e->mapa + (uint32_t)(uint16_t)(m0 * 40));
         uint32_t* dst = (uint32_t*)zona->foto;
-        uint16_t* suma = zona->foto_suma;
-        for (int16_t r = 0; r < filas; ++r) {
-            uint32_t sm = 0;
-            for (int16_t i = 0; i < 10; ++i) {
-                uint32_t v = *src++;
-                *dst++ = v;
-                SUMA_PASO(sm, v);
-            }
-            *suma++ = fila_suma(sm);
+        for (int16_t i = (int16_t)(filas * 5); i > 0; --i) {
+            *dst++ = *src++;
+            *dst++ = *src++;
         }
         e->foto = 1;
     }
 }
 
-// Las 20 palabras de la fila m del mapa tal como estaban al dibujar el paso (0 = fuera de la foto) y su suma.
-static const uint16_t* mapa_fila(const Escena* e, uint16_t m, uint16_t* suma) {
-    if (!e->foto || !vale(e)) {
-        const uint32_t* w = (const uint32_t*)(e->mapa + (uint32_t)(uint16_t)(m * 40));
-        if (suma) {
-            uint32_t sm = 0;
-            for (int16_t i = 0; i < 10; ++i) SUMA_PASO(sm, w[i]);
-            *suma = fila_suma(sm);
-        }
-        return (const uint16_t*)w;
-    }
+// Las 20 palabras de la fila m del mapa tal como estaban al dibujar el paso (0 = fuera de la foto).
+static const uint16_t* mapa_fila(const Escena* e, uint16_t m) {
+    if (!e->foto || !vale(e)) return (const uint16_t*)(e->mapa + (uint32_t)(uint16_t)(m * 40));
     uint16_t r = (uint16_t)(m - e->mapa_desp / 40);
-    if (r >= FOTO_FILAS) return 0;
-    if (suma) *suma = zona->foto_suma[r];
-    return zona->foto + r * 20;
+    return r < FOTO_FILAS ? zona->foto + r * 20 : 0;
 }
 
 static void preparar(Escena* e);
@@ -274,7 +296,7 @@ void bob_apuntar(uint32_t gfx, int32_t x, int32_t y);
 void escena_tiles(uint32_t tiles, int32_t d0, int32_t d1, int32_t d2, int32_t d3, uint32_t modo) {
     int cols = (int16_t)d0 + 1, filas = (int16_t)d1 + 1, x = 2 * (uint16_t)d3;
     if (cols < 1 || filas < 1) return;
-    if (cols > 16 || filas > 32 || (x & 15)) { ++dbg_bloques_raros; return; }
+    if (cols > 16 || filas > 32 || (x & 15)) return;
     bob_apuntar((tiles & 0xFFFFFF) | (uint32_t)(modo | 4 | (filas - 1) << 3) << 24, x | (cols - 1), d2);
 }
 
@@ -342,7 +364,6 @@ static const Nivel* nivel;
 static uint16_t tiles_celda;                    // primera celda de los tiles del mapa
 static uint8_t lejana_fila_en[32];              // fila de celdas de la imagen que tiene cada fila del plano B
 static uint16_t mapa_fila_en[16];               // fila del mapa que tiene cada par de filas del plano A (+1; 0 = nada)
-static uint16_t mapa_suma_en[16];               // suma de sus 20 palabras (el juego cambia el mapa de trabajo)
 static uint16_t lejana_vs = 0xFFFF;             // línea de la imagen arriba (byte bajo, $FF = ninguna) y scroll del plano B
 
 // DMA de la ROM a la VRAM partiendo en los límites de 128 KB de la fuente.
@@ -386,6 +407,12 @@ static uint8_t fase, vis_on;
 static uint8_t spr_buf;                          // bit 7: hay dos listas; bit 0: la que se llena
 static inline Spr* lista_llenar(void) { return (spr_buf & 1) ? (Spr*)zona->bobs : zona->spr; }
 
+static void tiles_soltar(void) {
+    if (!zona) return;
+    uint32_t* v = (uint32_t*)zona->til_variante;
+    for (int16_t i = 0; i < TIL_SITIOS / 4; ++i) v[i] = 0xFFFFFFFF;
+}
+
 static void nivel_cargar(const Nivel* n) {
     uint16_t sr = vdp_tomar();
     menu_salir();
@@ -404,14 +431,11 @@ static void nivel_cargar(const Nivel* n) {
     if (n) {
         dma_vram(LEJANA_CELDA * 32, n->lej_celdas, (uint32_t)n->lej_n * 16);
         tiles_celda = (uint16_t)(LEJANA_CELDA + n->lej_n);
-        if ((uint32_t)(tiles_celda + n->til_n) * 32 <= VRAM_PATRONES_FIN)
-            dma_vram((uint16_t)(tiles_celda * 32), n->til_celdas, (uint32_t)n->til_n * 16);
-        else
-            tiles_celda = 0;                    // no caben (nivel 4): pendiente de la caché de tiles
+        tiles_soltar();                         // (las sube mapa_escribir_fila, al entrar cada fila)
         VDP_CTRL32 = CMD_VRAM_W(VRAM_PLANE_A);  // plano A vacío
         for (int i = 0; i < 64 * 32 / 2; ++i) VDP_DATA32 = 0;
         plano_a_vacio = 1;
-        objetos_nivel(tiles_celda ? (uint16_t)(tiles_celda + n->til_n) : (uint16_t)(LEJANA_CELDA + n->lej_n));
+        objetos_nivel((uint16_t)(tiles_celda + n->til_n));
     }
     vdp_soltar(sr);
 }
@@ -456,6 +480,8 @@ static void zona_elegir(void) {
     }
     pila_escena_fin = z ? z->pila + PILA_PALABRAS : 0;
     if (z) estrellas_zona();
+    tiles_soltar();
+    for (int i = 0; i < 16; ++i) mapa_fila_en[i] = 0;
     vdp_soltar(sr);
 }
 
@@ -509,44 +535,99 @@ static void lejana_presentar(int v) {
 // vertical del plano es 16 * (fila de arriba) + [$CD6]: al avanzar solo se escribe la fila que entra. (En el hilo del
 // juego al preparar: la fila nueva no se ve todavía con el scroll de la escena anterior.)
 
-static void mapa_escribir_fila(int slot, const uint16_t* w, uint16_t m, uint16_t suma) {
-    int dinamica = 0;
-    uint16_t base = (uint16_t)(0x8000 + tiles_celda - 1);
-    for (int mitad = 0; mitad < 2; ++mitad) {
-        VDP_CTRL32 = CMD_VRAM_W(VRAM_PLANE_A + (slot * 2 + mitad) * 128);
-        for (int x = 0; x < 20; ++x) {
-            int16_t tid = (int16_t)w[x];
-            uint16_t e0 = 0, e1 = 0;
-            if (tid) {
-                uint16_t k = (uint16_t)((tid & 0x1FFF) + (tid < 0 ? 8192 : 0));
-                uint16_t i = nivel->til_directa[k];
-                if (i && tiles_celda) {
-                    const uint16_t* l = nivel->til_lista + (i - 1) * 4 + mitad * 2;
-                    e0 = l[0] ? (uint16_t)(l[0] + base) : 0;
-                    e1 = l[1] ? (uint16_t)(l[1] + base) : 0;
-                } else {
-                    // tile que no está en el mapa inicial (el juego lo escribe al animar): de la caché de patrones
-                    uint16_t e[4];
-                    int ok = tile_hueco(tid, e);
-                    // (si lo ha subido, el VDP apunta a sus patrones: vuelve a este sitio del plano A)
-                    VDP_CTRL32 = CMD_VRAM_W(VRAM_PLANE_A + (slot * 2 + mitad) * 128 + x * 4);
-                    if (ok) {
-                        e0 = e[mitad];
-                        e1 = e[2 + mitad];
-                        dinamica = 1;
-                    } else if (!mitad) {
-                        ++dbg_tiles_desconocidos;
-                    }
-                }
-            }
-            VDP_DATA = e0;
-            VDP_DATA = e1;
+// Orden (desde 1) del tile en las tablas del nivel si en la fila m puede usar su sitio de la VRAM; 0 = de la caché.
+static inline uint16_t tile_fijo(int16_t tid, uint16_t m) {
+    if (tid & 0x7000 || !(tid & 1)) return 0;
+    uint16_t k = (uint16_t)((tid & 0xFFF) >> 1);
+    if (tid < 0) k += 2048;
+    uint16_t i = nivel->til_directa[k];
+    if (!i) return 0;
+    const uint16_t* f = nivel->til_filas + (uint16_t)((i - 1) * 2);
+    return m >= f[0] && m <= f[1] ? i : 0;
+}
+
+static uint8_t ncola;                           // copias en la cola del próximo vblank (zona->cola)
+#define TIL_COLA (40 * 16)                      // palabras del mapa que se dejan para el vblank en cada paso
+
+// Una celda que no está en su sitio s (desde 0): en el vblank que enseña su fila o, si ya se ve o son muchas, ahora.
+// Nadie que se vea usa ese sitio (gen/graficos.py).
+static void tile_subir(uint16_t s, uint16_t celda, int cola) {
+    uint16_t vram = (uint16_t)((tiles_celda + s) * 32);
+    const uint8_t* src = (const uint8_t*)nivel->til_celdas + (uint16_t)(celda * 32);
+    if (cola && zona && zona->til_cola) {
+        Copia* q = &zona->cola[ncola];
+        if (ncola && (uint16_t)(q[-1].vram + q[-1].palabras * 2) == vram &&
+            (const uint8_t*)q[-1].src + q[-1].palabras * 2 == src) {
+            q[-1].palabras += 16;
+            zona->til_cola -= 16;
+            return;
+        }
+        if (ncola < COLA_MAX / 2) {
+            q->vram = vram;
+            q->palabras = 16;
+            q->src = src;
+            ++ncola;
+            zona->til_cola -= 16;
+            return;
         }
     }
+    dma_vram(vram, src, 16);
+}
+
+// La fila m del mapa en su sitio del plano A: solo los tiles que han cambiado si ya estaba.
+static void mapa_escribir_fila(int slot, const uint16_t* w, uint16_t m) {
+    uint16_t antes = mapa_fila_en[slot];
+    int entera = !zona || antes != m + 1, cola = antes && entera;   // (la que entra no se ve hasta el vblank)
+    int dinamica = 0;
+    uint16_t base = (uint16_t)(0x8000 + tiles_celda - 1);
+    uint16_t* puesto = zona ? zona->puesto[slot] : 0;
+    uint32_t dir = CMD_VRAM_W(VRAM_PLANE_A) + ((uint32_t)(uint16_t)(slot * 256) << 16);
+    for (int16_t x = 0; x < 20; ++x, dir += 4ul << 16) {
+        int16_t tid = (int16_t)*w++;
+        if (puesto) {
+            if (!entera && *puesto == (uint16_t)tid) { ++puesto; continue; }
+            *puesto++ = (uint16_t)tid;
+        }
+        uint16_t e[4] = {0, 0, 0, 0};           // arriba, izquierda y derecha; abajo
+        if (tid) {
+            uint16_t i = tile_fijo(tid, m);
+            if (i) {
+                const uint16_t* l = nivel->til_lista + (uint16_t)((i - 1) * 4);
+                const uint16_t* f = nivel->til_fuente + (uint16_t)((i - 1) * 4);
+                for (int16_t k = 0; k < 4; ++k) {
+                    uint16_t a = l[k];
+                    if (!a) continue;
+                    e[k] = (uint16_t)(a + base);
+                    uint16_t s = (uint16_t)((a & 0x7FF) - 1), c = f[k];
+                    if (zona) {
+                        uint8_t* t = &zona->til_variante[s];
+                        if (*t == (uint8_t)(c >> 10)) continue;
+                        *t = (uint8_t)(c >> 10);
+                    }
+                    tile_subir(s, c & 0x3FF, cola);
+                }
+            } else {
+                // tile que no está en el mapa inicial, o lejos de donde estaba (el juego lo escribe al animar): de la
+                // caché de patrones
+                uint16_t h[4];
+                if (tile_hueco(tid, h)) {
+                    e[0] = h[0]; e[1] = h[2]; e[2] = h[1]; e[3] = h[3];
+                    dinamica = 1;
+                } else {
+                    ++dbg_tiles_desconocidos;
+                }
+            }
+        }
+        VDP_CTRL32 = dir;
+        VDP_DATA = e[0];
+        VDP_DATA = e[1];
+        VDP_CTRL32 = dir + (128ul << 16);
+        VDP_DATA = e[2];
+        VDP_DATA = e[3];
+    }
     mapa_fila_en[slot] = (uint16_t)(m + 1);
-    mapa_suma_en[slot] = suma;
     if (dinamica) mapa_dinamicas |= (uint16_t)(1u << slot);
-    else mapa_dinamicas &= (uint16_t)~(1u << slot);
+    else if (entera) mapa_dinamicas &= (uint16_t)~(1u << slot);
 }
 
 // Los tiles de la caché que están en el plano A se marcan en cada presentación (así su hueco no se reutiliza); si
@@ -556,11 +637,13 @@ static void mapa_escribir_fila(int slot, const uint16_t* w, uint16_t m, uint16_t
 static void mapa_marcar_dinamicas(const Escena* e) {
     for (int slot = 0; slot < 16; ++slot) {
         if (!(mapa_dinamicas & (1u << slot)) || !mapa_fila_en[slot]) continue;
-        const int16_t* w = (const int16_t*)mapa_fila(e, (uint16_t)(mapa_fila_en[slot] - 1), 0);
+        const int16_t* w = (const int16_t*)mapa_fila(e, (uint16_t)(mapa_fila_en[slot] - 1));
         if (!w) { mapa_fila_en[slot] = 0; continue; }     // fila que ya no se ve: se reescribirá si vuelve
+        int hay = 0;
         for (int x = 0; x < 20; ++x) {
             int16_t tid = w[x];
-            if (!tid || nivel->til_directa[(tid & 0x1FFF) + (tid < 0 ? 8192 : 0)]) continue;
+            if (!tid || tile_fijo(tid, (uint16_t)(mapa_fila_en[slot] - 1))) continue;
+            hay = 1;
             uint16_t ent[4];
             uint16_t antes = dbg_conversiones;
             int ok = tile_hueco(tid, ent);
@@ -569,7 +652,15 @@ static void mapa_marcar_dinamicas(const Escena* e) {
             VDP_CTRL32 = CMD_VRAM_R(VRAM_PLANE_A + slot * 2 * 128 + x * 4);
             if (VDP_DATA != ent[0]) { mapa_fila_en[slot] = 0; break; }
         }
+        if (!hay) mapa_dinamicas &= (uint16_t)~(1u << slot);
     }
+}
+
+// ¿Las 20 palabras son las mismas? (el juego cambia el mapa de trabajo: tiles animados)
+static inline int fila_igual(const uint16_t* a, const uint16_t* b) {
+    int16_t n = 9;
+    __asm__("1:\tcmpm.l (%0)+,(%1)+\n\tdbne %2,1b" : "+a"(a), "+a"(b), "+d"(n) : : "cc", "memory");
+    return n < 0;
 }
 
 // Filas del plano A de la escena (con el VDP tomado).
@@ -590,11 +681,10 @@ static void mapa_presentar(const Escena* e) {
     for (int r = 0; r < FOTO_FILAS; ++r) {
         uint16_t m = (uint16_t)(m0 + r);
         if (m >= 300) break;
-        uint16_t suma;
-        const uint16_t* w = mapa_fila(e, m, &suma);
+        const uint16_t* w = mapa_fila(e, m);
         if (!w) break;
         int slot = m & 15;
-        if (mapa_fila_en[slot] != m + 1 || mapa_suma_en[slot] != suma) mapa_escribir_fila(slot, w, m, suma);
+        if (mapa_fila_en[slot] != m + 1 || (zona && !fila_igual(w, zona->puesto[slot]))) mapa_escribir_fila(slot, w, m);
     }
 }
 
@@ -725,7 +815,6 @@ static uint16_t zona_celda[3], zona_u0[4];      // zona z: unidades zona_u0[z]..
 static uint16_t n_unidades, rover;
 static uint8_t turno;
 uint8_t paso;
-static uint8_t ncola;                           // copias en la cola del próximo vblank (zona->cola)
 
 static void objetos_nivel(uint16_t libre) {
     // Zonas libres de la VRAM: $F000-$FFFF, $D420-$DFFF y tras los patrones del nivel hasta el marcador.
@@ -819,8 +908,7 @@ static uint8_t banda_subir(const Fuente* f, int modo, int y0, int y1, int ancho_
         if (ceros) {
             for (int k = 3; k >= 1; --k)
                 if (!hay[k - 1]) linea = (uint8_t)k;
-            if (!linea) ++dbg_negro_fallido;
-            else t = nivel->trio[linea - 1];
+            if (linea) t = nivel->trio[linea - 1];
         }
     }
     uint16_t sr = vdp_tomar();
@@ -908,7 +996,6 @@ static int hueco_subir(uint32_t k, uint8_t h, const Fuente* f, int modo, int y0,
         const void* src = (const void*)(*c & 0xFFFFFF);
         uint16_t palabras = (uint16_t)(celdas << 4);
         hueco_linea[j] = (uint8_t)(*c >> 24);
-        ++dbg_copias;
         if (cola && zona && ncola < COLA_MAX) {
             Copia* q = &zona->cola[ncola++];
             q->vram = (uint16_t)(hueco_celda[j] * 32);
@@ -1173,6 +1260,7 @@ static void preparar(Escena* e) {
     ++paso;                                     // marca de los huecos de patrones usados en esta preparación
     estado_spr = 1;
     ncola = 0;
+    if (zona) zona->til_cola = TIL_COLA;
     uint16_t sr = vdp_tomar();
     mapa_presentar(e);
     vdp_soltar(sr);

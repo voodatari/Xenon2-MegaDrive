@@ -12,7 +12,7 @@
 //  - letras y cifras del dinero: plano A, con unas celdas propias que se escriben como el juego escribe la pantalla.
 // En el cambio de pantallas se escribe la tabla de sprites de atrás; los patrones que falten van a una caché en la VRAM
 // (por DMA en el vblank) y el vblank enseña la tabla nueva cuando están todos.
-// La RAM: la de la copia del mapa del segundo jugador (ZONA_1P), que no se usa hasta el nivel siguiente.
+// La RAM: la de la copia del mapa del segundo jugador (ZONA_1P), que es la zona de las escenas del nivel (escena.c).
 
 #include <stdint.h>
 #include "juego.h"
@@ -129,7 +129,7 @@ typedef struct {
 } Tienda;
 #define T (*(Tienda*)ZONA_1P)
 _Static_assert((__builtin_offsetof(Tienda, recorte) & 1) == 0, "recorte en dirección par");
-_Static_assert(sizeof(Tienda) <= 12000, "no cabe en la copia del mapa del segundo jugador");
+_Static_assert(sizeof(Tienda) <= GUARDA_MAPA - ZONA_1P, "no cabe en la copia del mapa del segundo jugador");
 
 uint8_t tienda_activa;
 

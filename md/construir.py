@@ -101,8 +101,10 @@ GANCHOS = [
     ("game", 0x0E96, bytes.fromhex("4ef900001bd0"), "eng_tiles_destello", 12),   # jmp $1BD0: lo mismo, en blanco
     # el bucle de dibujo de los objetos ($366A) llama al objeto a0: se apunta cuál es (interpolación)
     ("game", 0x3672, bytes.fromhex("22680006"), "eng_objeto", 16),       # movea.l 6(a0),a1
-    # copia del mapa para el segundo jugador al empezar un nivel: con uno, ese sitio es la zona de las escenas
+    # copia del mapa para el segundo jugador al empezar un nivel y su intercambio al cambiar de jugador: ese sitio es la
+    # zona de las escenas (escena.c guarda solo los tiles que cada uno ha cambiado)
     ("game", 0x6F9A, bytes.fromhex("43f9") + ZONA_1P.to_bytes(4, "big"), "eng_copia_mapa", 12),   # lea $3BCAC,a1
+    ("game", 0x6EA4, bytes.fromhex("43f9") + ZONA_1P.to_bytes(4, "big"), "eng_cambia_mapa", 12),  # lea $3BCAC,a1
     # bucle del movimiento en curva ($9740): lo mismo en la mitad de ciclos (es lo que más gasta con muchos enemigos)
     ("game", 0x9762, bytes.fromhex("45f9000098f6"), "eng_curva", 12),   # lea $98F6,a2
     # bucle de un punto contra las cajas de la lista $B4C ($30DE): lo mismo sin el movem.w de cada registro
@@ -421,7 +423,7 @@ def main():
         "HW_BASE": cons["hw"], "SOMBRA": cons["sombra"], "JUEGO_PC": cons["inicio_pc"], "JUEGO_SSP": cons["inicio_ssp"],
         "MAPA_RAM": mapa_ram, "MAPA_AMIGA": 0x80000 - mapa_size, "NIVEL3_ROM": cons["rom_base"]["level3"],
         "ORIGINAL_DESDE": ORIGINAL[0], "ORIGINAL_HASTA": ORIGINAL[1], "CABECERA_RAM": cons["cabecera"],
-        "MARCADOR_RAM": cons["marcador"], "ZONA_1P": ZONA_1P, "TIENDA_ROM": cons["rom_base"]["level6"],
+        "MARCADOR_RAM": cons["marcador"], "ZONA_1P": ZONA_1P, "GUARDA_MAPA": ZONA_1P + 12000 - 924, "TIENDA_ROM": cons["rom_base"]["level6"],
     }
     def traducir(a):                # dirección del Amiga -> la de la consola (variables reubicadas)
         for desde, hasta, dest in cons["traducir"]:
@@ -460,7 +462,7 @@ def main():
     # tendrá en su cabecera +0 (plantilla de la carga); el mapa (+4) y el banco de tiles (+8), igual.
     t.append("    .even")
     t.append("    .globl niveles")
-    niveles = []
+    niveles, claves_tiles, mapas = [], {}, {}
     for sec, entradas in sorted(cons["cargas"].items(), key=lambda kv: int(kv[0])):
         h = entradas[0][0]
         far, mapa, banco = (int.from_bytes(juego[h + o:h + o + 4], "big") & 0xFFFFFF for o in (0, 4, 8))
@@ -472,19 +474,23 @@ def main():
         except IndexError:
             continue
         nombre = "nivel_%d" % int(sec)
-        directa, lista = til.tabla()
-        datos = {"fc": cel.datos()[32:], "ft": tabla, "tc": til.cel.datos()[32:], "td": directa, "tl": lista}
+        directa, lista, fuente, filas = til.tabla()
+        datos = {"fc": cel.datos()[32:], "ft": tabla, "tc": til.datos(), "td": directa, "tl": lista,
+                 "tu": fuente, "tr": filas}
         for k, v in datos.items():
             (obj / ("%s_%s.bin" % (nombre, k))).write_bytes(v if isinstance(v, bytes) else
                                                            b"".join(x.to_bytes(2, "big") for x in v))
-        niveles.append((far, nombre, len(cel.lista) - 1, len(til.cel.lista) - 1, til.trio))
-        print("nivel (sector %s): capa lejana %d celdas, tiles %d (%d celdas), píxeles de color equivocado %d" % (
-            sec, len(cel.lista) - 1, len(til.tids), len(til.cel.lista) - 1, til.mal))
+        # sus tiles, también en el catálogo: el juego pone algunos lejos de donde salen en el mapa (animaciones)
+        claves_tiles[far] = {banco + 16 * (tid & 0x7FFF) | 1 << 29 | (tid < 0) << 30 for tid in til.tids}
+        mapas[far] = mapa
+        niveles.append((far, nombre, len(cel.lista) - 1, til.sitios, til.trio))
+        print("nivel (sector %s): capa lejana %d celdas, tiles %d (%d celdas en %d sitios), píxeles de color equivocado %d" % (
+            sec, len(cel.lista) - 1, len(til.tids), len(til.orden), til.sitios, til.mal))
     # Catálogo de patrones de los objetos (catalogo.py): por nivel, claves ordenadas y dónde están sus patrones.
     cat = catalogo.Catalogo()
     claves = catalogo.leer_claves(GEN / "claves_graficos.txt")
     for far, nombre, nf, nt, trio in niveles:
-        n = cat.nivel(far, juego, claves.get(far, []), trio, len(juego))
+        n = cat.nivel(far, juego, sorted(claves_tiles[far] | set(claves.get(far, []))), trio, len(juego))
         print("catálogo %s: %d claves" % (nombre, n))
     print("catálogo: %d KB de patrones" % (len(cat.datos) // 1024))
     (obj / "catalogo.bin").write_bytes(bytes(cat.datos))
@@ -494,10 +500,11 @@ def main():
         t.append("    .word %d" % nf)
         t.append("    .long %s_ft, %s_tc" % (nombre, nombre))
         t.append("    .word %d" % nt)
-        t.append("    .long %s_td, %s_tl" % (nombre, nombre))
+        t.append("    .long %s_td, %s_tl, %s_tu, %s_tr" % ((nombre,) * 4))
         t.append("    .byte %d, %d, %d, 0" % trio)
         t.append("    .long %s_cc, %s_cd" % (nombre, nombre))
         t.append("    .word %d" % len(cat.niveles[far]))
+        t.append("    .long 0x%X" % mapas[far])
     t.append("    .long 0")
     for far, nombre, nf, nt, trio in niveles:
         t.append("    .even")
@@ -515,7 +522,7 @@ def main():
     t.append("catalogo:")
     t.append('    .incbin "%s"' % (obj / "catalogo.bin").as_posix())
     for far, nombre, nf, nt, trio in niveles:
-        for suf in ("fc", "ft", "tc", "td", "tl"):
+        for suf in ("fc", "ft", "tc", "td", "tl", "tu", "tr"):
             t.append("    .even")
             t.append("%s_%s:" % (nombre, suf))
             t.append('    .incbin "%s"' % (obj / ("%s_%s.bin" % (nombre, suf))).as_posix())
