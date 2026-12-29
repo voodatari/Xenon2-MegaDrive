@@ -34,6 +34,9 @@ eng_cambia_mapa: jmp eng_cambia_mapa_c  | $6EA4 lea $3BCAC,a1: cambia el mapa de
 eng_curva:  jmp     eng_curva_c         | $9762 lea $98F6,a2: bucle del movimiento en curva de los objetos
     .globl  eng_colision
 eng_colision: jmp   eng_colision_c      | $30F6 movem.w $36(a1),d4-d7: un punto contra las cajas de la lista $B4C
+eng_idx_no:  jmp    eng_idx_no_c        | $35D4 movea.l $A88,a0: el índice de colisiones deja de valer
+eng_idx_si:  jmp    eng_idx_si_c        | $35E4 movea.l $AEA,a0: la lista de enemigos está al día
+eng_idx_guarda: jmp eng_idx_guarda_c    | $95FC lea $4FA,a0: el juego escribe donde está el índice
     .globl  eng_menu_borrar, eng_menu_logo, eng_menu_imagen, eng_menu_texto, eng_menu_punto, eng_menu_copiar
 eng_menu_borrar: jmp eng_menu_borrar_c  | $7EB6 movea.l $406,a0: borra la pantalla oculta (menu.c)
 eng_menu_logo: jmp  eng_menu_logo_c     | $7DE6 movea.l $406,a0: logotipo entero
@@ -552,30 +555,449 @@ eng_curva_c:
 .endif
     rts                                 | al bucle original
 
-| Punto contra cajas ($30DE; el bucle $30F2-$3124): recorre la lista desde a1 (en cada registro la caja son 4 palabras:
-| x1 $36, y1 $38, x2 $3A, y2 $3C; el tipo $B8 salta a [+$5A] antes de seguir por +$12) hasta el primero que contiene
-| d0, d1 (sale por $3112: d4 = 1) o hasta el registro 0 (sale por $3126). El original carga la caja con movem.w en
-| cada registro; aquí se compara en memoria y el movem.w se hace una vez al salir, del último registro mirado (d4-d7
-| quedan igual). Se entra con a1 ya comprobado (tst.w (a1) distinto de 0): el juego ya ha pagado ese tst y su beq, y
-| el gancho el movem.w. Ciclos del original por registro (movem.w 32): fuera en la comparación i 98 + 12 i (+ 14 si
-| es $B8), dentro y $B8 144, dentro 116 (hasta $3112), registro 0 18 (hasta $3126).
-.macro COBRA n, sigue
-.ifdef DEPURAR
-    addi.w  #\n,%d7
-.ifnb \sigue
-    bra.s   \sigue
-.endif
-.endif
-.endm
+| Punto contra cajas ($30DE; el bucle $30F2-$3124): recorre la lista $B4C desde a1 (en cada registro la caja son
+| 4 palabras: x1 $36, y1 $38, x2 $3A, y2 $3C; el tipo $B8 es la cabecera de un grupo: si el punto está fuera de su caja
+| salta a [+$5A] y sigue por su +$12) hasta el primer registro que contiene d0, d1 (sale por $3112: d4 = 1) o hasta el
+| registro 0 (sale por $3126). En d5-d7 (y en d4 si no hay golpe) queda la caja del último registro mirado.
+|
+| Con muchos enemigos y muchos disparos eso es lo que más cuesta del paso, así que a partir de la segunda consulta se
+| hace un índice por franjas de 32 líneas (solo lo que cae en la pantalla de juego, 320 x 192) y se miran solo los de
+| la franja del punto, en el orden de la lista. El primero que contiene el punto es el mismo que daría el recorrido.
+|  - El índice vale desde que se ha actualizado la lista de enemigos ($35E4) hasta el paso siguiente ($35D4). Las
+|    cajas no cambian en ese tiempo; el tipo se lee del registro al consultar.
+|  - Un alta cambia el primero o el último de la lista: entonces se rehace.
+|  - Una baja se detecta al haber golpe (registro libre, o que ya no lleva a la cabeza de la lista): se recorre todo.
+|  - Una cabecera de grupo va apuntada con el bit 0, sus miembros solo en las franjas de la cabecera y detrás un 1.
+|  - Todo lo demás (punto fuera de la pantalla, otra entrada a la rutina, grupo dentro de grupo, franja llena) va por
+|    el recorrido de siempre.
+| RAM: $4FA-$9F9 del juego (1280 bytes), donde el original guarda una copia de píxeles del marcador de la pantalla 2
+| ($95F4), que la consola no usa. Si la rutina llega a ejecutarse, el índice se tira (eng_idx_guarda).
+    .equ IDX,         SOMBRA+0x4FA-0x1000000    | dirección corta
+    .equ IDX_N,       IDX           | -1 no usar; 0, 1 consultas contadas; 2 toca hacerlo; 3 hecho
+    .equ IDX_CABEZA,  IDX+2         | primero y último de la lista al hacerlo
+    .equ IDX_COLA,    IDX+6
+    .equ IDX_CENT,    IDX+10        | registro 0 de la lista
+    .equ IDX_CABCOLA, IDX+14        | cabecera del grupo del último registro (0 = no está en un grupo)
+    .equ IDX_GRUPO,   IDX+18
+    .equ IDX_REHECHOS, IDX+22       | veces que se ha rehecho en este paso
+    .equ IDX_BANDA,   IDX+32        | 6 franjas de 104 palabras: parte baja de la dirección; 0 al final
+    .equ IDX_B,       208
+    .equ IDX_TOPE,    2*90          | bytes de una franja a partir de los que se deja el índice
+    .equ IDX_UMBRAL,  1             | consultas por el recorrido en cada paso antes de hacer el índice
+
+eng_idx_no_c:                               | $35D4: empieza la actualización de las listas
+    move.w  #-1,IDX_N
+    movea.l SOMBRA+0xA88,%a0
+    rts
+eng_idx_si_c:                               | $35E4: la lista de enemigos ya está actualizada
+    clr.w   IDX_N
+    clr.w   IDX_REHECHOS
+    movea.l SOMBRA+0xAEA,%a0
+    rts
+eng_idx_guarda_c:                           | $95FC: el juego va a escribir en esa RAM
+    move.w  #-1,IDX_N
+    movea.w #0x84FA,%a0
+    rts
+
 eng_colision_c:
-.ifndef EXACTO
-    addq.l  #4,%sp                      | sin la vuelta a $30FC
+.ifdef EXACTO
+    movem.w 0x36(%a1),%d4-%d7
+    rts
+.else
+    addq.l  #4,%sp                          | sin la vuelta a $30FC
 .ifdef DEPURAR
-    moveq   #-48,%d7                    | tst, beq y movem del primero ya cobrados
+    bsr     cobro_colision
 .endif
+    cmpi.w  #192,%d1                        | (sin signo: también los negativos)
+    bhs     colision_lineal
+    cmpi.w  #320,%d0
+    bhs     colision_lineal
+    cmpa.l  SOMBRA+0xB4C,%a1
+    bne     colision_lineal
+    move.w  IDX_N,%d4
+    bmi     colision_lineal
+    cmpi.w  #IDX_UMBRAL,%d4
+    bhi.s   2f
+    beq.s   1f
+    addq.w  #1,IDX_N
+    bra     colision_lineal
+1:  bsr     idx_hacer
+    tst.w   IDX_N
+    bmi     colision_lineal
+    move.l  %a2,-(%sp)
+    bra.s   3f
+2:  move.l  %a2,-(%sp)
+    cmpa.l  IDX_CABEZA,%a1
+    bne.s   20f
+    movea.l IDX_CENT,%a2
+    move.l  0xE(%a2),%d4
+    cmp.l   IDX_COLA,%d4
+    beq.s   3f
+20: addq.w  #1,IDX_REHECHOS                 | ha habido un alta
+    cmpi.w  #1,IDX_REHECHOS
+    bls.s   21f
+    move.w  #-1,IDX_N                       | cambia todo el rato: en este paso, sin índice
+    bra     19f
+21: bsr     idx_hacer
+    tst.w   IDX_N
+    bmi     19f
+3:  move.w  %d1,%d4
+    lsr.w   #5,%d4
+    add.w   %d4,%d4
+    lea     idx_bandas(%pc),%a2
+    movea.w (%a2,%d4.w),%a2
+    move.l  #0x00FF0000,%d5
+4:  move.w  (%a2)+,%d5
+    beq     8f
+    btst    #0,%d5
+    bne.s   6f
+    movea.l %d5,%a1
+    cmp.w   0x36(%a1),%d0
+    blt.s   4b
+    cmp.w   0x3A(%a1),%d0
+    bgt.s   4b
+    cmp.w   0x38(%a1),%d1
+    blt.s   4b
+    cmp.w   0x3C(%a1),%d1
+    bgt.s   4b
+    move.w  (%a1),%d4
+    beq.s   4b                              | ya libre
+    cmpi.w  #0xB8,%d4
+    beq.s   4b                              | dentro de una cabecera no es golpe
+    move.l  %a1,%d6                         | ¿sigue en la lista?
+5:  movea.l 0xE(%a1),%a1
+    tst.w   (%a1)
+    bne.s   5b
+    cmpa.l  IDX_CENT,%a1
+    bne     19f
+    movea.l %d6,%a1                         | a1 como lo dejaría el recorrido: el enlace del anterior
+    movea.l 0xE(%a1),%a1
+    movea.l 0x12(%a1),%a1
+    movea.l (%sp)+,%a2
+    movem.w 0x36(%a1),%d4-%d7
+    jmp     0x3112
+6:  cmpi.w  #1,%d5
+    beq.s   4b                              | final de un grupo
+    subq.w  #1,%d5
+    movea.l %d5,%a1
+    cmpi.w  #0xB8,(%a1)
+    bne.s   19f                             | ya no es cabecera
+    cmp.w   0x36(%a1),%d0
+    blt.s   7f
+    cmp.w   0x3A(%a1),%d0
+    bgt.s   7f
+    cmp.w   0x38(%a1),%d1
+    blt.s   7f
+    cmp.w   0x3C(%a1),%d1
+    ble     4b
+7:  move.w  (%a2)+,%d5                      | fuera: se salta el grupo
+    beq.s   8f
+    cmpi.w  #1,%d5
+    bne.s   7b
+    bra     4b
+8:  movea.l IDX_CENT,%a2                    | sin golpe: el último mirado es el último de la lista, o la cabecera de
+    movea.l 0xE(%a2),%a1                    | su grupo si el punto está fuera de ella
+    move.l  IDX_CABCOLA,%d4
+    beq.s   10f
+    movea.l %d4,%a2
+    cmp.w   0x36(%a2),%d0
+    blt.s   9f
+    cmp.w   0x3A(%a2),%d0
+    bgt.s   9f
+    cmp.w   0x38(%a2),%d1
+    blt.s   9f
+    cmp.w   0x3C(%a2),%d1
+    ble.s   10f
+9:  movea.l %a2,%a1
+10: movem.w 0x36(%a1),%d4-%d7
+    movea.l IDX_CENT,%a1
+    movea.l (%sp)+,%a2
+    jmp     0x3126
+19: movea.l (%sp)+,%a2
+    movea.l SOMBRA+0xB4C,%a1
+    bra     colision_lineal
+idx_bandas:
+    .word   IDX_BANDA, IDX_BANDA+IDX_B, IDX_BANDA+2*IDX_B, IDX_BANDA+3*IDX_B, IDX_BANDA+4*IDX_B, IDX_BANDA+5*IDX_B
+
+colision_lineal:                            | el recorrido de siempre desde a1
     move.w  (%a1),%d4
 1:  move.l  %a1,%d5
     cmp.w   0x36(%a1),%d0
+    blt.s   2f
+    cmp.w   0x3A(%a1),%d0
+    bgt.s   2f
+    cmp.w   0x38(%a1),%d1
+    blt.s   2f
+    cmp.w   0x3C(%a1),%d1
+    bgt.s   2f
+    cmpi.w  #0xB8,%d4
+    bne.s   4f
+    bra.s   3f
+2:  cmpi.w  #0xB8,%d4
+    bne.s   3f
+    movea.l 0x5A(%a1),%a1
+3:  movea.l 0x12(%a1),%a1
+    move.w  (%a1),%d4
+    bne.s   1b
+    move.l  %a1,-(%sp)
+    movea.l %d5,%a1
+    movem.w 0x36(%a1),%d4-%d7
+    movea.l (%sp)+,%a1
+    jmp     0x3126
+4:  movem.w 0x36(%a1),%d4-%d7
+    jmp     0x3112
+
+| Hace el índice de la lista que empieza en a1 (= $B4C). Deja IDX_N = IDX_UMBRAL+1, o -1 si no se puede. Cambia d4-d7.
+| a0 y a2-a6 escriben en las 6 franjas; d3 cuenta registros entre comprobaciones de sitio, d4 = franjas del registro,
+| d5 = lo que se apunta, d6 = último registro del grupo abierto (parte baja; 0 = ninguno), d7 = franjas de su cabecera.
+idx_hacer:
+    movem.l %d0-%d3/%a0-%a6,-(%sp)
+    move.l  %a1,IDX_CABEZA
+    clr.l   IDX_CABCOLA
+    movea.w #IDX_BANDA,%a0
+    movea.w #IDX_BANDA+IDX_B,%a2
+    movea.w #IDX_BANDA+2*IDX_B,%a3
+    movea.w #IDX_BANDA+3*IDX_B,%a4
+    movea.w #IDX_BANDA+4*IDX_B,%a5
+    movea.w #IDX_BANDA+5*IDX_B,%a6
+    moveq   #0,%d6
+    moveq   #7,%d3
+idx_uno:
+    move.w  (%a1),%d2
+    beq     9f
+    moveq   #0,%d4
+    move.w  0x3C(%a1),%d0                   | y2
+    bmi.s   2f
+    move.w  0x38(%a1),%d1                   | y1
+    cmpi.w  #192,%d1
+    bge.s   2f
+    cmpi.w  #191,%d0
+    ble.s   11f
+    move.w  #191,%d0
+11: tst.w   %d1
+    bpl.s   12f
+    moveq   #0,%d1
+12: andi.w  #0xE0,%d0                       | (y2 >> 5) * 8 + (y1 >> 5)
+    lsr.w   #2,%d0
+    lsr.w   #5,%d1
+    or.w    %d1,%d0
+    move.b  idx_masc(%pc,%d0.w),%d4
+2:  move.w  %a1,%d5
+    cmpi.w  #0xB8,%d2
+    beq.s   5f
+    tst.w   %d6
+    bne.s   3f
+    add.w   %d4,%d4                         | sin grupo: derecho a sus franjas
+    add.w   %d4,%d4
+    jmp     idx_salto(%pc,%d4.w)
+idx_masc:                                   | franjas de b1 (columna) a b2 (fila)
+    .byte   0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00
+    .byte   0x03,0x02,0x00,0x00,0x00,0x00,0x00,0x00
+    .byte   0x07,0x06,0x04,0x00,0x00,0x00,0x00,0x00
+    .byte   0x0F,0x0E,0x0C,0x08,0x00,0x00,0x00,0x00
+    .byte   0x1F,0x1E,0x1C,0x18,0x10,0x00,0x00,0x00
+    .byte   0x3F,0x3E,0x3C,0x38,0x30,0x20,0x00,0x00
+3:  and.b   %d7,%d4                         | miembro de un grupo
+    bsr     idx_anadir
+4:  cmp.w   %a1,%d6                         | ¿acaba aquí el grupo?
+    bne     idx_sig
+    move.b  %d7,%d4
+    moveq   #1,%d5
+    bsr     idx_anadir
+    moveq   #0,%d6
+    movea.l 0x12(%a1),%a1
+    tst.w   (%a1)
+    bne     idx_uno
+    move.l  IDX_GRUPO,IDX_CABCOLA
+    bra     10f
+5:  tst.w   %d6                             | cabecera de grupo
+    bne     8f
+    move.l  %a1,IDX_GRUPO
+    move.b  %d4,%d7
+    addq.w  #1,%d5
+    bsr     idx_anadir
+    move.w  0x5C(%a1),%d6                   | parte baja de [+$5A]
+    bra.s   4b
+idx_salto:
+    bra.w   idx_sig
+    bra.w   .Li0_0
+    bra.w   .Li1_1
+    bra.w   .Li0_1
+    bra.w   .Li2_2
+    bra.w   idx_sig
+    bra.w   .Li1_2
+    bra.w   .Li0_2
+    bra.w   .Li3_3
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   .Li2_3
+    bra.w   idx_sig
+    bra.w   .Li1_3
+    bra.w   .Li0_3
+    bra.w   .Li4_4
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   .Li3_4
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   .Li2_4
+    bra.w   idx_sig
+    bra.w   .Li1_4
+    bra.w   .Li0_4
+    bra.w   .Li5_5
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   .Li4_5
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   .Li3_5
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   idx_sig
+    bra.w   .Li2_5
+    bra.w   idx_sig
+    bra.w   .Li1_5
+    bra.w   .Li0_5
+.Li0_0:
+    move.w  %d5,(%a0)+
+    bra     idx_sig
+.Li0_1:
+    move.w  %d5,(%a0)+
+.Li1_1:
+    move.w  %d5,(%a2)+
+    bra     idx_sig
+.Li0_2:
+    move.w  %d5,(%a0)+
+.Li1_2:
+    move.w  %d5,(%a2)+
+.Li2_2:
+    move.w  %d5,(%a3)+
+    bra     idx_sig
+.Li0_3:
+    move.w  %d5,(%a0)+
+.Li1_3:
+    move.w  %d5,(%a2)+
+.Li2_3:
+    move.w  %d5,(%a3)+
+.Li3_3:
+    move.w  %d5,(%a4)+
+    bra     idx_sig
+.Li0_4:
+    move.w  %d5,(%a0)+
+.Li1_4:
+    move.w  %d5,(%a2)+
+.Li2_4:
+    move.w  %d5,(%a3)+
+.Li3_4:
+    move.w  %d5,(%a4)+
+.Li4_4:
+    move.w  %d5,(%a5)+
+    bra     idx_sig
+.Li0_5:
+    move.w  %d5,(%a0)+
+.Li1_5:
+    move.w  %d5,(%a2)+
+.Li2_5:
+    move.w  %d5,(%a3)+
+.Li3_5:
+    move.w  %d5,(%a4)+
+.Li4_5:
+    move.w  %d5,(%a5)+
+.Li5_5:
+    move.w  %d5,(%a6)+
+    bra     idx_sig
+idx_sig:
+    dbf     %d3,7f
+    moveq   #7,%d3                          | cada 8 registros: ¿alguna franja casi llena?
+    cmpa.w  #IDX_BANDA+0*IDX_B+IDX_TOPE,%a0
+    bhs     8f
+    cmpa.w  #IDX_BANDA+1*IDX_B+IDX_TOPE,%a2
+    bhs     8f
+    cmpa.w  #IDX_BANDA+2*IDX_B+IDX_TOPE,%a3
+    bhs     8f
+    cmpa.w  #IDX_BANDA+3*IDX_B+IDX_TOPE,%a4
+    bhs     8f
+    cmpa.w  #IDX_BANDA+4*IDX_B+IDX_TOPE,%a5
+    bhs     8f
+    cmpa.w  #IDX_BANDA+5*IDX_B+IDX_TOPE,%a6
+    bhs     8f
+7:  movea.l 0x12(%a1),%a1
+    bra     idx_uno
+8:  move.w  #-1,IDX_N                       | grupo dentro de grupo, o no cabe
+    bra.s   15f
+9:  tst.w   %d6
+    beq.s   10f
+    move.l  IDX_GRUPO,IDX_CABCOLA
+10: move.l  %a1,IDX_CENT
+    move.l  0xE(%a1),IDX_COLA
+    clr.w   (%a0)
+    clr.w   (%a2)
+    clr.w   (%a3)
+    clr.w   (%a4)
+    clr.w   (%a5)
+    clr.w   (%a6)
+    move.w  #IDX_UMBRAL+1,IDX_N
+15: movem.l (%sp)+,%d0-%d3/%a0-%a6
+    movea.l IDX_CABEZA,%a1
+    rts
+
+| Apunta d5 en las franjas de los bits de d4 (lo gasta) si queda sitio.
+    .macro IDX_UNA reg, n
+    lsr.b   #1,%d4
+    bcc.s   .Lan\n
+    cmpa.w  #IDX_BANDA+\n*IDX_B+IDX_B-2,\reg
+    bhs.s   .Lan\n
+    move.w  %d5,(\reg)+
+.Lan\n:
+    .endm
+idx_anadir:
+    IDX_UNA %a0, 0
+    IDX_UNA %a2, 1
+    IDX_UNA %a3, 2
+    IDX_UNA %a4, 3
+    IDX_UNA %a5, 4
+    IDX_UNA %a6, 5
+    rts
+
+.ifdef DEPURAR
+| Lo que costaba el recorrido original desde a1 (se lo cobra el banco al juego). Ciclos por registro (movem.w 32):
+| fuera en la comparación i 98 + 12 i (+ 14 si es $B8), dentro y $B8 144, dentro 116 (hasta $3112), registro 0 18
+| (hasta $3126). El tst, el beq y el movem.w del primero los cobran el juego y el gancho.
+    .macro COBRA n, sigue
+    addi.w  #\n,%d7
+    .ifnb \sigue
+    bra.s   \sigue
+    .endif
+    .endm
+cobro_colision:
+    move.l  %a1,-(%sp)
+    moveq   #-48,%d7
+1:  cmp.w   0x36(%a1),%d0
     blt.s   5f
     cmp.w   0x3A(%a1),%d0
     bgt.s   6f
@@ -583,7 +1005,7 @@ eng_colision_c:
     blt.s   7f
     cmp.w   0x3C(%a1),%d1
     bgt.s   8f
-    cmpi.w  #0xB8,%d4
+    cmpi.w  #0xB8,(%a1)
     bne.s   4f
     COBRA   144
     bra.s   3f
@@ -591,31 +1013,20 @@ eng_colision_c:
 6:  COBRA   122, 2f
 7:  COBRA   134, 2f
 8:  COBRA   146
-2:  cmpi.w  #0xB8,%d4
+2:  cmpi.w  #0xB8,(%a1)
     bne.s   3f
     COBRA   14
     movea.l 0x5A(%a1),%a1
 3:  movea.l 0x12(%a1),%a1
-    move.w  (%a1),%d4
+    tst.w   (%a1)
     bne.s   1b
     COBRA   18
-.ifdef DEPURAR
-    move.w  %d7,0xA1FF08
-.endif
-    move.l  %a1,-(%sp)
-    movea.l %d5,%a1
-    movem.w 0x36(%a1),%d4-%d7
-    movea.l (%sp)+,%a1
-    jmp     0x3126
+    bra.s   9f
 4:  COBRA   116
-.ifdef DEPURAR
-    move.w  %d7,0xA1FF08
-.endif
-    movem.w 0x36(%a1),%d4-%d7
-    jmp     0x3112
-.else
-    movem.w 0x36(%a1),%d4-%d7
+9:  move.w  %d7,0xA1FF08
+    movea.l (%sp)+,%a1
     rts
+.endif
 .endif
 
 eng_bob_detras_c:

@@ -112,6 +112,10 @@ GANCHOS = [
     ("game", 0x362E, bytes.fromhex("41F8843C"), "eng_formaciones", 8),  # lea $43C.w,a0: las formaciones
     # bucle de un punto contra las cajas de la lista $B4C ($30DE): lo mismo sin el movem.w de cada registro
     ("game", 0x30F6, bytes.fromhex("4ca900f00036"), "eng_colision", 32),   # movem.w $36(a1),d4-d7
+    # ... y el índice por franjas con el que se evita recorrerla entera (enganches.s); no con --exacto
+    ("game", 0x35D4, bytes.fromhex("20788A88"), "eng_idx_no", 16),     # movea.l $A88.w,a0
+    ("game", 0x35E4, bytes.fromhex("20788AEA"), "eng_idx_si", 16),     # movea.l $AEA.w,a0
+    ("game", 0x95FC, bytes.fromhex("41F884FA"), "eng_idx_guarda", 8),  # lea $4FA.w,a0
     # pantallas fuera del juego (port/menu.c): lo que dibujan sus rutinas se lleva a planos y sprites
     ("game", 0x7EB6, bytes.fromhex("20788406"), "eng_menu_borrar", 16),      # movea.l $406.w,a0: borrar
     ("game", 0x6BD2, bytes.fromhex("41f90004c700"), "eng_menu_borrar_dos", 12),   # lea $4C700,a0: borrar las dos
@@ -649,7 +653,8 @@ def main():
     if not args.exacto and not args.depurar:
         enganchar = [ESTRELLAS_ENTERO if g[3] == "eng_estrellas" else g for g in enganchar]
     for mod, amiga, antes, tramp, coste in enganchar:
-        if args.exacto and (tramp in ("eng_ocio", "eng_sucesos", "eng_formaciones") or tramp.startswith("eng_dmacon")):
+        if args.exacto and (tramp in ("eng_ocio", "eng_sucesos", "eng_formaciones") or
+                            tramp.startswith("eng_idx") or tramp.startswith("eng_dmacon")):
             continue                        # sin sonido: con estos enganches el juego se separa del Amiga en el banco
         if antes is None:                   # bsr.w a la rutina BSR_DESTINO[tramp]: se comprueba el desplazamiento
             a = cons["rom_base"][mod] + amiga - 0x54E00
