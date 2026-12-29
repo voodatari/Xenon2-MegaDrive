@@ -49,7 +49,7 @@ ZONAS_JUEGO = [(0x200, 0x400, 16), (0x2034, 0x205E, 18), (0x212, 0x218, 18), (0x
                (0x2C5A, 0x2C92, 17), (0x3052, 0x30DE, 21), (0x200A, 0x2034, 21), (0x5550, 0x556C, 21), (0x683C, 0x6862, 29), (0x3286, 0x32AA, 29), (0x20C2, 0x22DA, 22)]
 ZONAS_CTRL = {
     0: ["eng_colision_c", "colision_lineal", "idx_hacer", "idx_anadir", "idx_bandas", "idx_uno", "idx_masc", "idx_salto", "idx_sig"], 2: ["eng_curva_c"], 18: ["eng_ocio_c"],
-    9: ["mapa_presentar", "tile_hueco", "tile_dinamico", "tile_subir", "mapa_fila_s"], 10: ["hueco_subir", "bob_hueco_lento", "dma_vram"], 11: ["sat_interpolar", "sat_copiar"],
+    9: ["mapa_presentar", "tile_hueco", "tile_dinamico", "tile_subir", "mapa_fila_s", "mapa_foto_s", "mapa_escribir_fila"], 10: ["hueco_subir", "bob_hueco_lento", "dma_vram"], 11: ["sat_interpolar", "sat_copiar"],
     12: ["escena_imagen", "estrellas_avanzar"],
     13: ["marcador_presentar", "escena_cada_imagen", "escena_paleta", "marcador_celda_s", "marcador_prueba", "marcador_cifra", "eng_marcador_energia_c", "barra_columnas",
          "int_imagen", "imagen_entrada", "imagen_tecla", "reloj_imagen", "imagen_vdp"],

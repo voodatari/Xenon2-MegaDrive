@@ -86,7 +86,8 @@ typedef struct {
 // ($3BCAC), que se guarda de otra forma (escena_copia_mapa); hasta que empieza el primer nivel, lo que dejan libre las
 // islas de los módulos de los niveles 1-5 (construir.py; solo vale con un nivel cargado: la tienda la ocupa).
 //  - foto del mapa: el juego cambia el mapa de trabajo (tiles animados) después de dibujarlo en $17D6 y antes del
-//    cambio de pantalla; para no ir un paso por delante, en $17D6 se copian las 13 filas visibles;
+//    cambio de pantalla; para no ir un paso por delante, en $17D6 se copian las filas visibles (13) que no son iguales
+//    a las que ya tiene el plano A (puesto); foto_cambia dice cuáles (bit 0 = la de arriba);
 //  - lista de sprites, cola de DMA del próximo vblank y pila del hilo del juego para preparar;
 //  - si cabe, una segunda lista de sprites al principio de bobs (se llena una mientras la interrupción usa la otra);
 //  - objetos de las dos escenas (la que se llena y la anterior).
@@ -97,6 +98,7 @@ typedef struct {
     uint16_t pila[PILA_PALABRAS];
     struct { int32_t vel, y; } estrella[ESTRELLAS];   // 16.16: líneas por imagen; y del sprite (128-319)
     int16_t estrella_v, estrella_desde;
+    uint16_t foto_cambia;
     uint16_t til_cola;                                 // palabras del mapa que aún caben en este vblank
     uint16_t puesto[16][20];                           // los tiles que tiene cada par de filas del plano A
     uint32_t dinamicos[16];                            // y cuáles son de la caché de patrones (bit 19 = el primero)
@@ -256,6 +258,11 @@ static void escena_reiniciar(Escena* e) {
 }
 
 static const uint16_t* mapa_fila(const Escena* e, uint16_t m);
+static uint16_t mapa_fila_en[16];               // fila del mapa que tiene cada par de filas del plano A (+1; 0 = nada)
+// Compara filas (0-13) del mapa con las que ya tiene el plano A desde su sitio (quedan hasta_vuelta sitios hasta el
+// primero) y copia en foto las distintas. Devuelve cuáles (objetos.s).
+uint16_t mapa_foto_s(const uint16_t* w, const uint16_t* puesto, uint16_t* foto, const uint16_t* fila_en, uint32_t m1,
+                     uint32_t hasta_vuelta, int32_t filas);
 void bob_apuntar(uint32_t gfx, int32_t x, int32_t y);
 uint8_t estrellas_hay;                          // $233A pintó estrellas en el paso (enganche de $2346)
 
@@ -275,21 +282,20 @@ void escena_empezar(void) {
     if (e->mapa) {
         uint16_t m0 = (uint16_t)(e->mapa_desp / 40);
         int16_t filas = m0 >= 300 ? 0 : (300 - m0 < FOTO_FILAS ? (int16_t)(300 - m0) : FOTO_FILAS);
-        const uint32_t* src = (const uint32_t*)(e->mapa + (uint32_t)(uint16_t)(m0 * 40));
-        uint32_t* dst = (uint32_t*)zona->foto;
-        for (int16_t i = (int16_t)(filas * 5); i > 0; --i) {
-            *dst++ = *src++;
-            *dst++ = *src++;
-        }
+        int slot = m0 & 15;
+        zona->foto_cambia = mapa_foto_s((const uint16_t*)(e->mapa + (uint32_t)(uint16_t)(m0 * 40)), zona->puesto[slot],
+                                        zona->foto, mapa_fila_en + slot, (uint16_t)(m0 + 1), 16 - slot, filas);
         e->foto = 1;
     }
 }
 
-// Las 20 palabras de la fila m del mapa tal como estaban al dibujar el paso (0 = fuera de la foto).
+// Las 20 palabras de la fila m del mapa tal como estaban al dibujar el paso (0 = fuera de la foto). Las que no han
+// cambiado son las de puesto (que solo se escribe al presentar el mapa, y cada fila en su sitio).
 static const uint16_t* mapa_fila(const Escena* e, uint16_t m) {
     if (!e->foto || !vale(e)) return (const uint16_t*)(e->mapa + (uint32_t)(uint16_t)(m * 40));
     uint16_t r = (uint16_t)(m - e->mapa_desp / 40);
-    return r < FOTO_FILAS ? zona->foto + r * 20 : 0;
+    if (r >= FOTO_FILAS) return 0;
+    return zona->foto_cambia & 1u << r ? zona->foto + r * 20 : zona->puesto[m & 15];
 }
 
 static void preparar(Escena* e);
@@ -397,7 +403,6 @@ static inline void vdp_soltar(uint16_t sr) { __asm__ volatile("move.w %0,%%sr" :
 const Nivel* nivel;
 static uint16_t tiles_celda;                    // primera celda de los tiles del mapa
 static uint8_t lejana_fila_en[32];              // fila de celdas de la imagen que tiene cada fila del plano B
-static uint16_t mapa_fila_en[16];               // fila del mapa que tiene cada par de filas del plano A (+1; 0 = nada)
 static uint16_t lejana_vs = 0xFFFF;             // línea de la imagen arriba (byte bajo, $FF = ninguna) y scroll del plano B
 
 // DMA de la ROM a la VRAM partiendo en los límites de 128 KB de la fuente.
@@ -638,8 +643,9 @@ static void mapa_marcar_dinamicas(const Escena* e) {
     uint32_t dir = CMD_VRAM_R(VRAM_PLANE_A);
     const uint16_t* puesto = zona->puesto[0];
     for (int16_t slot = 0; slot < 16; ++slot, puesto += 20, dir += 256ul << 16) {
-        uint32_t b = zona->dinamicos[slot] << 12;
+        uint32_t b = zona->dinamicos[slot];
         if (!b || !mapa_fila_en[slot]) continue;
+        b <<= 12;
         const uint16_t* w = mapa_fila(e, (uint16_t)(mapa_fila_en[slot] - 1));
         if (!w) { mapa_fila_en[slot] = 0; continue; }     // fila que ya no se ve: se reescribirá si vuelve
         const uint16_t* p = puesto;
@@ -654,13 +660,6 @@ static void mapa_marcar_dinamicas(const Escena* e) {
             if (VDP_DATA != ent[0]) { mapa_fila_en[slot] = 0; break; }
         }
     }
-}
-
-// ¿Las 20 palabras son las mismas? (el juego cambia el mapa de trabajo: tiles animados)
-static inline int fila_igual(const uint16_t* a, const uint16_t* b) {
-    int16_t n = 9;
-    __asm__("1:\tcmpm.l (%0)+,(%1)+\n\tdbne %2,1b" : "+a"(a), "+a"(b), "+d"(n) : : "cc", "memory");
-    return n < 0;
 }
 
 // Filas del plano A de la escena (con el VDP tomado).
@@ -679,13 +678,10 @@ __attribute__((noinline)) static void mapa_presentar(const Escena* e) {
     plano_a_vacio = 0;
     mapa_marcar_dinamicas(e);
     uint16_t m0 = (uint16_t)(e->mapa_desp / 40);
-    for (int r = 0; r < FOTO_FILAS; ++r) {
-        uint16_t m = (uint16_t)(m0 + r);
-        if (m >= 300) break;
-        const uint16_t* w = mapa_fila(e, m);
-        if (!w) break;
-        int slot = m & 15;
-        if (mapa_fila_en[slot] != m + 1 || !fila_igual(w, zona->puesto[slot])) mapa_escribir_fila(slot, w, m);
+    uint16_t cambia = e->foto && vale(e) ? zona->foto_cambia : 0xFFFF, m = m0;
+    for (int16_t r = 0; r < FOTO_FILAS && m < 300; ++r, ++m, cambia >>= 1) {
+        int16_t slot = m & 15;
+        if (cambia & 1 || mapa_fila_en[slot] != (uint16_t)(m + 1)) mapa_escribir_fila(slot, mapa_fila(e, m), m);
     }
 }
 

@@ -1118,6 +1118,43 @@ sat_copiar:
     dbf     %d0,1b
     rts
 
+| uint16_t mapa_foto_s(w, puesto, foto, fila_en, m1, hasta_vuelta, filas): escena.c
+    .globl  mapa_foto_s
+mapa_foto_s:
+    movem.l %d2-%d5/%a2-%a4,-(%sp)
+    movem.l 32(%sp),%a0-%a3             | a0 = fila del mapa, a1 = la del plano, a2 = copia, a3 = qué fila es la del plano
+    movem.l 48(%sp),%d1-%d3             | d1 = fila + 1, d2 = sitios hasta la vuelta, d3 = filas que quedan
+    moveq   #0,%d0
+    moveq   #1,%d4                      | bit de la fila
+    bra     7f
+1:  movea.l %a0,%a4
+    cmp.w   (%a3)+,%d1
+    bne.s   3f
+.rept 10
+    cmpm.l  (%a0)+,(%a1)+
+    bne.s   2f
+.endr
+    lea     40(%a2),%a2
+    bra.s   5f
+2:  move.l  %a4,%d5                     | distinta: al principio de las dos
+    sub.l   %a0,%d5
+    adda.l  %d5,%a1
+3:  lea     40(%a1),%a1
+.rept 10
+    move.l  (%a4)+,(%a2)+
+.endr
+    movea.l %a4,%a0
+    or.w    %d4,%d0
+5:  subq.w  #1,%d2
+    bne.s   6f
+    lea     -16*40(%a1),%a1
+    lea     -16*2(%a3),%a3
+6:  addq.w  #1,%d1
+    add.w   %d4,%d4
+7:  dbf     %d3,1b
+    movem.l (%sp)+,%d2-%d5/%a2-%a4
+    rts
+
 | Una celda del marcador (escena.c, marcador_celda): los 4 planos de sus 8 filas (m, saltos de 40 y 160 bytes) a un
 | patrón de 4 bits por píxel en la VRAM (MARCADOR_CELDA + c). Línea de paleta: la primera (la que tenía, luego 1-3) cuyo
 | índice cambiado (trio[k-1]) no sale en la celda; sus píxeles de color 0 pasan a ese índice. Si la línea cambia (o
