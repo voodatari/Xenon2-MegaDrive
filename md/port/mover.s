@@ -13,18 +13,11 @@
 | Gráfico (g): caja en g-8 (x, y, ancho, alto), anclaje en g+0 (x, y).
 
     .include "juego.inc"
+    .include "cobro.inc"
 
 .ifndef EXACTO
     .section .text.juego,"ax"         | (sin trampolín: solo lo llama el código del juego)
-    .globl  eng_listas_c, eng_mover_c, eng_caja_c, mover_fin
-
-| En la ROM de depuración el banco cobra al juego lo que costaba el original (medir.py no cuenta las zonas cobro_*).
-.macro COBRO n
-.ifdef DEPURAR
-cobro_\@:   move.w  #\n,0xA1FF08
-sigue_\@:
-.endif
-.endm
+    .globl  eng_listas_c, eng_mover_c, eng_caja_c, mover_fin, eng_cuenta_c, eng_nave_c, eng_nave_caja_c, eng_sucesos_mov
 
 | Un paso pequeño: d2 += seno << 16 + coseno del índice d3 (mov_tabla en a2) y el ángulo avanza (d1.b : d4.w en d3.b : d0.w)
 .macro PASO
@@ -292,4 +285,236 @@ eng_caja_c:
     movem.l (%sp)+,%d0-%d1/%a1
     rts
 mover_fin:
+
+| ---- otros bucles del juego, sin llamar a una rutina por objeto ------------------------------------------------
+| $683C: cuántos enemigos hay en la lista $B4C (d1 -> $4E2), sin contar los tipos 80 y 84. De un grupo (+$34 distinto de
+| 0, miembros con +$56 = su primero) se cuenta el primero ($3286 da el siguiente que no es de su grupo).
+eng_cuenta_c:
+.ifdef DEPURAR
+    bsr     cobro_cuenta
+.endif
+    movea.l SOMBRA+0xB4C,%a1
+    moveq   #0,%d1
+    moveq   #80,%d3
+    moveq   #84,%d4
+1:  move.w  (%a1),%d2
+    beq.s   9f
+2:  cmp.w   %d3,%d2
+    beq.s   3f
+    cmp.w   %d4,%d2
+    beq.s   3f
+    addq.w  #1,%d1
+3:  tst.b   0x34(%a1)
+    bne.s   4f
+    movea.l 0x12(%a1),%a1
+    move.w  (%a1),%d2
+    bne.s   2b
+9:  move.w  %d1,SOMBRA+0x4E2
+    rts
+4:  jsr     0x3286                      | (el banco lo cobra solo)
+    movea.l %a2,%a1
+    bra.s   1b
+.ifdef DEPURAR
+cobro_cuenta:                           | sin el principio (el gancho) ni $3286 en los grupos
+    movem.l %d2/%d7/%a1-%a2,-(%sp)
+    movea.l SOMBRA+0xB4C,%a1
+    moveq   #46,%d7
+1:  move.w  (%a1),%d2
+    beq.s   9f
+    addi.w  #138,%d7
+    cmpi.w  #80,%d2
+    bne.s   2f
+    subi.w  #18,%d7
+2:  cmpi.w  #84,%d2
+    bne.s   3f
+    subq.w  #2,%d7
+3:  movea.l 0x12(%a1),%a2
+    tst.b   0x34(%a1)
+    beq.s   5f
+    subi.w  #54,%d7
+    movea.l 0x56(%a1),%a2
+4:  movea.l 0x12(%a2),%a2
+    tst.w   (%a2)
+    beq.s   5f
+    tst.b   0x34(%a2)
+    beq.s   5f
+    cmpa.l  0x56(%a2),%a1
+    beq.s   4b
+5:  movea.l %a2,%a1
+    bra.s   1b
+9:  move.w  %d7,0xA1FF08
+    movem.l (%sp)+,%d2/%d7/%a1-%a2
+    rts
+sigue_cuenta:
+.endif
+
+| $306E: el primer objeto de la lista a1 cuya caja toca la de d0-d3 (x1 y1 x2 y2); si se ha llegado al final, Z = 1. Los
+| grupos (tipo $B8) llevan la caja de todos: si no la toca, se sigue detrás de su último (+$5A).
+eng_nave_c:
+.ifdef DEPURAR
+    bsr     cobro_nave
+.endif
+1:  move.w  (%a1),%d4
+    beq.s   9f
+2:  cmp.w   0x3A(%a1),%d0
+    bgt.s   3f
+    cmp.w   0x36(%a1),%d2
+    blt.s   3f
+    cmp.w   0x3C(%a1),%d1
+    bgt.s   3f
+    cmp.w   0x38(%a1),%d3
+    bge.s   5f
+3:  cmpi.w  #0xB8,%d4
+    beq.s   6f
+4:  movea.l 0x12(%a1),%a1
+    move.w  (%a1),%d4
+    bne.s   2b
+9:  rts
+5:  cmpi.w  #0xB8,%d4                   | la toca: si es un grupo, se mira a sus miembros
+    beq.s   4b
+    movem.w 0x36(%a1),%d4-%d7
+    cmpi.w  #0xB8,(%a1)                 | (Z = 0)
+    rts
+6:  movea.l 0x5A(%a1),%a1
+    bra.s   4b
+.ifdef DEPURAR
+cobro_nave:                             | (el tst.w del principio lo cobra el gancho)
+    movem.l %d4-%d7/%a1,-(%sp)
+    moveq   #0,%d7
+1:  tst.w   (%a1)
+    beq.s   9f
+    addi.w  #8+8+32+18+36+14,%d7
+    cmp.w   0x3A(%a1),%d0
+    bgt.s   3f
+    addi.w  #12,%d7
+    cmp.w   0x36(%a1),%d2
+    blt.s   3f
+    addi.w  #12,%d7
+    cmp.w   0x3C(%a1),%d1
+    bgt.s   3f
+    addi.w  #12,%d7
+    cmp.w   0x38(%a1),%d3
+    blt.s   3f
+    subq.w  #2,%d7
+    cmpi.w  #0xB8,(%a1)
+    beq.s   2f
+    addi.w  #10+12+8+16,%d7
+    bra.s   8f
+2:  addi.w  #10+12+10+16+10,%d7
+    movea.l 0x12(%a1),%a1
+    bra.s   1b
+3:  addi.w  #8+12+10+16+10,%d7
+    cmpi.w  #0xB8,(%a1)
+    bne.s   4f
+    addi.w  #14,%d7
+    movea.l 0x5A(%a1),%a1
+4:  movea.l 0x12(%a1),%a1
+    bra.s   1b
+9:  addi.w  #34,%d7
+8:  subq.w  #8,%d7
+    move.w  %d7,0xA1FF08
+    movem.l (%sp)+,%d4-%d7/%a1
+    rts
+sigue_nave:
+.endif
+
+| $5550: si la caja del objeto a0 toca la de la nave, Z = 0 (con las dos cajas en d0-d7, como el original).
+eng_nave_caja_c:
+    tst.w   SOMBRA+0x430
+    bne.s   9f
+    move.w  0x36(%a0),%d0
+    cmp.w   NAVE_CAJA+4,%d0
+    bgt.s   1f
+    move.w  0x3A(%a0),%d2
+    cmp.w   NAVE_CAJA,%d2
+    blt.s   2f
+    move.w  0x38(%a0),%d1
+    cmp.w   NAVE_CAJA+6,%d1
+    bgt.s   3f
+    move.w  0x3C(%a0),%d3
+    cmp.w   NAVE_CAJA+2,%d3
+    blt.s   4f
+    movem.w NAVE_CAJA,%d4-%d7
+    COBRO   86+48+36
+    andi    #0xFB,%ccr
+    rts
+1:  COBRO   86+14+36
+    bra.s   8f
+2:  COBRO   86+26+36
+    bra.s   8f
+3:  COBRO   86+38+36
+    bra.s   8f
+4:  COBRO   86+50+36
+8:  moveq   #0,%d4
+    rts
+9:  COBRO   10+4+16
+    moveq   #0,%d4
+    rts
+
+| $3554 cuando el scroll se ha movido (desde eng_sucesos_c, con la vuelta a quien llamó a $3554 en la pila): las dos
+| tablas de sucesos (14 bytes: y, dato...; y < 0 al final), los que están entre el scroll de la última vez (d0) y el de
+| ahora (d1): d1 <= y < d0. d0 y d1 no pueden ser negativos (el final de la tabla se reconoce al no ser y >= d0).
+.macro SUCESOS vez, rutina
+.ifdef DEPURAR
+    bsr     cobro_sucesos_mov
+.endif
+    bra.s   2f
+1:  lea     14(%a1),%a1
+2:  cmp.w   (%a1),%d0
+    ble.s   1b
+    move.w  (%a1),%d2
+    bmi.s   3f
+    cmp.w   %d2,%d1
+    bgt.s   1b
+    move.w  2(%a1),%d0
+    move.l  %a1,-(%sp)
+    jsr     \rutina
+    movea.l (%sp)+,%a1
+    move.w  \vez,%d0
+    move.w  SOMBRA+0xCD0,%d1
+.ifdef DEPURAR
+    lea     14(%a1),%a1
+    COBRO   54
+    bsr     cobro_sucesos_mov
+    lea     -14(%a1),%a1
+.endif
+    bra.s   1b
+3:  cmp.w   %d0,%d1
+    bge.s   9f
+    move.w  %d1,\vez
+.endm
+eng_sucesos_mov:
+    COBRO   24
+    movea.l CABECERA_RAM+0x38,%a1
+    SUCESOS SOMBRA+0xCD2, SUCESO_1
+    COBRO   68
+    movea.l SUCESOS_2,%a1
+    move.w  SOMBRA+0xCD4,%d0
+    move.w  SOMBRA+0xCD0,%d1
+    SUCESOS SOMBRA+0xCD4, SUCESO_2
+9:  COBRO   40
+    rts
+.ifdef DEPURAR
+| Lo que tardaba el original desde a1 hasta el siguiente suceso o el final de la tabla. Por tramos, para que las
+| interrupciones caigan donde caían: el scroll ($CD0) cambia en la VBL y se vuelve a leer tras cada suceso.
+cobro_sucesos_mov:
+    movem.l %d2/%d7/%a1,-(%sp)
+    moveq   #0,%d7
+1:  move.w  (%a1),%d2
+    bmi.s   8f
+    addi.w  #48,%d7
+    cmp.w   %d2,%d0
+    ble.s   2f
+    addi.w  #12,%d7
+    cmp.w   %d2,%d1
+    ble.s   3f
+2:  lea     14(%a1),%a1
+    bra.s   1b
+3:  addi.w  #84-60-18,%d7
+8:  addi.w  #18,%d7
+    move.w  %d7,0xA1FF08
+    movem.l (%sp)+,%d2/%d7/%a1
+    rts
+sigue_sucesos:
+.endif
 .endif

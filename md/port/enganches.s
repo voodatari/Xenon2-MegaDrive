@@ -7,6 +7,7 @@
 | Los trampolines están en $200-$3FF (alcanzables con direcciones cortas); el código, en la ROM del controlador.
 
     .include "juego.inc"
+    .include "cobro.inc"
 
     .section .text.enganches,"ax"
     .globl  eng_marco, eng_cambio, eng_panel
@@ -82,7 +83,17 @@ eng_sucesos_c:
 .endif
     addq.l  #4,%sp                      | sin la vuelta a $355A: a quien llamó a $3554
     rts
-1:  movea.l CABECERA_RAM+0x38,%a1       | lo que se quitó (movea.l [$54E38],a1)
+1:
+.ifndef EXACTO
+    tst.w   %d0
+    bmi.s   2f
+    tst.w   %d1
+    bmi.s   2f
+    addq.l  #4,%sp
+    jmp     eng_sucesos_mov             | (mover.s)
+2:
+.endif
+    movea.l CABECERA_RAM+0x38,%a1       | lo que se quitó (movea.l [$54E38],a1)
     rts
 
 .ifdef DEPURAR
@@ -1246,11 +1257,21 @@ eng_marcador_energia_c:                 | $16C6, si hay que dibujar la barra (39
     andi.w  #0x7F,%d1
     cmpi.w  #39,%d1
     bhi.s   5f                          | $7F o $FF: no se sabe lo que hay
-    cmp.w   %d1,%d0
+    move.w  %d0,-(%sp)
+    cmp.w   %d1,%d0                     | N = 1: se apagan
+    scs     %d4
     bcc.s   3f
     exg     %d0,%d1
 3:  subq.w  #1,%d0                      | de d1 a d0
+.ifndef EXACTO
+    bsr     barra_columnas              | se dibujan aquí, y la rutina no hace falta
+    move.w  (%sp)+,%d4
+    addq.l  #4,%sp
     bra.s   6f
+.else
+    addq.l  #2,%sp
+    bra.s   6f
+.endif
 5:  moveq   #0,%d1
     moveq   #38,%d0
 6:  add.w   %d3,%d1
@@ -1263,7 +1284,71 @@ eng_marcador_energia_c:                 | $16C6, si hay que dibujar la barra (39
     cmp.w   %d0,%d1
     bls.s   4b
     or.l    %d4,marcador_celdas
+    rts
+.ifdef EXACTO
 7:  rts
+.else
+7:  move.w  %d0,%d4
+    bsr     barra_cobro
+    addq.l  #4,%sp                      | ya está dibujada: a quien llamó a $16BE
+    rts
+| Las columnas d1-d0 de la barra (desde el píxel d3), encendidas (d4 = 0) o apagadas ($FF), en el búfer del marcador, y lo
+| que costaba la rutina entera con (2)(sp) + 4 píxeles encendidos. Conserva d0, d1 y d3.
+barra_columnas:
+    movem.l %d0-%d3,-(%sp)
+    add.w   %d3,%d1
+    add.w   %d3,%d0
+    sub.w   %d1,%d0                     | columnas - 1
+    move.w  %d1,%d2
+    lsr.w   #4,%d2
+    add.w   %d2,%d2
+    lea     BARRA_RAM-10,%a0            | (la del jugador 1 empieza en la columna de 16 píxeles 5)
+    adda.w  %d2,%a0
+    not.w   %d1
+    andi.w  #15,%d1
+    moveq   #0,%d2
+    bset    %d1,%d2
+1:  move.w  %d2,%d3
+    not.w   %d3
+    tst.b   %d4
+    bne.s   3f
+    .irp y, 0, 160, 320
+    and.w   %d3,\y(%a0)
+    or.w    %d2,\y+40(%a0)
+    or.w    %d2,\y+80(%a0)
+    or.w    %d2,\y+120(%a0)
+    .endr
+    bra.s   4f
+3:  .irp y, 0, 160, 320
+    and.w   %d3,\y(%a0)
+    and.w   %d3,\y+40(%a0)
+    and.w   %d3,\y+80(%a0)
+    and.w   %d3,\y+120(%a0)
+    .endr
+4:  ror.w   #1,%d2
+    bcc.s   5f
+    addq.l  #2,%a0
+5:  dbf     %d0,1b
+    movem.l (%sp)+,%d0-%d3
+    move.w  4(%sp),%d4
+barra_cobro:                            | d4 = píxeles encendidos
+.ifdef DEPURAR
+cobro_barra:
+    move.l  %d4,-(%sp)
+    mulu.w  #12,%d4
+    addi.w  #21980+88,%d4
+    cmpi.w  #39,SOMBRA+0xCC6
+    ble.s   1f
+    addq.w  #2,%d4
+1:  tst.w   SOMBRA+0x428
+    beq.s   2f
+    addi.w  #30,%d4
+2:  move.w  %d4,0xA1FF08
+    move.l  (%sp)+,%d4
+sigue_barra:
+.endif
+    rts
+.endif
 eng_marcador_iconos_c:                  | $176E: columna 17 o 22
     tst.w   SOMBRA+0x428
     bne.s   1f

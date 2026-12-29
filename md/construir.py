@@ -112,6 +112,10 @@ GANCHOS = [
     ("game", 0x3656, bytes.fromhex("4A50670E2F280012"), "eng_listas", 18),
     ("game", 0x9734, bytes.fromhex("610A0C5000046600"), "eng_mover", 18),
     ("game", 0x34EA, bytes.fromhex("48E7F04022680016"), "eng_caja", 48),
+    # movea.l $B4C.w,a1; moveq #0,d1 / tst.w (a1); beq; movem.w $36(a1),d4-d7 / tst.w $430.w; bne; movem.w $36(a0),d0-d3
+    ("game", 0x683C, bytes.fromhex("22788B4C7200"), "eng_cuenta", 20),
+    ("game", 0x306E, bytes.fromhex("4A5167224CA900F0"), "eng_nave", 8),
+    ("game", 0x5550, bytes.fromhex("4A78843066124CA8"), "eng_nave_caja", 12),
     # trabajo del juego hecho de otra forma con el mismo resultado (enganches.s, md/PLAN-FLUIDEZ.md); no con --exacto
     ("game", 0x3554, ("2279", "CAB", 0x38), "eng_sucesos", 20),      # movea.l [$54E38],a1: las tablas de sucesos
     ("game", 0x362E, bytes.fromhex("41F8843C"), "eng_formaciones", 8),  # lea $43C.w,a0: las formaciones
@@ -202,7 +206,7 @@ COSTE_ESPERA_PAULA = 5142
 #   (la partida sigue a la del Amiga); medir.py descuenta su zona (ajustes.txt).
 SIN_MUSICA_AMIGA = ("game", 0x1A15C, bytes.fromhex("67F0"), bytes.fromhex("60F0"))
 ZONA_MUSICA_AMIGA = 25          # la zona de medir.py
-SALTOS = {"eng_listas", "eng_mover", "eng_caja", "eng_musica_ini", "eng_musica_fin", "eng_inercia", "eng_tienda_orden", "eng_tienda_callar"}
+SALTOS = {"eng_listas", "eng_mover", "eng_caja", "eng_cuenta", "eng_nave", "eng_nave_caja", "eng_musica_ini", "eng_musica_fin", "eng_inercia", "eng_tienda_orden", "eng_tienda_callar"}
 ZIG = ROOT.parent / "deps" / "zig" / "zig.exe"
 
 ENV = dict(os.environ)
@@ -420,6 +424,8 @@ def main():
     ap.add_argument("--sin-sonido", action="store_true", help="sin mezclar el sonido (para medir lo que cuesta)")
     ap.add_argument("--sin-intro", action="store_true",
                     help="sin la intro del disco 1 aunque esté assets/intro.bin (el banco de pruebas arranca en el juego)")
+    ap.add_argument("--sin-gancho", default="", help="enganches que no se ponen, separados por comas (para buscar cuál "
+                    "cambia la partida: esa rutina la hace el juego)")
     ap.add_argument("--contador", action="store_true",
                     help="contador de imágenes perdidas bajo el marcador (total y peor paso)")
     ap.add_argument("--mp3", help="música grabada: el MP3 de la canción (01-Megablast.mp3 de la carpeta music del "
@@ -476,6 +482,10 @@ def main():
             if desde <= a < hasta:
                 return dest + a - desde
         return a
+    # mover.s y la barra de energía (enganches.s): operandos de instrucciones del juego (ya reubicados)
+    operando = lambda a: int.from_bytes(juego[a:a + 4], "big") & 0xFFFFFF
+    consts.update({"SUCESO_1": operando(0x3576), "SUCESOS_2": operando(0x3594), "SUCESO_2": operando(0x35B4),
+                   "NAVE_CAJA": operando(0x5560), "BARRA_RAM": operando(0x16D8)})
     # efectos.c: el registro de efectos de AUD0 ($1B6D0, 36 bytes por canal), la variable con la rutina de órdenes de
     # sonido de la VBL ($2094) y la del juego ($19FD6, que es código: se ejecuta en la ROM en su dirección, sin
     # traducir; la tienda pone la suya)
@@ -705,12 +715,12 @@ def main():
     if intro_arreglos is not None:
         intro.aplicar(rom, sym["intro_codigo"], intro_arreglos, sym, cons["sombra"], cons["hw"])
     ganchos = []
-    enganchar = GANCHOS + (MUSICA_GANCHOS if musica else [])
+    enganchar = [g for g in GANCHOS + (MUSICA_GANCHOS if musica else []) if g[3] not in args.sin_gancho.split(",")]
     if not args.exacto and not args.depurar:
         enganchar = [ESTRELLAS_ENTERO if g[3] == "eng_estrellas" else g for g in enganchar]
     for mod, amiga, antes, tramp, coste in enganchar:
         if args.exacto and (tramp in ("eng_ocio", "eng_dibujo", "eng_sucesos", "eng_formaciones", "eng_listas",
-                                      "eng_mover", "eng_caja") or
+                                      "eng_mover", "eng_caja", "eng_cuenta", "eng_nave", "eng_nave_caja") or
                             tramp.startswith("eng_idx") or tramp.startswith("eng_dmacon")):
             continue                        # sin sonido: con estos enganches el juego se separa del Amiga en el banco
         if antes is None:                   # bsr.w a la rutina BSR_DESTINO[tramp]: se comprueba el desplazamiento
