@@ -54,7 +54,8 @@ static void poner_tecla(uint8_t codigo, int suelta) {
 }
 
 // Mando -> joystick del puerto 2 del Amiga (JOY1DAT en cuadratura) y botón en el bit 7 del puerto A de la CIA-A.
-// Botones extra -> teclas: START = P (pausa), A = ESPACIO, C = ESC.
+// Botones extra -> teclas: START = P (pausa), A = ESPACIO. El ESC del Amiga (abandonar y volver al menú) no está en
+// el mando: se pulsaba sin querer.
 int imagen_entrada(void) {
     vbl_esta = 0;
     if (opciones[1] && VAR32(0xC9A) != DINERO_MAX) VAR32(0xC9A) = DINERO_MAX;
@@ -69,9 +70,9 @@ int imagen_entrada(void) {
     if (l ^ u) j |= 0x0100;
     HW16(JOY1DAT) = j;
     CIAA(CIA_PRA) = (uint8_t)(0x7E | ((mando & PAD_B) ? 0 : 0x80));
-    static const uint8_t bot[3] = {PAD_S, PAD_A, PAD_C};
-    static const uint8_t cod[3] = {0x19, 0x40, 0x45};
-    for (int i = 0; i < 3; ++i) {
+    static const uint8_t bot[2] = {PAD_S, PAD_A};
+    static const uint8_t cod[2] = {0x19, 0x40};
+    for (int i = 0; i < 2; ++i) {
         uint8_t cambio = (uint8_t)(mando ^ mando_antes);
         if (cambio & bot[i]) poner_tecla(cod[i], !(mando & bot[i]));
     }
