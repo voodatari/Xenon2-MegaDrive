@@ -1,0 +1,14 @@
+Programs and code by others in the ROM builder package:
+
+- SDL 3.4 (zlib licence): SDL3.dll. https://libsdl.org
+- Python 3.14 embeddable package (PSF licence): the python folder, with its licence inside. https://www.python.org
+- GCC 13.2 and binutils for m68k-elf (GPL-3.0; libgcc with the runtime library exception), as distributed by
+  SGDK 2.11: the m68k folder. Sources: https://gcc.gnu.org, https://www.gnu.org/software/binutils and
+  https://github.com/Stephane-D/SGDK
+- sjasm (Sjoerd Mastijn), also from SGDK.
+- minimp3 (CC0): inside mp3_dac.exe.
+- puff, from zlib (zlib licence): inside x2md-builder.exe.
+- 2D drawing library, stb_truetype (public domain / MIT) and the Noto Sans fonts (SIL Open Font License 1.1):
+  inside x2md-builder.exe. See ui2d.txt.
+- Disk importer and recompiler from Xenon 2 Megablast: Enhanced Recomp (GPL-3.0-or-later), based on xenon2-recomp by
+  RetroRejuvenation and contributors.
