@@ -534,6 +534,7 @@ static int consola_boot_done, boot_spill;
 static const char* vram_dump;   // --volcar-vram: VRAM, CRAM, VSRAM y registros del VDP al terminar
 static FILE* tr_f;              // --traza-ram: un trozo de la RAM de la consola en cada imagen
 static uint32_t tr_de, tr_n;
+static int tr_cuando = -1, tr_ultimo = -1;
 static const char* ram_dump;    // --volcar-ram: los 64 KB de RAM de la consola ($FF0000-$FFFFFF) al terminar
 static int md_cyc_line = 488;   // --ciclos N: otros ciclos por línea (454 = los del Amiga, para comparar la lógica)
 static uint32_t drv_lo = 0x160000;   // código del controlador: sus lecturas no se comprueban (copias iniciales, cargas)
@@ -1375,6 +1376,8 @@ int main(int argc, char** argv) {
                 tr_de = de; tr_n = n; tr_f = fopen(argv[i] + k, "wb");
             }
         }
+        else if (!strcmp(argv[i], "--traza-cuando") && i + 1 < argc)   // --traza-ram: solo si esta palabra cambia
+            tr_cuando = (int)strtoul(argv[++i], NULL, 16);
         else if (!strcmp(argv[i], "--cobrar-drv")) cobrar_drv = 1;
         else if (!strcmp(argv[i], "--perfil-juego")) perfil_juego = 1;
         else if (!strcmp(argv[i], "--partes") && i + 2 < argc) {
@@ -1547,7 +1550,17 @@ int main(int argc, char** argv) {
             if (vol_frame[i] == f) dump_view(vol_file[i]);
         for (int i = 0; i < ncap; ++i)
             if (cap_frame[i] == f) { if (consola) vdp_capture_ppm(cap_file[i]); else capture_ppm(cap_file[i]); }
-        if (tr_f) fwrite(mem + 0xFF0000 + tr_de, 1, tr_n, tr_f);
+        if (tr_f) {
+            if (tr_cuando < 0) fwrite(mem + 0xFF0000 + tr_de, 1, tr_n, tr_f);
+            else {                                  // con el número de imagen delante
+                int v = mem[0xFF0000 + tr_cuando] << 8 | mem[0xFF0001 + tr_cuando];
+                if (v != tr_ultimo) {
+                    tr_ultimo = v;
+                    fwrite(&f, 4, 1, tr_f);
+                    fwrite(mem + 0xFF0000 + tr_de, 1, tr_n, tr_f);
+                }
+            }
+        }
         if (cap_every && f > 0 && f % cap_every == 0) {
             char path[1100];
             snprintf(path, sizeof path, "%s_%05u.ppm", cap_prefix, f);
