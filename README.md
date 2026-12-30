@@ -79,7 +79,6 @@ screen some steps of this port arrive late (see the limits below).
 
 - With many objects on screen (about 120 or more) some steps of the game arrive late.
 - Two players take turns, as on the Amiga; this has been checked on the test bench only, not in an emulator.
-- The messages of the conversion scripts in `builder.log` are in Spanish.
 
 ## Building from source
 
@@ -98,7 +97,7 @@ The ROM is `out/md/x2md.bin`.
 
 ## Repository
 
-The working notes are in Spanish.
+The documentation and the messages are in English; the comments in the source code are in Spanish.
 
 | Folder | What is in it |
 |---|---|

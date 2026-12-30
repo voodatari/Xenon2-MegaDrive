@@ -1,4 +1,4 @@
-Xenon 2 Megablast for Mega Drive - ROM builder (preview 0.1)
+Xenon 2 Megablast for Mega Drive - ROM builder (preview 0.2)
 ============================================================
 
 This program makes the ROM on your PC from YOUR copy of the game. It contains nothing from the game and no music.
@@ -29,8 +29,7 @@ The ROM
 
 If something fails
 ------------------
-builder.log, in the program folder, has everything that happened. The messages of the conversion scripts are in
-Spanish.
+builder.log, in the program folder, has everything that happened.
 
 From the command line
 ---------------------
