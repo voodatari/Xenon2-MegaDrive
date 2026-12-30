@@ -21,8 +21,8 @@ datos/
 generated/
 out/
 build/
-medicion/salida/
+measurements/output/
 __pycache__/
 # Lo que sí va: la captura de la ventana del constructor (sin nada del juego) y los mapas de accesos (solo direcciones)
 !docs/images/builder.png
-!herramientas/constructor/accesos.zip
+!tools/builder/accesses.zip

@@ -1,0 +1,218 @@
+# Gráficos que dibuja la tienda (módulo 6) en las partidas shop, shop5, ending y boss1: dirección del Amiga y
+# "objeto" si se pinta en una casilla sobre su fondo ($56A86). Solo direcciones (ver shop.py).
+0110FA  objeto
+0111A0  objeto
+011246  objeto
+0112EC  objeto
+011392  objeto
+011438  objeto
+0114DE  objeto
+011584  objeto
+01162A  objeto
+0116D0  objeto
+011776  objeto
+01181C  objeto
+0118C2  objeto
+011968  objeto
+011A0E  objeto
+011AB4  objeto
+011B5A  objeto
+011C00  objeto
+011CA6  objeto
+011D4C  objeto
+011DF2  objeto
+011E98  objeto
+011F3E  objeto
+011FE4  objeto
+01208A  objeto
+012130  objeto
+0121D6  objeto
+01227C  objeto
+012322  objeto
+0123C8  objeto
+01246E  objeto
+012514  objeto
+0125BA  objeto
+012660  objeto
+012706  objeto
+0127AC  objeto
+012F36  objeto
+012FD2  objeto
+013078  objeto
+01311E  objeto
+013188  objeto
+0131F2  objeto
+013778  objeto
+01381E  objeto
+0138CE  objeto
+01397E  objeto
+013A2E  objeto
+013ADE  objeto
+013EFE  objeto
+013FAE  objeto
+01405E  objeto
+01410E  objeto
+0141BE  objeto
+01514E  objeto
+0151FE  objeto
+0152AE  objeto
+01535E  objeto
+01540E  objeto
+0154DE  objeto
+015584  objeto
+01562A  objeto
+0156D0  objeto
+015776  objeto
+015826  objeto
+0158D6  objeto
+015986  objeto
+015A36  objeto
+015AE6  objeto
+015B96  objeto
+015C46  objeto
+015CF6  objeto
+015DA6  objeto
+015E4C  objeto
+015EFC  objeto
+015F98  objeto
+016034  objeto
+0160BC  objeto
+016144  objeto
+0161D6  objeto
+0162F6  objeto
+0163A6  objeto
+0171D6  objeto
+017286  objeto
+017336  objeto
+0173B4  objeto
+017446  objeto
+0174EC  objeto
+01759C  objeto
+01764C  objeto
+0176FC  objeto
+017784  objeto
+01780C  objeto
+017894  objeto
+017944  objeto
+0179F4  objeto
+017AA4  objeto
+017B54  objeto
+017C04  objeto
+017F4C  objeto
+017FFC  objeto
+0180AC  objeto
+01813E  objeto
+0181DA  objeto
+0182DC  objeto
+01838C  objeto
+018400  objeto
+01847E  objeto
+018506  objeto
+018598  objeto
+018634  objeto
+018CFC  objeto
+018DAC  objeto
+018E5C  objeto
+018F0C  objeto
+0192BA  objeto
+05721C 
+05731C 
+0573CC 
+0574CC 
+0575CC 
+05767C 
+05777C 
+0577E6 
+057850 
+0578BA 
+057924 
+057DA4  objeto
+057E68 
+057EE6 
+057F64 
+057FE2 
+058060 
+0580DE 
+05815C 
+0581DA 
+058258 
+0582B8 
+058318 
+058378 
+0583D8 
+058438 
+058498 
+0584F8 
+058558 
+0585EA 
+05867C 
+05870E 
+0587A0 
+058832 
+0588C4 
+058924 
+058984 
+0589E4 
+058A44 
+058AE0 
+058B7C 
+058C18 
+058CB4 
+058D50 
+058DEC 
+058E9C 
+058F4C 
+058FFC 
+0590AC 
+05915C 
+05920C 
+059276 
+0592E0 
+05934A 
+0593B4 
+05941E 
+059488  objeto
+059538  objeto
+0595E8  objeto
+059698  objeto
+059748  objeto
+0597F8  objeto
+0598A8  objeto
+059958  objeto
+059A08  objeto
+059AB8  objeto
+059B68  objeto
+059C18  objeto
+059CC8  objeto
+059D78  objeto
+059E28  objeto
+059ED8  objeto
+059F88 
+05A1C8 
+05A3CC 
+05A594 
+05A720 
+05A870 
+05A984 
+05AA5C 
+05AAF8 
+05AB58 
+05AFD8 
+05B218 
+05B458 
+05B698 
+05B8D8 
+05B97E 
+05BA24 
+05BB60 
+05BDBC 
+05C0E4 
+05C0EC 
+05C194 
+05C244 
+05C28C  objeto
+05C350  objeto
+05C414  objeto
+05C4D8  objeto
+05C82C 
+05CABC 

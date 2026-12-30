@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
    Controlador de Xenon 2 para la Mega Drive. Vectores, cabecera y trampolines de los enganches en $000-$3FF (antes del
    código del juego, que empieza en $400); el resto del controlador en CONTROLADOR_ROM; su RAM entre RAM_LO y RAM_HI (lo que deja
-   libre el reubicador). construir.py pasa esos símbolos con --defsym. */
+   libre el reubicador). build_rom.py pasa esos símbolos con --defsym. */
 OUTPUT_ARCH(m68k)
 ENTRY(_start)
 

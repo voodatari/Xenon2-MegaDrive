@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pantallas fuera del juego (título, créditos, récords, menús, mensajes) con el hardware del VDP.
 //
-// El juego las dibuja en su pantalla oculta con cuatro primitivas (enganches en enganches.s): el logotipo entero o
+// El juego las dibuja en su pantalla oculta con cuatro primitivas (enganches en hooks.s): el logotipo entero o
 // reducido, líneas de la letra de 16x22 (enteras o reducidas), filas de la letra de 16x16 y estrellas de un píxel.
 // Aquí se apuntan por pantalla del Amiga (las dos de la doble memoria: la clave es su dirección, [$406] al dibujar)
 // y, en el cambio de pantallas, la que se ha terminado se lleva a los planos y sprites:
@@ -20,9 +20,9 @@
 // La RAM: la de la caché de patrones de los objetos (en estas pantallas no hay nivel; al volver al juego se recarga).
 
 #include <stdint.h>
-#include "juego.h"
+#include "game.h"
 #include "vdp.h"
-#include "escena.h"
+#include "scene.h"
 
 #define VAR16(a) (*(volatile uint16_t*)(SOMBRA + (a)))
 #define VAR32(a) (*(volatile uint32_t*)(SOMBRA + (a)))
@@ -109,7 +109,7 @@ typedef struct {
     uint8_t ncrecen[2];
     Crece crece[2][CRECEN];
 } Menu;
-// escena.c: la caché de los objetos (sin nivel no se usa). Con su alineación de verdad (una estructura): como uint8_t[]
+// scene.c: la caché de los objetos (sin nivel no se usa). Con su alineación de verdad (una estructura): como uint8_t[]
 // a secas el compilador accede a M byte a byte, y la interrupción de imagen leía M.pub a medio escribir (un DMA con
 // origen y largo de basura tapaba toda la VRAM).
 extern uint8_t H[] __attribute__((aligned(2)));
@@ -428,14 +428,14 @@ static void entrar(void) {
     vdp_soltar(sr);
 }
 
-// Al volver al juego (escena.c, antes de cargar el nivel): los registros del juego.
+// Al volver al juego (scene.c, antes de cargar el nivel): los registros del juego.
 void menu_encender(void) {
     if (!menu_apagada) return;
     menu_apagada = 0;
     vdp_reg(0x01, reg1(1));
 }
 
-// Al volver al juego (escena.c, antes de cargar el nivel): los registros del juego. En el Amiga la pantalla del menú
+// Al volver al juego (scene.c, antes de cargar el nivel): los registros del juego. En el Amiga la pantalla del menú
 // se sigue viendo hasta el primer cambio de pantallas del juego; aquí sus celdas se pisan al cargar el nivel, así que
 // la pantalla se apaga hasta que la interrupción ponga la primera escena del juego.
 void menu_salir(void) {

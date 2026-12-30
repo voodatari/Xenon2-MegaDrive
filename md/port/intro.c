@@ -22,9 +22,9 @@
 // Toda la RAM de la intro está en la del juego (que aún no ha empezado); al acabar el arranque la deja como estaba.
 
 #include <stdint.h>
-#include "juego.h"
+#include "game.h"
 #include "vdp.h"
-#include "escena.h"
+#include "scene.h"
 
 #define VAR8(a) (*(volatile uint8_t*)(SOMBRA + (a)))
 #define VAR16(a) (*(volatile uint16_t*)(SOMBRA + (a)))

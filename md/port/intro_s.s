@@ -3,7 +3,7 @@
 | las rutinas de la intro que dibujaban en la pantalla del Amiga (su código, movido a la ROM, salta aquí con jmp; se
 | vuelve con rts a quien la llamó). Se guardan todos los registros: la intro no espera nada de ellos.
 
-    .include "juego.inc"
+    .include "game.inc"
 
     .set    INTRO_RAM, 0xFF0000     | intro.c: IntroRam (+0: la pila del arranque)
     .set    INTRO_PILA, 0xFF8000    | pila de la intro (hacia abajo)
@@ -38,7 +38,7 @@ intro_e_salir:
     moveq   #1,%d0
 9:  rts
 
-| Interrupción de imagen mientras dura la intro (arranque.s salta aquí si intro_activa).
+| Interrupción de imagen mientras dura la intro (startup.s salta aquí si intro_activa).
 int_intro:
     movem.l %d0-%d7/%a0-%a6,-(%sp)
     move.l  62(%sp),%d0             | PC interrumpido (tras los 60 bytes de registros y el SR)

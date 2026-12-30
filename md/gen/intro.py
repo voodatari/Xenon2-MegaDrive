@@ -22,7 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import reensamblar  # noqa: E402  (decodificador y posición de los campos)
+import reassemble  # noqa: E402  (decodificador y posición de los campos)
 import recomp  # noqa: E402
 
 BASE = 0x400
@@ -123,7 +123,7 @@ def generar(intro_bin, obj):
             ins = recomp.instruction(img, a)
             assert ins is not None, "intro: no sé decodificar $%X" % a
             d, _ = ins
-            _, campos = reensamblar.fields_of(img, a, d.length)
+            _, campos = reassemble.fields_of(img, a, d.length)
             for off, n, val, cls in campos:
                 p = a - BASE + off
                 if cls == "pcrel":

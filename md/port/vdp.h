@@ -49,9 +49,9 @@ static inline void vdp_sat_cache(uint16_t sat, uint16_t n) {
 }
 
 #ifdef MUSICA
-#include "juego.h"
-#define MUSICA_SEGURO (*(volatile uint8_t*)(HW_BASE + 0x1A2))   // musica.c
-#define EN_IMAGEN (*(volatile uint8_t*)(HW_BASE + 0x1A6))       // arranque.s: dentro de la interrupción de imagen
+#include "game.h"
+#define MUSICA_SEGURO (*(volatile uint8_t*)(HW_BASE + 0x1A2))   // music.c
+#define EN_IMAGEN (*(volatile uint8_t*)(HW_BASE + 0x1A6))       // startup.s: dentro de la interrupción de imagen
 void musica_vedar(void);
 void musica_soltar(void);
 #define MUSICA_SOLTAR() musica_soltar()   // tras los DMA del vblank: el Z80 vuelve a leer la ROM
@@ -61,7 +61,7 @@ void musica_soltar(void);
 
 // Copia por DMA `words` palabras de la memoria del 68000 a VRAM/CRAM/VSRAM (cmd = CMD_*_DMA).
 // La fuente no puede cruzar un límite de 128 KB. Con la música grabada, antes el Z80 tiene que haber dejado el bus
-// del 68000 (musica.c); sin interrupciones hasta que empieza el DMA (el 68000 se para hasta que acaba), para que la
+// del 68000 (music.c); sin interrupciones hasta que empieza el DMA (el 68000 se para hasta que acaba), para que la
 // de imagen no quite el veto en medio. Fuera de la interrupción de imagen (el hilo del juego al cargar el título,
 // algún patrón nuevo) el veto se quita al acabar: si no, duraba hasta el vblank siguiente (hasta 16 ms) y el anillo
 // del Z80 se vaciaba (medido con un tono puro: saltos de 1,5 a 10 ms al pasar de la intro al título).
