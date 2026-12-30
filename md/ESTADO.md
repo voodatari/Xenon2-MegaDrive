@@ -32,6 +32,14 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   Desde 038132b la fracción del paso sale del tiempo (1/300 s, del contador de VBL del juego y del ciclo de 6 imágenes
   de NTSC), no del número de imagen dentro del paso. Así los pasos de 3 y de 4 imágenes avanzan al mismo ritmo: la nave
   a 3 px por paso queda a 0,42 px de una recta (antes 0,58). El scroll ya iba lo mejor que permiten los píxeles enteros.
+- **Emparejar un paso con el anterior** (2026-12-30, con las reglas del port de PC): los trozos del láser ancho llevan
+  número fijo (por orden de dibujo se cruzaban al soltarse el extremo de abajo); un enemigo que se da la vuelta (cambia a
+  la vez el dibujo y el anclaje) se mueve como su esquina; un salto de más de 12 puntos con otra rutina en el hueco es otro
+  objeto, y por encima de 48 no se interpola; en los jefes de varias piezas, las que no tienen pareja igual siguen a la
+  primera; la pareja se busca entre los 16 objetos siguientes (antes 8, y al morir un grupo los de detrás se quedaban un
+  paso quietos). Medido comparando el desplazamiento de cada sprite con las reglas de PC: láser 174 → 0, jefe final 579 → 3,
+  nivel 3 187 → 11, nivel 5 113 → 7; los otros siete jefes 0. Cuesta 650-2.700 ciclos por paso (~0,5 %) y en el modo fijo
+  alguna partida pierde hasta 3 décimas más de pasos (nivel 4: 0,9 → 1,2 %).
 - **Fondo lejano sin cortes al repetirse** (`escena.c`, `lejana_presentar`): la imagen de 192 líneas va en el plano B
   de 256 con un scroll que no da la vuelta con ella, así que al moverse solo se escribe la fila que entra. Antes, al
   dar la vuelta la imagen (en el primer paso de cada nivel y cada vez que se repite) se reescribían 24 filas, que no
