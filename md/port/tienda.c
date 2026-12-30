@@ -66,15 +66,22 @@ extern const uint8_t tienda_persiana[];         // persiana de casilla y 4 ruido
 #define RECORTE0 (1536 - 2 * RECORTE_N)
 #define RANURA0 (RECORTE0 - 32)                 // las 2 ranuras de las casillas que se abren o se cierran (16 celdas)
 #define CACHE_FIN RANURA0
-#define ALTA0 1920                              // $F000-$FFFF: más caché
-#define ALTA_U 16
+// Caché de patrones de los sprites, en grupos de 4 celdas: de cache0 a CACHE_FIN y dos zonas más. Con 20 objetos
+// distintos animándose hacen falta 80 grupos para la tabla que se ve, otros 80 para la siguiente y unos 25 para el
+// cursor, los botones y las luces de la cara.
+#define UC 4
+#define MEDIA0 1684                             // $D280-$DFFF: de la tabla de sprites al plano B
+#define MEDIA_U 27
+#define ALTA0 1920                              // $F000-$FFFF
+#define ALTA_U 32
+#define HSCROLL_TIENDA (VRAM_PLANE_A + 24 * 128)    // una fila del plano A siempre vacía: scroll horizontal 0
 #define BASE_SAT 0xD000
 #define ARRIBA 12                               // las 200 líneas del Amiga, en el centro de las 224
 
 #define NDYN 56
 #define NPER 24
 #define NGID 400
-#define UNIDADES 112
+#define UNIDADES 190
 #define NCOLA 64
 #define NR 40
 typedef struct { uint16_t gid; int16_t x, y; uint8_t c0, recorte; } Sello;
@@ -103,10 +110,10 @@ typedef struct {
     uint32_t texto[TEXTO_N * 8];                // celdas del plano A (una palabra larga por fila de 8 puntos)
     uint8_t texto_sucio[(TEXTO_N + 7) / 8];
     uint16_t texto_hay;                         // bit f: puede haber letras en la fila de celdas 14 + f
-    uint16_t gid_celda[NGID];                   // celda de la VRAM (0 = no está)
+    uint8_t gid_unidad[NGID];                   // su primer grupo de la caché + 1 (0 = no está)
     uint16_t gid_paso[NGID];                    // último paso que lo ha usado
     uint16_t libre;                             // antes de esta no hay unidades libres
-    uint16_t unidad[UNIDADES];                  // gid + 1 de cada grupo de 8 celdas de la caché
+    uint16_t unidad[UNIDADES];                  // gid + 1 de cada grupo de celdas de la caché
     Copia cola[NCOLA];
     uint8_t ncola, icola;
     uint8_t pend, sat_pend, sat_vis, boca_pend, boca_vis, vacia_pend, vacia_vis, encendida, iniciando;
@@ -531,7 +538,8 @@ void tienda_entrar(void) {
     for (int k = 0; k < 2; ++k) T.pant[k].fondo = -1;
     T.texto0 = tienda_fondo_n;
     T.cache0 = (uint16_t)((T.texto0 + TEXTO_N + 7) & ~7);
-    T.nu = (uint16_t)((CACHE_FIN - T.cache0) / 8);
+    T.nu = (uint16_t)((CACHE_FIN - T.cache0) / UC);
+    if (T.nu + MEDIA_U + ALTA_U > UNIDADES) T.nu = UNIDADES - MEDIA_U - ALTA_U;
     T.paso = 2;
     T.paso_vis = 1;
     T.iniciando = 1;
@@ -555,8 +563,7 @@ void tienda_entrar(void) {
     vdp_reg(0x04, VRAM_PLANE_B >> 13);
     vdp_reg(0x05, BASE_SAT >> 9);
     vdp_reg(0x12, 0x00);                        // sin ventana
-    VDP_CTRL32 = CMD_VRAM_W(VRAM_HSCROLL);
-    VDP_DATA32 = 0;
+    vdp_reg(0x0D, HSCROLL_TIENDA >> 10);
     VDP_CTRL32 = CMD_VSRAM_W(0);
     VDP_DATA = (uint16_t)-ARRIBA;
     VDP_DATA = (uint16_t)-ARRIBA;
@@ -585,6 +592,9 @@ void tienda_salir(void) {
     tienda_activa = 0;
     uint16_t sr = vdp_tomar();
     vdp_reg(0x01, reg1(0));
+    VDP_CTRL32 = CMD_VRAM_W(VRAM_HSCROLL);
+    VDP_DATA32 = 0;
+    vdp_reg(0x0D, VRAM_HSCROLL >> 10);
     vdp_reg(0x05, VRAM_SPRITES >> 9);
     vdp_reg(0x12, 0x80 | 24);
     menu_apagada = 1;
@@ -594,14 +604,22 @@ void tienda_salir(void) {
 // ---- caché de patrones de los sprites ---------------------------------------------------------------------------
 
 static inline uint16_t unidad_celda(int u) {
-    return (uint16_t)(u < T.nu ? T.cache0 + u * 8 : ALTA0 + (u - T.nu) * 8);
+    if (u < T.nu) return (uint16_t)(T.cache0 + u * UC);
+    u -= T.nu;
+    return (uint16_t)(u < MEDIA_U ? MEDIA0 + u * UC : ALTA0 + (u - MEDIA_U) * UC);
 }
 
 static int hueco(int nu) {
-    int total = T.nu + ALTA_U;
+    int total = T.nu + MEDIA_U + ALTA_U, media = T.nu, alta = T.nu + MEDIA_U;
+    if (nu == 1) {                              // los pequeños, desde el final: que no partan el sitio de los objetos
+        for (int u = total - 1; u >= 0; --u)
+            if (!T.unidad[u]) return u;
+        return -1;
+    }
     while (T.libre < total && T.unidad[T.libre]) ++T.libre;
     for (int u = T.libre; u + nu <= total; ++u) {
-        if (u < T.nu && u + nu > T.nu) { u = T.nu - 1; continue; }   // no cruza de la caché baja a la alta
+        if (u < media && u + nu > media) { u = media - 1; continue; }   // no cruza de una zona a otra
+        if (u < alta && u + nu > alta) { u = alta - 1; continue; }
         int k = 0;
         while (k < nu && !T.unidad[u + k]) ++k;
         if (k == nu) return u;
@@ -611,13 +629,13 @@ static int hueco(int nu) {
 }
 
 static void soltar_viejos(void) {
-    int total = T.nu + ALTA_U;
+    int total = T.nu + MEDIA_U + ALTA_U;
     T.libre = 0;
     for (int u = 0; u < total; ++u) {
         uint16_t g = T.unidad[u];
         if (!g--) continue;
         if ((int16_t)(T.gid_paso[g] - T.paso_vis) >= 0) continue;   // lo usa la tabla que se ve o la que se hace
-        T.gid_celda[g] = 0;
+        T.gid_unidad[g] = 0;
         for (int v = u; v < total && T.unidad[v] == g + 1; ++v) T.unidad[v] = 0;
     }
 }
@@ -625,16 +643,16 @@ static void soltar_viejos(void) {
 // Celda de la VRAM con los patrones del gid (los pide por DMA si no están); 0 si no caben.
 static uint16_t cargar(int gid) {
     T.gid_paso[gid] = T.paso;
-    if (T.gid_celda[gid]) return T.gid_celda[gid];
+    if (T.gid_unidad[gid]) return unidad_celda(T.gid_unidad[gid] - 1);
     const Gid* g = &tienda_gid[gid];
-    int nu = (g->ncel + 7) >> 3;
+    int nu = (g->ncel + UC - 1) / UC;
     if (T.ncola >= NCOLA) { ++T.cola_llena; return 0; }
     int u = hueco(nu);
     if (u < 0) { soltar_viejos(); u = hueco(nu); }
-    if (u < 0) { ++T.sin_vram; return 0; }
+    if (u < 0) return 0;
     for (int k = 0; k < nu; ++k) T.unidad[u + k] = (uint16_t)(gid + 1);
     uint16_t c = unidad_celda(u);
-    T.gid_celda[gid] = c;
+    T.gid_unidad[gid] = (uint8_t)(u + 1);
     Copia* q = &T.cola[T.ncola++];
     q->vram = (uint16_t)(c * 32);
     q->palabras = (uint16_t)(g->ncel * 16);
@@ -669,12 +687,29 @@ static inline void poner_sprite(int n, int y, uint8_t tam, uint16_t celda, uint1
     *d = x;                                     // (tal cual: 0 = máscara)
 }
 
-static int sprites_sello(int j, int n, const Sello* s) {
-    const Gid* g = &tienda_gid[s->gid];
+// No caben los patrones de s (las 20 casillas con un objeto distinto y todas cambiando de dibujo a la vez): se queda en
+// este paso con el dibujo que se ve ahora en su sitio, que ya está en la VRAM. (Queda apuntado en s: en el paso
+// siguiente es "el que se ve ahora".)
+static uint16_t repetir(Sello* s) {
+    for (int k = 0; k < 2; ++k) {
+        const Sello* q = T.pant[k].dyn;
+        for (uint8_t i = T.pant[k].ndyn; i; --i, ++q)
+            if (q != s && q->x == s->x && q->y == s->y && q->gid < tienda_nclaves && T.gid_unidad[q->gid]) {
+                s->gid = q->gid;
+                return cargar(q->gid);
+            }
+    }
+    ++T.sin_vram;
+    return 0;
+}
+
+static int sprites_sello(int j, int n, Sello* s) {
     uint16_t v = (uint16_t)(s->gid - (tienda_nclaves + 8));
     if (v < 2) T.ranuras[j] = 1;
     uint16_t c = v < 2 ? (uint16_t)(RANURA0 + 16 * v) : cargar(s->gid);
+    if (!c) c = repetir(s);
     if (!c) return n;
+    const Gid* g = &tienda_gid[s->gid];
     const Pieza* pz = &tienda_piezas[g->pz];
     for (uint8_t i = 0; i < g->npz && n < 80; ++i, ++pz) {
         int x = s->x + pz->dx, y = s->y + pz->dy;
@@ -741,7 +776,7 @@ static int en_ventana(const Sello* s) {
     int y = s->y + g->dy;
     return s->x >= PANEL_X && y >= 9 && y + g->h <= 105;
 }
-static int sprites_lista(int j, int n, const Sello* s, int cuantos, int ventana) {
+static int sprites_lista(int j, int n, Sello* s, int cuantos, int ventana) {
     for (s += cuantos; cuantos; --cuantos) {
         --s;                                    // encima: lo último dibujado
         if (ventana < 0 || en_ventana(s) == ventana) n = sprites_sello(j, n, s);
@@ -775,8 +810,8 @@ void tienda_cambio(void) {
         T.ini_panel[j] = (uint8_t)n;
         n = hojas_sprites(n, 0, 1);
     }
-    if (puerta) {                               // se esconde tras el marco: líneas 0-8 y 105-152
-        n = mascara(n, -7, 16);
+    if (puerta) {                               // se esconde tras el marco (y el margen de arriba): hasta la línea 8 y
+        n = mascara(n, 9 - 32, 32);             // de la 105 a la 152
         n = mascara(n, 105, 32);
         n = mascara(n, 137, 16);
         T.ini_puerta[j] = (uint8_t)n;
