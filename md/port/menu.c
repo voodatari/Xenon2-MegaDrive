@@ -567,19 +567,31 @@ static void escribir_planos(const Pantalla* p, int j) {
 }
 
 // Líneas que baja la pantalla: las 200 del Amiga van en el centro de las 224; los menús (sin logotipo, solo líneas
-// enteras desde la 4 y con sitio debajo) quedaban pegados arriba y bajan más, todos lo mismo.
+// enteras desde la 4 y con sitio debajo) quedaban pegados arriba y bajan más, todos lo mismo. Su título (SELECT) crece
+// solo, del centro a la línea 4, y mengua al revés: la bajada va con su zoom, para que llegue justo a su sitio. El de
+// las puntuaciones (HIGH SCORE) hace el mismo camino, pero su pantalla llena las 200 líneas y no baja más.
+#define BAJA 12
+#define BAJA_MENU 31
 static uint8_t bajar(const Pantalla* p) {
     int y0 = 200, y1 = 0;
+    if (p->logo) return BAJA;
     for (int i = 0; i < p->nl; ++i) {
         const Linea* l = &p->l[i];
-        if (p->logo || l->letra || l->z < 16) return 12;
+        if (l->letra) return BAJA;
+        if (l->g[5] == menu_mapa22['H'] && l->g[6] == menu_mapa22['I'] && l->g[7] == menu_mapa22['G']) return BAJA;
+        if (l->z < 16) {
+            // (el juego pone el centro en 100 + (destino - 100) * z / 16: con destino 12, 100 - 5,5z; los otros, 80 o 100)
+            if (p->nl != 1 || 2 * l->y + l->z > 203 - 11 * l->z) return BAJA;
+            return (uint8_t)(BAJA + ((BAJA_MENU - BAJA) * l->z + 8) / 16);
+        }
         if (l->y < y0) y0 = l->y;
         if (l->y + 22 > y1) y1 = l->y + 22;
     }
-    return y0 == 4 && y1 <= 170 ? 31 : 12;
+    return y0 == 4 && y1 <= 170 ? BAJA_MENU : BAJA;
 }
 
 static uint8_t spr_dy;                          // lo que bajan los que se escriben (publicar)
+static int8_t dy_dif;                           // y lo que bajan más que los de la publicación anterior (M.ult)
 static uint16_t spr_tam;                        // tamaño del último sprite escrito (para cerrar la lista)
 static void spr(uint16_t sat, int n, int y, uint16_t tam, uint16_t attr, int x) {
     uint16_t sr = vdp_tomar();
@@ -688,7 +700,7 @@ static int sprites(const Pantalla* p, int j) {
             c->antes = 0;
             if (sigue >= 0) {                   // la misma recta que la anterior, desde donde va
                 const Crece* a = &M.crece[M.ult_j][sigue];
-                c->yc2 = a->yc2;
+                c->yc2 = (int16_t)(a->yc2 - 2 * dy_dif);
                 c->dyz = a->dyz;
                 c->dur = a->dur;
                 c->antes = (uint8_t)(a->antes + M.dur > 255 ? 255 : a->antes + M.dur);
@@ -700,7 +712,7 @@ static int sprites(const Pantalla* p, int j) {
             if (M.ult_j != j)
                 for (int k = 0; k < M.ncrecen[M.ult_j]; ++k) {
                     const Crece* a = &M.crece[M.ult_j][k];
-                    int16_t dy = (int16_t)(a->yc2 + a->dyz * a->dz / 256 - c->yc2);
+                    int16_t dy = (int16_t)(a->yc2 + a->dyz * a->dz / 256 - 2 * dy_dif - c->yc2);
                     if (a->z != zs || a->dz != dz || dy < -2 || dy > 2) continue;
                     int q = 0;
                     while (q < 20 && a->ranura[q] == c->ranura[q] &&
@@ -766,7 +778,7 @@ static int continua(const Linea* l) {
     if (l->letra || !M.ult) return -1;
     uint8_t rr[20], dd[20];
     if (ranuras(l->g, l->n, rr, dd) > DIST_MAX) return -1;
-    int16_t c2 = (int16_t)(2 * l->y + 16);
+    int16_t c2 = (int16_t)(2 * l->y + 16 + 2 * dy_dif);
     for (int k = 0; k < M.ncrecen[M.ult_j]; ++k) {
         const Crece* a = &M.crece[M.ult_j][k];
         if (a->z != 16 || a->dz <= 0 || a->zv < 0 || a->zv >= 16 * 16) continue;
@@ -781,12 +793,12 @@ static int continua(const Linea* l) {
 
 // Zoom z de la línea l de la pantalla que se publica menos el de la misma línea (las mismas letras; si hay varias,
 // la de centro más cercano) en la anterior publicada, y cuánto se ha movido su centro (dyc, en 2y + z); 0 si no
-// estaba o el salto es raro.
+// estaba o el salto es raro. Las dos, en líneas de la pantalla de verdad (no bajan lo mismo: dy_dif).
 static int8_t cambio_zoom(const Pantalla* p, const Linea* l, int z, int16_t* dyc) {
     const Pantalla* a = M.ult;
     *dyc = 0;
     if (!a || a == p || l->letra) return 0;
-    int16_t c = (int16_t)(2 * l->y + z);
+    int16_t c = (int16_t)(2 * l->y + z + 2 * dy_dif);
     int mejor = 0x7FFF;
     int8_t dz = 0;
     for (int i = 0; i < a->nl; ++i) {
@@ -915,6 +927,9 @@ static void publicar(Pantalla* p) {
     // el siguiente llega antes o después, zoom_imagen se le acerca poco a poco.
     M.durf = (uint8_t)(!M.dur ? 0 : !M.durf ? M.dur : (3 * M.durf + M.dur + 2) >> 2);
     M.sello_ult = M.sello[j] = ahora;
+    uint8_t dy = bajar(p);
+    dy_dif = (int8_t)(M.ult ? dy - M.dy[M.ult_j] : 0);
+    M.dy[j] = spr_dy = dy;
     // las enteras que llegan creciendo (zoom 15 en la anterior) van en sprites mientras crecen (z = 18), y también las
     // que aún no se veían enteras (19: siguen su recta, continua); las que no caben en los planos, también (z = 17). En una copia: la pantalla sigue siendo la del juego si la vuelve a mostrar
     for (int i = 0; i < p->nl; ++i) {
@@ -924,7 +939,6 @@ static void publicar(Pantalla* p) {
         if (!l->letra && l->z == 16 && M.dur && cambio_zoom(p, l, 16, &dyc) > 0) l->z = 18;
         else if (l->z == 16 && M.dur && continua(l) >= 0) l->z = 19;
     }
-    M.dy[j] = spr_dy = bajar(p);
     escribir_planos(p, j);
     M.nspr[j] = (uint8_t)sprites(p, j);
     for (int i = 0; i < p->nl; ++i)
