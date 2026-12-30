@@ -9,7 +9,8 @@ What you need
 1. The original Amiga release, PAL version (SPS 0297): the ADF of disk 1 and of disk 2, or an LHA / DMS / IPF that
    holds them. Other versions are not accepted.
 2. The Megablast MP3 (Bomb the Bass): 01-Megablast.mp3 from the music folder of Xenon 2 Megablast: Enhanced Recomp.
-   It is required. If its ost.txt is next to it, the loop points are taken from there.
+   It is required. The builder checks that it is that recording and lines it up if it is shifted; the start and
+   loop points are built in.
 
 How to use it
 -------------

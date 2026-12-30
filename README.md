@@ -24,7 +24,8 @@ What you need:
   or IPF: what matters is the release, not the format.
 - **The Megablast MP3** (Bomb the Bass), `01-Megablast.mp3`, the same file that
   [Xenon 2 Megablast: Enhanced Recomp](https://github.com/voodatari/Xenon2-Enhanced-Recomp) uses. It is required and it
-  is not included. If its `ost.txt` is next to it, the loop points come from there.
+  is not included. The builder checks that it is that recording (the same way the PC port does) and lines it
+  up if it is shifted; the start and loop points are built in.
 
 The ROM contains data of the game: it is for you only, do not share it.
 
