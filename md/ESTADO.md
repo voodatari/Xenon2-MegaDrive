@@ -148,21 +148,17 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   puntero no se toca: son números (en el nivel 4, las coordenadas 7, -17 = `$0007FFEF`).
 - **Final del juego** (módulo de la tienda: despedida, pantalla vacía con el punto, vuelta al nivel 1): comparado con
   el Amiga en las partidas `ending` y `ending_natural`, igual salvo la profundidad de color.
-- **Sonido** (`sonido.c`, `sonido_mezcla.s`, `dac.s80`; ideas del reproductor de MOD de Titan, código propio): el
-  motor de sonido del juego corre sin cambios y escribe en una Paula de mentira. El 68000 imita sus 4 canales y los
-  mezcla en mono. El Z80 saca la mezcla al DAC del YM2612 a 10,6 kHz (temporizador A). Suena en la presentación, los
-  menús, la tienda y el final; en partida no hay tiempo de CPU y se calla. Comprobado:
-  - en el banco, la salida es la del modelo `herramientas/sonido/mezcla.py` (correlación 0,97-1,00 en el menú, con
-    30 ms de retraso fijo);
-  - en BlastEm, el Z80 lee al ritmo real (unas 209,5 muestras por imagen PAL, un 1,3 % menos que la cuenta;
-    la cuota se ajusta sola) con 2 resincronizaciones en 4000 imágenes, las dos al cargar.
+- **Sin la música del Amiga** (decisión del usuario, 2026-12-30): la música es siempre el MP3 y `--mp3` es obligatorio.
+  Se han quitado la Paula imitada del 68000 y su mezclador (`sonido.c`, `sonido_mezcla.s`, `dac.s80`), y las partituras
+  no van en la ROM (`MUSICA_AMIGA_DATOS`). De `music_init` del juego solo queda parar su motor. `musica_imagen`
+  (efectos y páginas de la música), que llamaba el mezclador, se llama ahora desde la interrupción de imagen. Comprobado
+  en Genesis Plus GX: 17 tramos sin excepciones y el mismo sonido que antes, nivel a nivel por segundos.
 
 ## Cómo se construye y se prueba
 
-- Construir: `python -I md/construir.py --assets ../build/recompdata/assets [--mp3 ../build/music/01-Megablast.mp3]
-  [--depurar] [--exacto] [--sin-sonido] [--ta N] [--out DIR]`. La intro entra si está `assets/intro.bin` (no con
-  `--exacto`). `--sin-sonido` no mezcla (para medir lo que cuesta); `--ta N` cambia la frecuencia del DAC
-  (una muestra cada N muestras FM: 5 = 10,6 kHz, 6 = 8,8 kHz, 7 = 7,5 kHz).
+- Construir: `python -I md/construir.py --assets ../build/recompdata/assets --mp3 ../build/music/01-Megablast.mp3
+  [--depurar] [--exacto] [--sin-sonido] [--contador] [--out DIR]`. La intro entra si está `assets/intro.bin` (no con
+  `--exacto`). `--sin-sonido` hace una ROM de pruebas muda de menos de 4 MB, la que carga el banco (no pide el MP3).
   `--depurar` añade un puerto para el banco de pruebas (cobra al juego los ciclos que costaba el código original que
   el controlador hace por él, y avisa de los patrones convertidos en marcha). `--exacto` deja todo el código del juego
   como el original (para comparar la lógica) y va sin sonido.
@@ -185,6 +181,16 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   de la consola de cada cambio de paso con la del Amiga 3 imágenes antes.
 - Comprobación de cada optimización: con la ROM `--depurar`, 56 capturas de 4 partidas (niveles 1, 3, 4 y 5) idénticas
   píxel a píxel a las de antes, el mismo número de pasos y la misma memoria del juego paso a paso.
+
+## Constructor de la ROM (`herramientas/constructor/`, versión preliminar 0.1)
+
+`x2md-builder.exe`: ventana en inglés con el aspecto del port de PC, dibujada por la CPU (`ui2d/`, copiado del port) y
+puesta con SDL3 en la superficie de la ventana, sin tarjeta 3D. Importa los discos con el importador del port
+(`herramientas/import/`), y con el Python incrustado y el gcc de 68000 de SGDK que van en el paquete hace
+`reubicar.py` y `construir.py` (con `accesos.zip`, los mapas de accesos fundidos: `empaquetar_accesos.py`).
+`empaquetar.py` arma `out/constructor/x2md-builder-0.1-windows.zip` y se niega si entra un fichero de datos del juego.
+Comprobado desempaquetado en una carpeta con espacios y eñe, con el PATH solo de Windows y desde el LHA: la ROM sale
+idéntica byte a byte a la del repositorio; sin MP3 o con un fichero que no es un disco, error claro.
 
 ## Velocidad (lo que falta para no ralentizarse nunca)
 
@@ -232,6 +238,5 @@ Alternativa descartada por el usuario: frenar la interpolación cuando un paso l
   constantes del juego que dependen de la línea 191.
 - Zoom de los textos: compartir las celdas de las letras entre los dos juegos de planos (la pantalla nueva empieza
   en el zoom que ya tiene subido la que se ve), para quitar la subida de 2 KB fuera del vblank al publicar.
-- Intro sin `--mp3`: va a la velocidad del Amiga y sin música (su motor de Paula no está enganchado).
 - Objetos detrás del decorado (`$1438`).
-- Generador de la ROM en el PC del jugador a partir de su ADF, y pruebas en BlastEm y en consola real.
+- Pruebas en consola real (con flashcart que admita el mapa de Sega).
