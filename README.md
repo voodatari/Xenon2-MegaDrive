@@ -5,14 +5,14 @@ code runs on the console's 68000, and everything that used the Amiga's chips is 
 scroll planes, hardware sprites and DMA on the VDP, the Z80 and the YM2612 for sound. It is not a software frame buffer
 turned into tiles.
 
-**Preview version.** It needs **your own copy of the Amiga disks** and the *Megablast* MP3. This repository contains no
+**Preview version 0.2.** It needs **your own copy of the Amiga disks** and the *Megablast* MP3. This repository contains no
 data of the game, and no ready-made ROM exists: the ROM builder makes it on your PC.
 
 <p align="center"><img src="docs/images/builder.png" alt="The ROM builder: choose your game disks and the Megablast MP3, then press Build ROM"></p>
 
 ## Make your ROM
 
-1. Download `x2md-builder-0.1-windows.zip` from the releases of this repository and unzip the whole of it into a folder
+1. Download `x2md-builder-0.2-windows.zip` from the releases of this repository and unzip the whole of it into a folder
    you can write to.
 2. Run `x2md-builder.exe` (Windows, 64-bit). No 3D card is needed and nothing has to be installed.
 3. Choose your disks (or drop them on the window) and your `01-Megablast.mp3`.
@@ -44,6 +44,30 @@ The ROM contains data of the game: it is for you only, do not share it.
 - **An Options menu** the original does not have: immunity, infinite money, ship without inertia and a choice of
   starting section (17, from level 1 to the last guardian).
 
+## Frame rate compared with the official Mega Drive version
+
+Both games measured in the Genesis Plus GX emulator, frame by frame, at the start of level 1 with the same pad movements
+(about 15 seconds each). The official *Xenon 2 Megablast* (Europe) only runs on PAL consoles: on NTSC it shows a warning
+and stops.
+
+| | Official (PAL) | This port (NTSC) |
+|---|---|---|
+| Video frames a second | 50 | 60 |
+| Ship, enemies and shots move | 16.6 times a second (one frame in 3) | 60 times a second (every frame) |
+| Frames that differ from the one before | 33 a second | 58 to 60 a second |
+| Level scroll | 16.4 pixels a second | 16.7 pixels a second |
+| Level scroll steps | 1 pixel every 3 frames, even | 1 pixel every 3 or 4 frames |
+
+When the sprites get a new position, over 12 frames:
+
+    frame      1  2  3  4  5  6  7  8  9 10 11 12
+    official   #  .  .  #  .  .  #  .  .  #  .  .
+    this port  #  #  #  #  #  #  #  #  #  #  #  #
+
+The level scrolls one whole pixel at each step of the game, so there is nothing to interpolate there, and as 60 does not
+divide by 16.6 its cadence is less even than on PAL. This compares a quiet part of level 1: with very many objects on
+screen some steps of this port arrive late (see the limits below).
+
 ## What the ROM needs
 
 - An **NTSC** console or emulator. PAL has not been tested.
@@ -54,7 +78,6 @@ The ROM contains data of the game: it is for you only, do not share it.
 ## Known limits
 
 - With many objects on screen (about 120 or more) some steps of the game arrive late.
-- The shop slows down when it has many items on its tables.
 - Two players take turns, as on the Amiga; this has been checked on the test bench only, not in an emulator.
 - The messages of the conversion scripts in `builder.log` are in Spanish.
 
@@ -63,13 +86,13 @@ The ROM contains data of the game: it is for you only, do not share it.
 The tools are expected next to the repository: `../deps` (Zig, SDL3, an embeddable Python) and `../deps-md/sgdk`
 (SGDK 2.11, only its compiler). The builder package:
 
-    python -I herramientas/constructor/empaquetar.py
+    python -I tools/builder/package.py
 
 The ROM by hand, once the game data has been imported (a folder with `game_0400.bin`, `disc2.bin` and `intro.bin`):
 
-    python -I -c "import zipfile; zipfile.ZipFile('herramientas/constructor/accesos.zip').extractall('out/accesos')"
-    python -I md/gen/reubicar.py --assets ASSETS --accesos out/accesos --consola --out out/md/consola
-    python -I md/construir.py --assets ASSETS --mp3 01-Megablast.mp3
+    python -I -c "import zipfile; zipfile.ZipFile('tools/builder/accesses.zip').extractall('out/accesses')"
+    python -I md/gen/relocate.py --assets ASSETS --accesos out/accesses --consola --out out/md/console
+    python -I md/build_rom.py --assets ASSETS --mp3 01-Megablast.mp3
 
 The ROM is `out/md/x2md.bin`.
 
@@ -81,13 +104,13 @@ The working notes are in Spanish.
 |---|---|
 | `md/port/` | The Mega Drive driver: video, scenes, menus, shop, intro, music and effects |
 | `md/gen/` | What is generated when the ROM is built: relocated code, graphics, effects |
-| `md/ESTADO.md`, `md/PLAN-FLUIDEZ.md` | State of the port and the plan and measurements on speed |
-| `herramientas/constructor/` | The ROM builder window and its packaging |
-| `herramientas/import/`, `herramientas/recomp/` | Disk importer and 68000 translator from Enhanced Recomp |
-| `herramientas/banco68k/`, `medicion/` | Test bench and measurement scripts |
-| `conocimiento/` | Notes on the original game |
+| `md/STATUS.md`, `md/SMOOTHNESS-PLAN.md` | State of the port and the plan and measurements on speed |
+| `tools/builder/` | The ROM builder window and its packaging |
+| `tools/import/`, `tools/recomp/` | Disk importer and 68000 translator from Enhanced Recomp |
+| `tools/bench68k/`, `measurements/` | Test bench and measurement scripts |
+| `knowledge/` | Notes on the original game |
 
-`herramientas/constructor/accesos.zip` records which addresses of the game were read, written or run in the test games.
+`tools/builder/accesses.zip` records which addresses of the game were read, written or run in the test games.
 It holds no bytes of the game.
 
 ## Credit
