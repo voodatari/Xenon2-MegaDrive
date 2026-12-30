@@ -46,8 +46,8 @@ uint8_t efectos_preparar(uint8_t vbl, uint8_t* buf);
 void efectos_cola(const uint8_t* buf, uint8_t n);
 uint8_t imagen_con_vbl(void);       // controlador.c
 
-// Estado: en el hueco de HW_BASE+$1A0 que usa la Paula imitada de sonido.c (con la música grabada no se usa; el
-// juego no lo toca y empieza a cero), porque la RAM del controlador va justa. arranque.s usa los tres primeros.
+// Estado: en los registros del Amiga de HW_BASE+$1A0 (COLOR16-31: el juego no los toca y empiezan a
+// cero), porque la RAM del controlador va justa. arranque.s usa los tres primeros.
 #define musica_listo (*(volatile uint8_t*)(HW_BASE + 0x1A0))    // el Z80 tiene el programa
 #define musica_aviso (*(volatile uint8_t*)(HW_BASE + 0x1A1))    // lo último escrito en AVISO (arranque.s pone el bit 0)
 #define musica_seguro (*(volatile uint8_t*)(HW_BASE + 0x1A2))   // el Z80 ha confirmado el veto: se puede hacer DMA

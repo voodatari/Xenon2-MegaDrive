@@ -10,9 +10,9 @@ instrucciones que se sustituyen.
 
 Todo lo generado lleva datos del juego: solo en out/ (nunca en el repo).
 
-uso: python -I md/construir.py --assets DIR [--sgdk DIR] [--out DIR] [--mp3 FICHERO]
+uso: python -I md/construir.py --assets DIR --mp3 FICHERO [--sgdk DIR] [--out DIR]
 
-Con --mp3, la música es la grabada del port de PC (01-Megablast.mp3 de su carpeta music): se pasa a 8 bits a 26,4 kHz
+La música es la grabada del port de PC (01-Megablast.mp3 de su carpeta music), obligatoria: se pasa a 8 bits a 26,4 kHz
 (herramientas/musica/mp3_dac) y va en la ROM desde $280000, que pasa a ser de 8 MB con el mapa de Sega (port/musica.c,
 port/musica.s80). Los puntos del bucle salen del ost.txt de esa carpeta (línea "level") o de --bucle.
 """
@@ -83,7 +83,6 @@ PARCHES = [
 GANCHOS = [
     ("game", 0x17D6, ("2079", "CAB", 0), "eng_marco", 20),     # movea.l [cabecera+0].l,a0
     ("game", 0x202E, bytes.fromhex("2e3c00007800"), "eng_espera", 12),   # move.l #$7800,d7: empieza la espera
-    ("game", 0x2034, bytes.fromhex("3038841C"), "eng_ocio", 12),     # move.w $41C.w,d0: bucle de la espera
     ("game", 0x205E, bytes.fromhex("20388406"), "eng_cambio", 16),   # move.l $406.w,d0
     ("game", 0x6C16, bytes.fromhex("45f900019a9e"), "eng_panel", 12),  # lea $19A9E,a2: fondo del marcador
     # bsr $107E de las rutinas de bobs, tras cargar d0 = x, d1 = y, a0 = gráfico: $128E (objeto) cae en $129A, y $E90
@@ -163,16 +162,7 @@ GANCHOS = [
 ] + [("level6", a, None, "eng_tienda_tira", 18)       # bsr $56912 (tira de 7 palabras por línea)
      for a in (0x5663A, 0x5664E, 0x5667A, 0x566B8, 0x566DC, 0x5690C)] + \
     [("level6", a, None, "eng_tienda_negro", 18)      # bsr $553F2 (borrado en negro)
-     for a in (0x55368, 0x55374, 0x568FC)] + \
-    [(m, a, ("33C1" if r == "d1" else "33C2", "HW", 0x96), "eng_dmacon_" + r, 16)   # move.w dN,$DFF096 (sonido.c)
-     for m, a, r in (("game", 0x1A130, "d1"), ("game", 0x1A244, "d1"), ("game", 0x1A2E0, "d1"),
-                     ("game", 0x1B30E, "d2"), ("game", 0x1B494, "d2"), ("game", 0x1B4FE, "d2"),
-                     ("game", 0x1B5B2, "d2"), ("game", 0x1B5C8, "d2"), ("game", 0x1B5EE, "d2"),
-                     ("game", 0x1B6C8, "d2"), ("level6", 0x64A6A, "d2"), ("level6", 0x64B10, "d2"),
-                     ("level6", 0x64B7A, "d2"), ("level6", 0x64C2E, "d2"), ("level6", 0x64C44, "d2"),
-                     ("level6", 0x64C6A, "d2"), ("level6", 0x64D44, "d2"))] + \
-    [(m, a, ("33FC%04X" % v, "HW", 0x96), "eng_dmacon_%x" % v, 16)    # move.w #v,$DFF096 (20 ciclos: 16 + el nop)
-     for m, a, v in (("game", 0x773E, 0x2F), ("game", 0x1A0C2, 0xF), ("game", 0x1A500, 0xF), ("level6", 0x647F6, 0xF))]
+     for a in (0x55368, 0x55374, 0x568FC)]
 ESTRELLAS_ENTERO = ("game", 0x233A, bytes.fromhex("30388cd8"), "eng_estrellas", 12)    # move.w $CD8.w,d0
 BSR_DESTINO = {"eng_tienda_tira": 0x56912, "eng_tienda_negro": 0x553F2}
 # Coste para el banco de las instrucciones cambiadas por TRAP (move.w d8(pc,d5.w),d5; tst.w (a1); tst.w 0(a1,d3.w))
@@ -201,11 +191,15 @@ MUSICA_PARCHES = [("level6", 0x6477C, bytes.fromhex("48E7F1FE"), bytes.fromhex("
 #   partida sigue a la del Amiga).
 ESPERA_PAULA = ("game", 0x1B536, bytes.fromhex("303C020051C8FFFE"), bytes.fromhex("303CFFFF4E754E71"))
 COSTE_ESPERA_PAULA = 5142
-# - Con la música grabada (o sin sonido) la música del Amiga no se oye: la VBL no procesa sus 4 canales ($1A15C: como
+# - La música del Amiga no va en la ROM (suena la grabada): la VBL no procesa sus 4 canales ($1A15C: como
 #   cuando no suena, va directa al controlador de efectos, $1A14E, que efectos.c necesita). En la ROM de depuración no
 #   (la partida sigue a la del Amiga); medir.py descuenta su zona (ajustes.txt).
 SIN_MUSICA_AMIGA = ("game", 0x1A15C, bytes.fromhex("67F0"), bytes.fromhex("60F0"))
 ZONA_MUSICA_AMIGA = 25          # la zona de medir.py
+# Las partituras de la música del Amiga ($1A828: fichas de las melodías, orden y patrones; $1BA64: tablas de su VBL). Solo
+# las leen music_init y music_tick, y con la música grabada music_init no llega a ejecutarse: se borran y su sitio queda
+# para patrones de gráficos, como el de las 20 muestras de $1BB80. Los efectos leen otras zonas ($1B340-$1BA52).
+MUSICA_AMIGA_DATOS = [(0x1A828, 0x1B1B6), (0x1BA64, 0x1BB80)]
 SALTOS = {"eng_listas", "eng_mover", "eng_caja", "eng_cuenta", "eng_nave", "eng_nave_caja", "eng_musica_ini", "eng_musica_fin", "eng_inercia", "eng_tienda_orden", "eng_tienda_callar"}
 ZIG = ROOT.parent / "deps" / "zig" / "zig.exe"
 
@@ -268,36 +262,12 @@ def rayo_graficos(juego, base5):
     return t
 
 
-def sonido_tablas(bin_dir, obj, cons, ta, z80_bin=None):
-    """Lo que necesita port/sonido.c: el programa del Z80 (port/dac.s80, con el sjasm de SGDK), las tablas de volumen
-    (((muestra * v) >> 6) + 128 para v = 0..64, indexadas por la muestra como byte sin signo), la de recorte (suma de los 4
-    canales -512..511 -> la mitad, recortada a 8 bits, + $80 para el DAC) y dónde está en la ROM cada módulo de nivel
-    (la tienda y el final traen muestras propias en el suyo)."""
-    fuente = (PORT / "dac.s80").read_text(encoding="utf-8")
-    if "TA equ 1024-5" not in fuente:
-        raise SystemExit("port/dac.s80: no encuentro TA equ 1024-5")
-    (obj / "dac.s80").write_text(fuente.replace("TA equ 1024-5", "TA equ 1024-%d" % ta), encoding="utf-8")
-    r = subprocess.run([str(bin_dir / "sjasm.exe"), "dac.s80", "dac.bin", "dac.lst"], cwd=obj, capture_output=True,
-                       text=True, env=ENV)
-    if r.returncode != 0 or "Errors: 0" not in r.stdout:
-        sys.stdout.write(r.stdout + r.stderr)
-        raise SystemExit("falló sjasm con port/dac.s80")
-    t = ["    .globl sonido_vol, sonido_recorte, z80_programa, z80_programa_fin, sonido_modulos", "sonido_vol:"]
-    for v in range(65):
-        fila = [(((u - 256 if u >= 128 else u) * v) >> 6) + 128 for u in range(256)]
-        t.extend("    .byte %s" % ", ".join(str(x) for x in fila[i:i + 16]) for i in range(0, 256, 16))
-    t.append("sonido_recorte:")
-    fila = [max(-128, min(127, (s - 512) >> 1)) + 128 for s in range(1024)]
-    t.extend("    .byte %s" % ", ".join(str(x) for x in fila[i:i + 16]) for i in range(0, 1024, 16))
-    t += ["z80_programa:", '    .incbin "%s"' % (z80_bin or obj / "dac.bin").as_posix(), "z80_programa_fin:",
-          "    .even",
-          "sonido_modulos:"]
-    for nombre, sec in (("level1", 11), ("level2", 250), ("level3", 514), ("level4", 799), ("level5", 1154),
-                        ("level6", 1476)):
-        base = cons["rom_base"][nombre]
-        t.append("    .word %d, 0x%X, 0x%X" % (sec, base >> 16, base & 0xFFFF))
-    t.append("    .word 0xFFFF, 0, 0")
-    return t
+def sonido_tablas(obj):
+    """El programa del Z80 (port/musica.s80, ya ensamblado): sin música grabada (ROM de pruebas) no hay sonido."""
+    if not (obj / "musica_z80.bin").exists():
+        return []
+    return ["    .globl z80_programa, z80_programa_fin", "z80_programa:",
+            '    .incbin "%s"' % (obj / "musica_z80.bin").as_posix(), "z80_programa_fin:", "    .even"]
 
 
 def musica_bucle(mp3, bucle):
@@ -336,9 +306,10 @@ def intro_velocidad(f):
 def musica_generar(mp3, bucle, bin_dir, out, obj):
     """Pasa el MP3 a bytes del DAC y ensambla port/musica.s80 con sus posiciones. Devuelve (bytes de la música,
     posición del bucle y del final en la ROM, ganancia en dB)."""
-    exe = out.parent / "herramientas" / "mp3_dac.exe"
+    # (el constructor lleva el conversor ya compilado: X2MD_MP3DAC)
+    exe = Path(os.environ.get("X2MD_MP3DAC", out.parent / "herramientas" / "mp3_dac.exe"))
     fuente = ROOT / "herramientas" / "musica" / "mp3_dac.c"
-    if not exe.exists() or exe.stat().st_mtime < fuente.stat().st_mtime:
+    if "X2MD_MP3DAC" not in os.environ and (not exe.exists() or exe.stat().st_mtime < fuente.stat().st_mtime):
         if not ZIG.exists():
             raise SystemExit("no encuentro zig en %s (compila herramientas/musica/mp3_dac.c)" % ZIG)
         exe.parent.mkdir(parents=True, exist_ok=True)
@@ -433,7 +404,7 @@ def main():
     ap.add_argument("--depurar", action="store_true", help="controlador con el puerto de depuración del banco")
     ap.add_argument("--exacto", action="store_true",
                     help="el juego hace también el trabajo de su blitter (al ciclo con el Amiga, para comparar)")
-    ap.add_argument("--sin-sonido", action="store_true", help="sin mezclar el sonido (para medir lo que cuesta)")
+    ap.add_argument("--sin-sonido", action="store_true", help="ROM de pruebas sin ningún sonido (el banco no carga las de 8 MB)")
     ap.add_argument("--sin-intro", action="store_true",
                     help="sin la intro del disco 1 aunque esté assets/intro.bin (el banco de pruebas arranca en el juego)")
     ap.add_argument("--sin-gancho", default="", help="enganches que no se ponen, separados por comas (para buscar cuál "
@@ -445,8 +416,6 @@ def main():
     ap.add_argument("--efectos-prueba", action="store_true",
                     help="con --mp3: sin juego ni música, los 41 efectos uno tras otro cada 2 s (port/efectos.c)")
     ap.add_argument("--bucle", help="con --mp3: HASTA,VUELTA en muestras a 44100 Hz (si no, del ost.txt de su carpeta)")
-    ap.add_argument("--ta", type=int, default=5, help="una muestra al DAC cada vez que el temporizador A cuenta N muestras FM "
-                    "(5 = 10,6 kHz)")
     args = ap.parse_args()
     if args.depurar:
         CFLAGS.append("-DDEPURAR")
@@ -454,7 +423,8 @@ def main():
         CFLAGS.append("-DCONTADOR")
     if args.sin_sonido or args.exacto:     # la ROM exacta es para comparar la lógica con el Amiga: sin sonido
         CFLAGS.append("-DSIN_SONIDO")
-    CFLAGS.append("-DTA_N=%d" % args.ta)
+    elif not args.mp3:
+        raise SystemExit("falta --mp3: la música grabada es obligatoria (01-Megablast.mp3)")
     asflags = ["-Wa,--defsym,EXACTO=1"] if args.exacto else []
     if args.depurar:
         asflags.append("-Wa,--defsym,DEPURAR=1")
@@ -585,6 +555,10 @@ def main():
             assert 0 < n < 0x8000, "muestra rara en $%X" % a
             otros.append((a + 6, a + 6 + n))
             a += 6 + n
+    if args.mp3:
+        for a, b in MUSICA_AMIGA_DATOS:
+            juego[a:b] = bytes(b - a)
+            otros.append((a, b))
     huecos, notas = ([], []) if args.exacto else catalogo.huecos_originales(juego, vistas, cabeceras, otros,
                                                                             cat.indices(juego))
     patrones_rom = cat.repartir(huecos)
@@ -659,7 +633,7 @@ def main():
         t.extend(et)
         if args.efectos_prueba:
             CFLAGS.append("-DEFECTOS_PRUEBA")
-    t.extend(sonido_tablas(bin_dir, obj, cons, args.ta, obj / "musica_z80.bin" if musica else None))
+    t.extend(sonido_tablas(obj))
     # La intro del disco 1 (gen/intro.py), si el importador la ha dejado junto a los demás datos
     intro_arreglos = None
     intro_bin = Path(args.assets, "intro.bin")
@@ -677,7 +651,8 @@ def main():
               "    .globl intro_esparcir",
               "intro_codigo:", "intro_letras:", "intro_enteras:", "intro_tabla:", "intro_esparcir:",
               "intro_ntabla: .word 0", "intro_celdas_enteras: .word 0"]
-    (obj / "tablas.s").write_text("\n".join(t) + "\n", encoding="ascii")
+    (obj / "tablas.s").write_text("\n".join(t) + "\n",
+                                encoding="mbcs" if os.name == "nt" else "utf-8")
 
     objs = []
     fuentes = sorted(p for p in PORT.iterdir() if p.suffix in (".c", ".s")) + [obj / "tablas.s"]
@@ -746,9 +721,9 @@ def main():
     if not args.exacto and not args.depurar:
         enganchar = [ESTRELLAS_ENTERO if g[3] == "eng_estrellas" else g for g in enganchar]
     for mod, amiga, antes, tramp, coste in enganchar:
-        if args.exacto and (tramp in ("eng_ocio", "eng_dibujo", "eng_sucesos", "eng_formaciones", "eng_listas",
+        if args.exacto and (tramp in ("eng_dibujo", "eng_sucesos", "eng_formaciones", "eng_listas",
                                       "eng_mover", "eng_caja", "eng_cuenta", "eng_nave", "eng_nave_caja") or
-                            tramp.startswith("eng_idx") or tramp.startswith("eng_dmacon")):
+                            tramp.startswith("eng_idx")):
             continue                        # sin sonido: con estos enganches el juego se separa del Amiga en el banco
         if antes is None:                   # bsr.w a la rutina BSR_DESTINO[tramp]: se comprueba el desplazamiento
             a = cons["rom_base"][mod] + amiga - 0x54E00
@@ -773,9 +748,7 @@ def main():
     for amiga, coste in COSTE_TRAP.items():
         ganchos.append((amiga if amiga < 0x54E00 else cons["rom_base"]["level3"] + amiga - 0x54E00, coste))
     (out / "ganchos.txt").write_text("".join("%X %d\n" % g for g in sorted(ganchos)) +
-                                     "controlador %X\n" % ctrl_rom +
-                                     # la espera del juego que pasa por el controlador (no es trabajo)
-                                     "ocio %X %X\n" % (sym["eng_ocio_c"], sym["eng_panel_c"]), encoding="ascii")
+                                     "controlador %X\n" % ctrl_rom, encoding="ascii")
     for mod, amiga, antes, nuevo in parches:
         antes = resolver(antes)
         a = amiga if mod == "game" else cons["rom_base"][mod] + amiga - 0x54E00

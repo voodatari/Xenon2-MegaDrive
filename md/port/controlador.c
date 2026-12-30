@@ -173,7 +173,9 @@ void controlador_iniciar(void) {
     HW16(INTREQR) = 0;
     CIAA(CIA_PRA) = 0xFE;
     vdp_iniciar();
-    sonido_iniciar(es_pal);
+#ifdef MUSICA
+    musica_iniciar();
+#endif
 }
 
 // Excepción inesperada: fondo rojo (el número y los registros quedan en exc_numero/exc_regs para el depurador).

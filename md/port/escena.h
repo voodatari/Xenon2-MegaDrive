@@ -32,9 +32,5 @@ void tienda_cambio(void);
 void tienda_imagen(void);
 void tienda_salir(void);
 
-// sonido.c
-void sonido_iniciar(int pal);
-void sonido_carga(uint32_t sector);
-void sonido_dmacon(uint32_t v);
-void sonido_imagen(void);
-void sonido_ocio(void);
+// musica.c: la música grabada y los efectos con el FM (el Z80 las toca)
+void musica_iniciar(void);

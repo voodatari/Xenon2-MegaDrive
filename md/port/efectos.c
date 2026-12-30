@@ -48,7 +48,7 @@ typedef struct {
     uint16_t prueba_imagen;         // 58
     uint8_t callar_todo;            // 60: la tienda ha parado su sonido
 } Efectos;
-// En los huecos de HW_BASE que la Paula imitada de sonido.c no usa con la música grabada (musica.c usa $1A0-$1AF). La
+// En registros del Amiga de HW_BASE que el juego no toca (musica.c usa $1A0-$1AF). La
 // RAM del controlador está llena: nada en .bss.
 #define EF (*(Efectos*)(HW_BASE + 0x1B0))
 _Static_assert(sizeof(Voz) == 20 && sizeof(Efectos) <= 0x50, "cabe en HW_BASE+$1B0-$1FF");

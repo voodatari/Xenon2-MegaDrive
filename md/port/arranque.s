@@ -170,7 +170,9 @@ int_imagen:
     jmp     (%a0)
 2:
     jsr     imagen_vdp
-    jsr     sonido_imagen           | Paula imitada: la mezcla de esta imagen al anillo del Z80
+    .ifdef  MUSICA
+    jsr     musica_imagen           | efectos y páginas de la ROM para la música, una vez por imagen
+    .endif
     move.l  pila_juego_guardada,%sp
     movem.l (%sp)+,%d0-%d7/%a0-%a6
     .ifdef  MUSICA
@@ -347,5 +349,5 @@ pila_juego_guardada: .space 4
 exc_numero:  .space 2
 exc_pila:    .space 4
 exc_regs:    .space 60
-pila_controlador: .space 244             | medido: 229 bytes como mucho (banco.exe --pila, con el sonido)
+pila_controlador: .space 244             | medido: 229 bytes como mucho (banco.exe --pila)
 pila_controlador_fin:

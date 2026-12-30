@@ -15,8 +15,6 @@ eng_marco:  jmp     eng_marco_c         | $17D6 movea.l [cabecera+0],a0: empieza
 eng_cambio: jmp     eng_cambio_c        | $205E move.l $406,d0: cambio de pantallas (tras la espera del haz)
     .globl  eng_espera
 eng_espera: jmp     eng_espera_c        | $202E move.l #$7800,d7: el paso está dibujado, empieza la espera
-    .globl  eng_ocio
-eng_ocio:   jmp     eng_ocio_c          | $2034 move.w $41C,d0: bucle de la espera (se mezcla el sonido)
 eng_panel:  jmp     eng_panel_c         | $6C16 lea $19A9E,a2: fondo del marcador tras borrar las pantallas
     .globl  eng_grafico, eng_grafico_destello, eng_bob_detras
 eng_bob_detras: jmp eng_bob_detras_c    | $1438 move.w $20(a0),d0: el objeto a0, detrás del decorado
@@ -350,20 +348,6 @@ eng_cambio_c:
     lea     escena_cambio,%a0
     bsr.s   1f
     move.l  SOMBRA+0x406,%d0
-    rts
-| bucle de espera: si queda cuota de sonido de esta imagen, un tramo (sonido.c, sonido_ocio)
-eng_ocio_c:
-    cmpi.l  #0x7A76,4(%sp)          | ¿la espera del bucle de las partidas ($78A4)? (sonido.c: sin mezcla en partida;
-    seq     HW_BASE+0x140           | Estado.partida) Unos entran por $202E y otros por $2026: todos pasan por aquí
-    tst.w   HW_BASE+0x13C           | Estado.quedan
-    beq.s   4f
-    move.w  SOMBRA+0x41C,%d0        | solo si la espera sigue (la cuenta de $2034-$2040): no retrasar el cambio
-    sub.w   SOMBRA+0x404,%d0
-    cmp.w   SOMBRA+0x410,%d0
-    bcc.s   4f
-    lea     sonido_ocio,%a0
-    bsr.s   1f
-4:  move.w  SOMBRA+0x41C,%d0
     rts
 1:  movem.l %d0-%d1/%a0-%a1,-(%sp)
     move.l  pila_escena_fin,%d0
@@ -1666,35 +1650,10 @@ eng_estrellas_c:
     rts
 
 | ---------------------------------------------------------------------------------------------------------------
-| Escrituras del juego a DMACON ($DFF096): las 14 del motor de sonido residente y las 8 del reproductor de la tienda
-| (módulo 6), "move.w dN,$DFF096" (6 bytes) o "move.w #v,$DFF096" (8: el jsr y un nop). Se hace la misma escritura y
-| se avisa al sonido (sonido_dmacon) con las interrupciones cortadas: también se hacen fuera de la VBL (al parar la
-| música). Al volver, las banderas como las dejaba el move.w.
-    .macro  ENG_DMACON nombre, fuente
-    .globl  \nombre
-\nombre:
-    move.w  \fuente,HW_BASE+0x096
-    move.w  %sr,-(%sp)
-    ori.w   #0x0700,%sr
-    movem.l %d0-%d1/%a0-%a1,-(%sp)
-    moveq   #0,%d0
-    move.w  HW_BASE+0x096,%d0
-    move.l  %d0,-(%sp)
-    jsr     sonido_dmacon
-    addq.l  #4,%sp
-    movem.l (%sp)+,%d0-%d1/%a0-%a1
-    move.w  (%sp)+,%sr
-    tst.w   HW_BASE+0x096
-    rts
-    .endm
-    ENG_DMACON eng_dmacon_d1_c, %d1
-    ENG_DMACON eng_dmacon_d2_c, %d2
-    ENG_DMACON eng_dmacon_f_c, #0x000F
-    ENG_DMACON eng_dmacon_2f_c, #0x002F
-
 | Música grabada (construir.py --mp3, musica.c): music_init ($19F9E) y music_stop ($19FBA) empiezan por
 | "movem.l ...,-(sp); bsr ...", 8 bytes que se cambian por "jmp eng_musica_X_c; nop". Se avisa a musica.c con la
-| vuelta de quien llama y se hace lo que se quitó.
+| vuelta de quien llama. De music_init no se llama a su rutina ($19FFC, que prepara las voces de la música del Amiga
+| con unas partituras que ya no van en la ROM): solo a la parada del motor ($1A09A), que los efectos necesitan.
     .ifdef  MUSICA
     .section .text
     .globl  eng_musica_ini_c, eng_musica_fin_c
@@ -1705,7 +1664,7 @@ eng_musica_ini_c:
     addq.l  #4,%sp
     movem.l (%sp)+,%d0-%d1/%a0-%a1
     .word   0x48E7, 0xF1FE          | movem.l d0/d3-d7/a0-a6,-(sp)
-    jsr     0x19FFC
+    jsr     0x1A09A
     jmp     0x19FA6
 eng_musica_fin_c:
     movem.l %d0-%d1/%a0-%a1,-(%sp)
