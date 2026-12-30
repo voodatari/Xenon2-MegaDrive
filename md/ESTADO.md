@@ -128,7 +128,7 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
 - **Tienda** (`tienda.c`, generador `gen/tienda.py`): el módulo de la tienda corre sin cambios; unos enganches miran
   lo que dibuja. El fondo fijo va al plano B y las bocas son parches de su mapa. Las casillas, el ruido, las
   persianas, el cursor y los objetos son sprites (los tapados por algo opaco se quitan). El texto y el dinero van en
-  celdas propias. Va al ritmo del original (3,6 imágenes por paso) y las persianas se mueven en cada imagen. Comparada con el Amiga en la partida `shop`, sale igual. Hay dos diferencias que no son del port:
+  celdas propias. Con pocos artículos va a 3,6 imágenes por paso (el Amiga, 3,0) y las persianas se mueven en cada imagen. Comparada con el Amiga en la partida `shop`, sale igual. Hay dos diferencias que no son del port:
   - La consola llega a la tienda 2 pasos antes (tiempo de carga). Por eso la cara coincide con 6 imágenes de
     desfase; el interior de las casillas coincide imagen a imagen.
   - En el modo Amiga del banco, los costados de la rejilla salen negros y las dos pantallas parpadean al abrirse.
@@ -136,6 +136,11 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
   - La puerta se esconde por encima del marco con máscaras de sprites (x = 1 y x = 0); el banco ya las dibuja.
   - La caché de celdas va en grupos de 4 (190 unidades): una mesa con 20 objetos distintos pide unas 80 y la
     siguiente otras 80. Si un dibujo no cabe, la casilla repite el que se ve.
+  - **Con muchos artículos va más lenta**: en la tienda del nivel 5 llena (partida `shop5`), el peor tramo está en 4,4-4,8
+    imágenes por paso (antes 5,3-6,0). El 80 % del tiempo es nuestro dibujo, no el juego. Lo que más pesa: cargar
+    patrones en la caché, quitar sellos tapados, montar la tabla de sprites (unos 70) y apuntar lo que dibuja. Se
+    mide con `--traza-ram "8406:4:F" --traza-cuando 8408` en una ROM sin MP3 de menos de 4 MB (`--sin-sonido`): el
+    banco no carga la de 8 MB.
 - **Punteros en los datos** (`gen/reubicar.py`, `complete_tables`): el reubicador solo cambiaba los punteros que alguna
   partida grabada había leído. Los demás seguían con la dirección del Amiga: comprar en la tienda colgaba la consola
   (salto por la tabla `$5573A`) y en los niveles había animaciones y cajas de choque leídas de otro sitio. Ahora se
