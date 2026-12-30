@@ -85,6 +85,7 @@ def main():
     proyecto = PAQUETE / "project"
     copiar(ROOT / "md" / "construir.py", proyecto / "md" / "construir.py")
     copiar(ROOT / "md" / "VERSION", proyecto / "md" / "VERSION")
+    copiar(ROOT / "md" / "megablast.ref", proyecto / "md" / "megablast.ref")    # huella de la música (sin sonido)
     arbol(ROOT / "md" / "gen", proyecto / "md" / "gen")
     arbol(ROOT / "md" / "port", proyecto / "md" / "port")
     arbol(ROOT / "herramientas" / "recomp", proyecto / "herramientas" / "recomp")

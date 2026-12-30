@@ -14,7 +14,7 @@ uso: python -I md/construir.py --assets DIR --mp3 FICHERO [--sgdk DIR] [--out DI
 
 La música es la grabada del port de PC (01-Megablast.mp3 de su carpeta music), obligatoria: se pasa a 8 bits a 26,4 kHz
 (herramientas/musica/mp3_dac) y va en la ROM desde $280000, que pasa a ser de 8 MB con el mapa de Sega (port/musica.c,
-port/musica.s80). Los puntos del bucle salen del ost.txt de esa carpeta (línea "level") o de --bucle.
+port/musica.s80). El MP3 se reconoce por su huella y los puntos del bucle están aquí (--bucle para probar otros).
 """
 import argparse
 import json
@@ -270,37 +270,11 @@ def sonido_tablas(obj):
             '    .incbin "%s"' % (obj / "musica_z80.bin").as_posix(), "z80_programa_fin:", "    .even"]
 
 
-def musica_bucle(mp3, bucle):
-    """(hasta, vuelta) en muestras a 44100 Hz: de --bucle "HASTA,VUELTA" o de la línea "level" del ost.txt que hay junto
-    al MP3 (la de los niveles; el principio de los niveles es el del bucle)."""
-    if bucle:
-        h, v = (int(x) for x in bucle.split(","))
-        return h, v
-    ost = Path(mp3).with_name("ost.txt")
-    if ost.exists():
-        for linea in ost.read_text(encoding="utf-8", errors="replace").splitlines():
-            p = [x.strip() for x in linea.split("#")[0].split(",")]
-            if len(p) >= 5 and p[0] == "level" and p[1].lower() == Path(mp3).name.lower():
-                ini, h, v = int(p[2]), int(p[3]), int(p[4])
-                if ini != v:
-                    print("aviso: en %s los niveles empiezan en %d y el bucle vuelve a %d: se usa %d" % (ost, ini, v, v))
-                return h, v
-    raise SystemExit("no sé dónde está el bucle de %s: falta --bucle HASTA,VUELTA (muestras a 44100 Hz)" % mp3)
-
-
-def intro_velocidad(f):
-    """music/introspeed.txt del port de PC: cuánto más deprisa va la primera parte de la intro con el MP3 (para que
-    los logotipos caigan con la música). 1 si no está."""
-    if not f.exists():
-        return 1.0
-    for linea in f.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-        linea = linea.split("#")[0].strip()
-        if linea:
-            try:
-                return min(4.0, max(0.25, float(linea)))
-            except ValueError:
-                return 1.0
-    return 1.0
+# La música: la grabación de Megablast del port de PC (01-Megablast.mp3). mp3_dac la reconoce por su huella
+# (md/megablast.ref) y la desplaza si hace falta para que estos puntos caigan donde se eligieron.
+MUSICA_HUELLA = Path(__file__).resolve().parent / "megablast.ref"
+BUCLE_HASTA, BUCLE_VUELTA = 9465640, 965456     # muestras a 44100 Hz: en BUCLE_HASTA se vuelve a BUCLE_VUELTA
+INTRO_VELOCIDAD = 1.185                         # la primera parte de la intro, para que los logotipos caigan con ella
 
 
 def musica_generar(mp3, bucle, bin_dir, out, obj):
@@ -314,16 +288,22 @@ def musica_generar(mp3, bucle, bin_dir, out, obj):
             raise SystemExit("no encuentro zig en %s (compila herramientas/musica/mp3_dac.c)" % ZIG)
         exe.parent.mkdir(parents=True, exist_ok=True)
         run([ZIG, "cc", "-O2", "-std=c11", "-I", fuente.parent / "third_party" / "minimp3", fuente, "-o", exe])
-    hasta, vuelta = musica_bucle(mp3, bucle)
+    hasta, vuelta = (int(x) for x in bucle.split(",")) if bucle else (BUCLE_HASTA, BUCLE_VUELTA)
     destino = obj / "musica.bin"
     r = subprocess.run([str(exe), str(mp3), str(destino), "--tasa", "%.4f" % MUSICA_TASA, "--hasta", str(hasta),
-                        "--vuelta", str(vuelta), "--alinear", "256"], capture_output=True, text=True, env=ENV)
+                        "--vuelta", str(vuelta), "--alinear", "256", "--ref", str(MUSICA_HUELLA)],
+                       capture_output=True, text=True, env=ENV)
+    if r.returncode == 3:
+        print("error: %s is not the Megablast recording this ROM is made for (01-Megablast.mp3 of the PC port)"
+              % Path(mp3).name, flush=True)
+        raise SystemExit(1)
     if r.returncode:
         sys.stderr.write(r.stdout + r.stderr)
         raise SystemExit("falló mp3_dac con " + str(mp3))
     info = json.loads(r.stdout.strip().splitlines()[-1])
     datos = destino.read_bytes()
     assert len(datos) == info["fin"] and info["nivel"] % 256 == 0 and info["fin"] % 256 == 0, info
+    print("music: recording recognised (%d%% match, offset %.3f s)" % (info["coincide"], info["desfase"]))
     ini, niv, fin = MUSICA_ROM, MUSICA_ROM + info["nivel"], MUSICA_ROM + info["fin"]
     if fin > 8 << 20:
         raise SystemExit("la música ocupa %d bytes: no cabe en una ROM de 8 MB desde $%X" % (len(datos), MUSICA_ROM))
@@ -415,7 +395,7 @@ def main():
                     "port de PC); ROM de 8 MB")
     ap.add_argument("--efectos-prueba", action="store_true",
                     help="con --mp3: sin juego ni música, los 41 efectos uno tras otro cada 2 s (port/efectos.c)")
-    ap.add_argument("--bucle", help="con --mp3: HASTA,VUELTA en muestras a 44100 Hz (si no, del ost.txt de su carpeta)")
+    ap.add_argument("--bucle", help="con --mp3: HASTA,VUELTA en muestras a 44100 Hz (para probar otros puntos)")
     args = ap.parse_args()
     if args.depurar:
         CFLAGS.append("-DDEPURAR")
@@ -645,10 +625,8 @@ def main():
         it, intro_arreglos, resumen = intro.generar(intro_bin, obj)
         print(resumen)
         t.extend(it)
-        if musica:                      # con el MP3: la primera parte al ritmo de music/introspeed.txt del port de PC
-            v = intro_velocidad(Path(args.mp3).with_name("introspeed.txt"))
-            CFLAGS.append("-DINTRO_RITMO1=%d" % round(v * 50 / 60 * 65536))
-            print("intro: primera parte a %.3fx" % v)
+        if musica:                      # con el MP3: la primera parte al ritmo del port de PC
+            CFLAGS.append("-DINTRO_RITMO1=%d" % round(INTRO_VELOCIDAD * 50 / 60 * 65536))
     else:
         t += ["    .section .rodata", "    .even",
               "    .globl intro_codigo, intro_letras, intro_enteras, intro_tabla, intro_ntabla, intro_celdas_enteras",

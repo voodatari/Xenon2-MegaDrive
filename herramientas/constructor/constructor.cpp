@@ -31,8 +31,6 @@ namespace fs = std::filesystem;
 #define ANCHO 920
 #define ALTO 624
 #define TITULO "Xenon 2 Megablast: Mega Drive ROM Builder"
-// Si junto al MP3 no está el ost.txt del port de PC: los puntos del bucle de su 01-Megablast.mp3
-#define BUCLE_MEGABLAST "9465640,965456"
 
 static std::string u8(const fs::path& p) {
     auto s = p.u8string();
@@ -156,7 +154,7 @@ static bool ejecutar(const std::vector<std::string>& orden) {
         return false;
     }
     SDL_IOStream* sal = SDL_GetProcessOutput(pr);
-    std::string linea;
+    std::string linea, causa;
     char buf[512];
     for (;;) {
         size_t n = SDL_ReadIO(sal, buf, sizeof buf);
@@ -167,6 +165,7 @@ static bool ejecutar(const std::vector<std::string>& orden) {
         }
         for (size_t i = 0; i < n; ++i) {
             if (buf[i] == '\n') {
+                if (linea.compare(0, 7, "error: ") == 0) causa = a_utf8(linea.substr(7));   // construir.py
                 anotar(a_utf8(linea));
                 linea.clear();
             } else if (buf[i] != '\r') linea += buf[i];
@@ -176,6 +175,7 @@ static bool ejecutar(const std::vector<std::string>& orden) {
     int codigo = -1;
     SDL_WaitProcess(pr, true, &codigo);
     SDL_DestroyProcess(pr);
+    if (codigo && !causa.empty()) motivo(causa);    // lo que se enseña en la ventana
     return codigo == 0;
 }
 
@@ -237,11 +237,6 @@ static bool construir_pasos(const std::vector<std::string>& discos, const std::s
                                       "--consola", u8(trabajo / "consola"),
                                       "--out",     u8(trabajo / "rom"),
                                       "--mp3",     mp3};
-    if (!fs::exists(ruta(mp3).parent_path() / "ost.txt", ec)) {
-        anotar("No ost.txt next to the MP3: using the loop points of 01-Megablast.mp3.");
-        orden.push_back("--bucle");
-        orden.push_back(BUCLE_MEGABLAST);
-    }
     if (!ejecutar(orden)) return false;
 
     paso(4);
@@ -471,7 +466,7 @@ static void pintar(Ui2d* u, double escala, int foco) {
     tarjeta(l, 104, 1, !discos.empty(), "Your game disks",
             "Original Amiga release, PAL (SPS 0297): ADF, LHA, DMS or IPF.", discos);
     tarjeta(l, 228, 2, !mp3.empty(), "Megablast music",
-            "The MP3 of Megablast by Bomb the Bass (01-Megablast.mp3). Required.",
+            "The MP3 of Megablast by Bomb the Bass (01-Megablast.mp3). Required, checked.",
             mp3.empty() ? std::vector<std::string>{} : std::vector<std::string>{mp3});
 
     for (int i = 0; i < N_BOTONES; ++i) {

@@ -3,7 +3,11 @@
 // mono, 8 bits sin signo, a la frecuencia del temporizador A, con un bucle que cierra sin salto.
 //
 //   mp3_dac ENTRADA.mp3 SALIDA.bin --tasa HZ --hasta N --vuelta N [--base 44100] [--pico DB] [--forma 0|1|2]
-//           [--alinear N] [--wav PRUEBA.wav] [--wav-bucle BUCLE.wav]
+//           [--alinear N] [--wav PRUEBA.wav] [--wav-bucle BUCLE.wav] [--ref HUELLA]
+//
+// Con --ref (md/megablast.ref, la huella de la grabación sobre la que se eligieron los puntos: la técnica del port de
+// PC, su src/soundtrack.cpp) comprueba que el MP3 es esa grabación y la desplaza para que la muestra 0 sea la de la
+// huella (recorta el principio o lo rellena de silencio); si no lo es, sale con 3.
 //
 // --hasta y --vuelta son posiciones de la grabación (en muestras a --base Hz, como en music/ost.txt del port de PC):
 // al llegar a --hasta la música sigue en --vuelta. SALIDA.bin va desde el principio de la grabación hasta el punto del
@@ -43,7 +47,137 @@ static double bessel_i0(double x) {
     return s;
 }
 
-// muestra n de la grabación "en bucle": tras hasta sigue en vuelta
+// ---- reconocer la grabación ----------------------------------------------------------------------------------------
+// La huella: dos envolventes de energía cada 10 ms (del sonido y de su primera diferencia, en medios dB). Se busca el
+// desfase con la mayor correlación en el primer minuto (30 s a cada lado) y se exige que coincidan la canción entera
+// y los dos extremos del bucle, para que no pase otra mezcla del mismo tema.
+#define ENV_HZ 100
+
+typedef struct {
+    int rate;
+    uint64_t frames, loop_point, loop_start;    // en muestras a rate
+    long n;                                     // tramos de 10 ms
+    float* env;                                 // 2 por tramo, normalizados
+} Huella;
+
+static uint64_t leer_le(const uint8_t* p, int bytes) {
+    uint64_t v = 0;
+    for (int i = 0; i < bytes; ++i) v |= (uint64_t)p[i] << (8 * i);
+    return v;
+}
+
+static void normalizar(float* z, long n) {
+    for (int c = 0; c < 2; ++c) {
+        double s = 0, q = 0;
+        for (long k = 0; k < n; ++k) s += z[2 * k + c];
+        double media = n ? s / n : 0;
+        for (long k = 0; k < n; ++k) q += (z[2 * k + c] - media) * (z[2 * k + c] - media);
+        double d = n ? sqrt(q / n) + 1e-6 : 1;
+        for (long k = 0; k < n; ++k) z[2 * k + c] = (float)((z[2 * k + c] - media) / d);
+    }
+}
+
+// Fichero: "X2OSTREF", versión u32 (1), frecuencia u32, muestras u64, 34 bytes de los puntos de la intro y del
+// título, punto y vuelta del bucle u64, n u32 y los n bytes de la envolvente.
+static int leer_huella(const char* nombre, Huella* h) {
+    FILE* f = fopen(nombre, "rb");
+    if (!f) return 0;
+    static uint8_t d[1 << 20];
+    size_t tam = fread(d, 1, sizeof d, f);
+    fclose(f);
+    if (tam < 78 || memcmp(d, "X2OSTREF", 8) || leer_le(d + 8, 4) != 1) return 0;
+    h->rate = (int)leer_le(d + 12, 4);
+    h->frames = leer_le(d + 16, 8);
+    h->loop_point = leer_le(d + 58, 8);
+    h->loop_start = leer_le(d + 66, 8);
+    uint64_t n = leer_le(d + 74, 4);
+    if (78 + n != tam || h->rate < 8000) return 0;
+    h->n = (long)(n / 2);
+    h->env = malloc(sizeof(float) * n);
+    for (uint64_t i = 0; i < n; ++i) h->env[i] = d[78 + i];
+    normalizar(h->env, h->n);
+    return 1;
+}
+
+static float medio_db(double energia, double n) {
+    long v = lround(10.0 * log10(energia / n + 1.0) * 2.0);
+    return (float)(v < 0 ? 0 : v > 255 ? 255 : v);
+}
+
+static float* envolvente(const int16_t* pcm, long muestras, int canales, int hz, long* n) {
+    *n = (long)((uint64_t)muestras * ENV_HZ / (uint64_t)hz);
+    float* e = malloc(sizeof(float) * 2 * (size_t)(*n ? *n : 1));
+    float antes = 0;
+    for (long k = 0; k < *n; ++k) {
+        uint64_t a = (uint64_t)k * hz / ENV_HZ, b = (uint64_t)(k + 1) * hz / ENV_HZ;
+        double e1 = 0, e2 = 0;
+        for (uint64_t i = a; i < b; ++i) {
+            const int16_t* s = pcm + i * canales;
+            const float m = canales > 1 ? 0.5f * ((float)s[0] + (float)s[1]) : (float)s[0];
+            const float dif = m - antes;
+            antes = m;
+            e1 += (double)m * m;
+            e2 += (double)dif * dif;
+        }
+        e[2 * k] = medio_db(e1, (double)(b - a));
+        e[2 * k + 1] = medio_db(e2, (double)(b - a));
+    }
+    normalizar(e, *n);
+    return e;
+}
+
+// Correlación de los tramos [r0, r1) de la huella con la grabación desplazada `lag`; -2 si comparten muy poco.
+static double correlacion(const Huella* h, const float* u, long nu, long lag, long r0, long r1, long minimo) {
+    if (r0 < 0) r0 = 0;
+    if (r0 < -lag) r0 = -lag;
+    if (r1 > h->n) r1 = h->n;
+    if (r1 > nu - lag) r1 = nu - lag;
+    if (r1 - r0 < minimo) return -2.0;
+    double ab = 0, aa = 0, bb = 0;
+    for (long k = r0; k < r1; ++k)
+        for (int c = 0; c < 2; ++c) {
+            const double a = h->env[2 * k + c], b = u[2 * (k + lag) + c];
+            ab += a * b;
+            aa += a * a;
+            bb += b * b;
+        }
+    return ab / sqrt(aa * bb + 1e-9);
+}
+
+// Dónde está la grabación de la huella en esta (tiempo aquí = tiempo de la huella + desfase). 0 si no es la misma.
+static int alinear_huella(const Huella* h, const float* u, long nu, double* desfase, int* pct) {
+    const long ventana = h->n < 60 * ENV_HZ ? h->n : 60 * ENV_HZ, max_lag = 30 * ENV_HZ;
+    double* c = malloc(sizeof(double) * (size_t)(2 * max_lag + 1));
+    double mejor = -2;
+    long lag = 0;
+    for (long l = -max_lag; l <= max_lag; ++l) {
+        const double v = correlacion(h, u, nu, l, 0, ventana, 20 * ENV_HZ);
+        c[l + max_lag] = v;
+        if (v > mejor) mejor = v, lag = l;
+    }
+    if (mejor < 0.75) return 0;
+    double frac = 0;                    // entre tramos: la cima de la parábola por el mejor y sus vecinos
+    if (lag > -max_lag && lag < max_lag) {
+        const double y0 = c[lag - 1 + max_lag], y2 = c[lag + 1 + max_lag], den = y0 - 2 * mejor + y2;
+        if (y0 > -2 && y2 > -2 && den < -1e-9) {
+            frac = 0.5 * (y0 - y2) / den;
+            frac = frac < -0.5 ? -0.5 : frac > 0.5 ? 0.5 : frac;
+        }
+    }
+    free(c);
+    // la parte del bucle en particular
+    const long desde = (long)(h->loop_start * ENV_HZ / h->rate);
+    const long hasta_t = (long)((h->loop_point ? h->loop_point : h->frames) * ENV_HZ / h->rate);
+    const double todo = correlacion(h, u, nu, lag, 0, h->n, 60 * ENV_HZ);
+    if (todo < 0.7 || correlacion(h, u, nu, lag, desde, desde + 20 * ENV_HZ, 10 * ENV_HZ) < 0.7 ||
+        correlacion(h, u, nu, lag, hasta_t - 20 * ENV_HZ, hasta_t, 10 * ENV_HZ) < 0.7)
+        return 0;
+    *desfase = ((double)lag + frac) / ENV_HZ;
+    *pct = (int)lround(todo * 100);
+    return 1;
+}
+
+// muestra n de la grabación "en bucle\": tras hasta sigue en vuelta
 static inline float x_de(long n) {
     if (n < 0) return 0;
     if (n >= hasta) n = vuelta + (n - hasta) % (hasta - vuelta);
@@ -70,7 +204,7 @@ static void wav(const char* nombre, const uint8_t* a, long na, const uint8_t* b,
 }
 
 int main(int argc, char** argv) {
-    const char *ent = 0, *sal = 0, *wav1 = 0, *wav2 = 0;
+    const char *ent = 0, *sal = 0, *wav1 = 0, *wav2 = 0, *ref = 0;
     double tasa = 0, base = 44100, pico_db = 0.3;
     int forma = 1;
     long alinear = 256;
@@ -86,6 +220,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(a, "--forma") && v) forma = atoi(argv[++i]);
         else if (!strcmp(a, "--alinear") && v) alinear = atol(argv[++i]);
         else if (!strcmp(a, "--wav") && v) wav1 = argv[++i];
+        else if (!strcmp(a, "--ref") && v) ref = argv[++i];
         else if (!strcmp(a, "--wav-bucle") && v) wav2 = argv[++i];
         else if (!ent) ent = a;
         else if (!sal) sal = a;
@@ -93,7 +228,7 @@ int main(int argc, char** argv) {
     }
     if (!ent || !sal || tasa <= 0 || hasta <= 0 || vuelta < 0 || vuelta >= hasta || forma < 0 || forma > 2 || alinear < 1) {
         fprintf(stderr, "uso: mp3_dac ENTRADA.mp3 SALIDA.bin --tasa HZ --hasta N --vuelta N [--base 44100] [--pico DB]"
-                        " [--forma 0|1|2] [--alinear N] [--wav PRUEBA.wav] [--wav-bucle BUCLE.wav]\n");
+                        " [--forma 0|1|2] [--alinear N] [--wav PRUEBA.wav] [--wav-bucle BUCLE.wav] [--ref HUELLA]\n");
         return 2;
     }
     FILE* f = fopen(ent, "rb");
@@ -118,6 +253,28 @@ int main(int argc, char** argv) {
         float s = 0;
         for (int c = 0; c < can; ++c) s += info.buffer[i * can + c];
         mono[i] = s / (32768.0f * (float)can);
+    }
+    double desfase = 0;
+    int coincide = 0;
+    if (ref) {
+        Huella h;
+        if (!leer_huella(ref, &h)) { fprintf(stderr, "no puedo leer la huella %s\n", ref); return 1; }
+        long nu;
+        float* u = envolvente(info.buffer, n_mono, can, hz, &nu);
+        if (hz < 8000 || !alinear_huella(&h, u, nu, &desfase, &coincide)) {
+            fprintf(stderr, "%s: no es la grabación de Megablast con la que se eligieron los puntos\n", ent);
+            return 3;
+        }
+        free(u);
+        if (fabs(desfase) >= 0.0005) {          // que la muestra 0 sea la de la huella
+            const long salto = (long)llround(desfase * hz), n = n_mono - salto;
+            if (n <= 0) { fprintf(stderr, "%s: la grabación es demasiado corta\n", ent); return 3; }
+            float* m = malloc(sizeof(float) * (size_t)n);
+            for (long i = 0; i < n; ++i) m[i] = i + salto >= 0 ? mono[i + salto] : 0;
+            free(mono);
+            mono = m;
+            n_mono = n;
+        }
     }
     free(info.buffer);
     // las posiciones vienen a `base` Hz; la grabación puede tener otra frecuencia
@@ -197,7 +354,7 @@ int main(int argc, char** argv) {
         wav(wav2, q + fin - n, n, q + ini_nivel, n, (uint32_t)lround(tasa_ef));
     }
     printf("{\"tasa\": %.4f, \"nivel\": %ld, \"fin\": %ld, \"entrada_hz\": %d, \"canales\": %d, \"ganancia_db\": %.2f, "
-           "\"recortes\": %ld, \"t0\": %.3f}\n",
-           tasa_ef, ini_nivel, fin, hz, can, 20 * log10(g / 127.0), recortes, t0);
+           "\"recortes\": %ld, \"t0\": %.3f, \"coincide\": %d, \"desfase\": %.3f}\n",
+           tasa_ef, ini_nivel, fin, hz, can, 20 * log10(g / 127.0), recortes, t0, coincide, desfase);
     return 0;
 }
