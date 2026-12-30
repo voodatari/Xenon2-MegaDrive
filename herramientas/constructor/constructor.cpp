@@ -27,7 +27,7 @@
 
 namespace fs = std::filesystem;
 
-#define VERSION "0.1 preview"
+#define VERSION X2MD_VERSION " preview"  // md/VERSION (empaquetar.py)
 #define ANCHO 920
 #define ALTO 624
 #define TITULO "Xenon 2 Megablast: Mega Drive ROM Builder"
@@ -591,7 +591,7 @@ int main(int argc, char** argv) {
     }
 
     SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");     // la superficie de la ventana, sin tarjeta 3D
-    SDL_SetAppMetadata(TITULO, "0.1", "xenon2-megadrive.builder");
+    SDL_SetAppMetadata(TITULO, X2MD_VERSION, "xenon2-megadrive.builder");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, TITULO, SDL_GetError(), nullptr);
         return 1;

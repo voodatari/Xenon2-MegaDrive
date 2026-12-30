@@ -7,6 +7,8 @@ Programs and code by others in the ROM builder package:
   https://github.com/Stephane-D/SGDK
 - sjasm (Sjoerd Mastijn), also from SGDK.
 - minimp3 (CC0): inside mp3_dac.exe.
+- The 8x8 monospaced font of the start-up notice in the ROM: SGDK's default font (MIT licence,
+  (c) 2025 Stephane Dallongeville). See SGDK.txt.
 - puff, from zlib (zlib licence): inside x2md-builder.exe.
 - 2D drawing library, stb_truetype (public domain / MIT) and the Noto Sans fonts (SIL Open Font License 1.1):
   inside x2md-builder.exe. See ui2d.txt.

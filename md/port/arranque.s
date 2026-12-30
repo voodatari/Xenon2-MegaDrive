@@ -74,6 +74,7 @@ _start:
     bpl.s   6b
     lea     pila_controlador_fin,%sp
     jsr     controlador_iniciar     | VDP, mando, registros del Amiga en RAM
+    jsr     aviso_mostrar           | qué es esta ROM y su versión (aviso.c)
     jsr     intro_correr            | la intro del disco 1 (intro_s.s), si la hay
     tst.w   %d0
     beq.s   8f

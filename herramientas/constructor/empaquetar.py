@@ -22,7 +22,7 @@ DEPS = Path(os.environ.get("X2MD_DEPS", ROOT.parent / "deps"))
 DEPS_MD = Path(os.environ.get("X2MD_DEPS_MD", ROOT.parent / "deps-md"))
 ZIG = DEPS / "zig" / "zig.exe"
 SGDK = DEPS_MD / "sgdk"
-VERSION = "0.1"
+VERSION = (ROOT / "md" / "VERSION").read_text(encoding="ascii").strip()
 SALIDA = ROOT / "out" / "constructor"
 PAQUETE = SALIDA / ("x2md-builder-" + VERSION)
 
@@ -53,7 +53,7 @@ def compilar():
     objs = []
     for f in fuentes:
         o = obj / (f.stem + ".o")
-        run([ZIG, "c++", "-std=c++20", "-O2", *inc, "-c", f, "-o", o])
+        run([ZIG, "c++", "-std=c++20", "-O2", '-DX2MD_VERSION="%s"' % VERSION, *inc, "-c", f, "-o", o])
         objs.append(o)
     run([ZIG, "cc", "-O2", "-c", imp / "externo" / "puff" / "puff.c", "-o", obj / "puff.o"])
     for n in ("ui2d", "ui2d_fonts"):
@@ -84,6 +84,7 @@ def main():
     copiar(SGDK / "lib" / "libgcc.a", PAQUETE / "m68k" / "lib" / "libgcc.a")
     proyecto = PAQUETE / "project"
     copiar(ROOT / "md" / "construir.py", proyecto / "md" / "construir.py")
+    copiar(ROOT / "md" / "VERSION", proyecto / "md" / "VERSION")
     arbol(ROOT / "md" / "gen", proyecto / "md" / "gen")
     arbol(ROOT / "md" / "port", proyecto / "md" / "port")
     arbol(ROOT / "herramientas" / "recomp", proyecto / "herramientas" / "recomp")

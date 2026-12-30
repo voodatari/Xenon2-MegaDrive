@@ -406,7 +406,7 @@ def main():
                     help="el juego hace también el trabajo de su blitter (al ciclo con el Amiga, para comparar)")
     ap.add_argument("--sin-sonido", action="store_true", help="ROM de pruebas sin ningún sonido (el banco no carga las de 8 MB)")
     ap.add_argument("--sin-intro", action="store_true",
-                    help="sin la intro del disco 1 aunque esté assets/intro.bin (el banco de pruebas arranca en el juego)")
+                    help="sin la intro del disco 1 ni el aviso del arranque (el banco de pruebas arranca en el juego)")
     ap.add_argument("--sin-gancho", default="", help="enganches que no se ponen, separados por comas (para buscar cuál "
                     "cambia la partida: esa rutina la hace el juego)")
     ap.add_argument("--contador", action="store_true",
@@ -428,6 +428,10 @@ def main():
     asflags = ["-Wa,--defsym,EXACTO=1"] if args.exacto else []
     if args.depurar:
         asflags.append("-Wa,--defsym,DEPURAR=1")
+    version = (Path(__file__).resolve().parent / "VERSION").read_text(encoding="ascii").strip()
+    CFLAGS.append('-DX2MD_VERSION="%s"' % version)    # aviso del arranque (port/aviso.c)
+    if args.sin_intro or args.exacto:
+        CFLAGS.append("-DSIN_AVISO")        # las ROMs de pruebas entran directas (partidas grabadas por imagen)
     if args.mp3 and args.exacto:
         raise SystemExit("--mp3 y --exacto no van juntos (la ROM exacta no tiene sonido)")
     bin_dir = Path(args.sgdk) / "bin"
