@@ -1,4 +1,4 @@
-# Estado de la ROM de Mega Drive (2026-12-29)
+# Estado de la ROM de Mega Drive (2026-12-30)
 
 ## Qué hay
 
@@ -69,6 +69,9 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
     (`continua`) hasta llegar. La duración del zoom es la media (3 a 1) de lo que duran los pasos: el último suele ser
     más corto y aceleraba. Medido en Genesis Plus GX (MP3): THE BITMAP BROTHERS crece 2-4 px por imagen hasta 296 px
     y se para, sin salto.
+  - Altura: los menús bajan 31 líneas y las demás pantallas 12. El título SELECT crece hacia su sitio definitivo (la
+    bajada va con el zoom, `bajar`) y las posiciones de dos pantallas seguidas se comparan en líneas reales
+    (`dy_dif`). Antes SELECT y HIGH SCORE saltaban 17-19 líneas al acabar; ahora se mueven 2,2 por imagen como mucho.
   - Las filas de los planos solo se rehacen si cambia su firma, que sale de una firma por línea (antes se construían
     las 40 entradas de cada fila ocupada en cada publicación).
 - **Coste del vblank en los menús** (NTSC, líneas): zoom por imagen ~4; tabla de estrellas ~19 (en ensamblador;
@@ -122,6 +125,14 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
     desfase; el interior de las casillas coincide imagen a imagen.
   - En el modo Amiga del banco, los costados de la rejilla salen negros y las dos pantallas parpadean al abrirse.
     Es un defecto de la captura del banco, no del juego: la copia que lee la CPU no recibe lo que dibuja el blitter.
+  - La puerta se esconde por encima del marco con máscaras de sprites (x = 1 y x = 0); el banco ya las dibuja.
+  - La caché de celdas va en grupos de 4 (190 unidades): una mesa con 20 objetos distintos pide unas 80 y la
+    siguiente otras 80. Si un dibujo no cabe, la casilla repite el que se ve.
+- **Punteros en los datos** (`gen/reubicar.py`, `complete_tables`): el reubicador solo cambiaba los punteros que alguna
+  partida grabada había leído. Los demás seguían con la dirección del Amiga: comprar en la tienda colgaba la consola
+  (salto por la tabla `$5573A`) y en los niveles había animaciones y cajas de choque leídas de otro sitio. Ahora se
+  siguen las tablas enteras desde cada puntero confirmado (unos 400 más). Lo que una partida ha leído y nunca como
+  puntero no se toca: son números (en el nivel 4, las coordenadas 7, -17 = `$0007FFEF`).
 - **Final del juego** (módulo de la tienda: despedida, pantalla vacía con el punto, vuelta al nivel 1): comparado con
   el Amiga en las partidas `ending` y `ending_natural`, igual salvo la profundidad de color.
 - **Sonido** (`sonido.c`, `sonido_mezcla.s`, `dac.s80`; ideas del reproductor de MOD de Titan, código propio): el
@@ -145,6 +156,11 @@ en la memoria de la Mega Drive. Lo que tocaba el hardware del Amiga lo hace un c
 - Banco de pruebas: `out/banco68k/banco.exe --consola ...` (Musashi; PAL por defecto, `--ntsc` para 60 Hz).
   Con `--cobrar-drv` simula la consola real (el tiempo del controlador cuenta); sin él, el tiempo del controlador se
   devuelve y el juego sigue al ciclo la partida del Amiga.
+- Regenerar el código reubicado (`out/md/consola`): `python -I md/gen/reubicar.py --assets ../build/recompdata/assets
+  --accesos medicion/salida/accesos --consola --out out/md/consola`. Los mapas de accesos salen de las partidas
+  (`banco.exe --accesos`) y están en `medicion/salida/accesos` (fuera de git).
+- La tienda se prueba siempre con `--ntsc`: en PAL el banco deja su imagen parada. `--traza-ram DESDE:LARGO:FICHERO`
+  guarda un trozo de la RAM de la consola en cada imagen (con él se midieron los zooms).
 - Comparar la lógica con el original: `herramientas/banco68k/comparar.py --consola --rom out/md_exacto/x2md.bin todas`.
   Hoy marca una diferencia de 3 bytes en `$433FD` (restos de pila, justo por debajo de la zona que excluye): vista en
   `level2`, `level3`, `level4`, `boss1` y `level4_boss`. No es de las optimizaciones: la fase 6 da la misma.
