@@ -107,9 +107,9 @@ def bandas(img, w, h):
 def generar(intro_bin, obj):
     """Devuelve (líneas de ensamblador de las tablas, arreglos para después de enlazar, resumen)."""
     m = bytearray(Path(intro_bin).read_bytes())
-    assert len(m) > GRAFICOS[1] - BASE, "intro.bin demasiado corto"
+    assert len(m) > GRAFICOS[1] - BASE, "intro.bin too short"
     assert bytes(m[TABLA_LETRAS - BASE:TABLA_LETRAS - BASE + NLETRAS]) == b"ABCDEFGHIJKLMNOPQRSTUVWXYZpc", \
-        "esta intro.bin no es la de la versión PAL SPS 0297"
+        "this intro.bin is not the one of the PAL release SPS 0297"
     img = recomp.Image("intro", BASE, bytes(m))
     blob = bytearray(m[:COPIA_HASTA - BASE])
     arreglos = []                       # (desplazamiento en el bloque, bytes, clase, valor)
@@ -121,7 +121,7 @@ def generar(intro_bin, obj):
         a = lo
         while a < hi:
             ins = recomp.instruction(img, a)
-            assert ins is not None, "intro: no sé decodificar $%X" % a
+            assert ins is not None, "intro: cannot decode $%X" % a
             d, _ = ins
             _, campos = reassemble.fields_of(img, a, d.length)
             for off, n, val, cls in campos:
@@ -150,7 +150,7 @@ def generar(intro_bin, obj):
                     raros.append((a, val))
             a += d.length
     if raros:
-        raise SystemExit("intro: direcciones que no sé mover: " + ", ".join("$%X en $%X" % (v, a) for a, v in raros))
+        raise SystemExit("intro: addresses that cannot be moved: " + ", ".join("$%X at $%X" % (v, a) for a, v in raros))
     (obj / "intro_codigo.bin").write_bytes(blob)
 
     # Patrones enteros: letras (2x2 celdas), cuadro, logotipos de 4 planos
@@ -185,7 +185,7 @@ def generar(intro_bin, obj):
     for e in tabla:
         t.append("    .word 0x%X, 0x%X, %d, %d, %d, %d, %d" % e)
     t += ["intro_ntabla: .word %d" % len(tabla), "intro_celdas_enteras: .word %d" % (len(enteras) // 32)]
-    resumen = "intro: código %d bytes, %d arreglos; letras %d celdas, imágenes enteras %d celdas (%d KB en total)" % (
+    resumen = "intro: code %d bytes, %d fixups; letters %d cells, whole pictures %d cells (%d KB in total)" % (
         len(blob), len(arreglos), len(letras) // 32, len(enteras) // 32,
         (len(blob) + len(letras) + len(enteras)) // 1024)
     return t, arreglos, resumen

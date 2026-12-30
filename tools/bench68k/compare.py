@@ -60,7 +60,7 @@ class Mapa:
                     self.vistas.setdefault(int(w[1]), []).append((dst, dst + hi - lo, lo))
         self.rom = {}
         for line in Path(informe).read_text(encoding="utf-8").splitlines():
-            m = re.match(r"(level\d): en ROM \$([0-9A-F]+)-\$([0-9A-F]+)", line)
+            m = re.match(r"(level\d): in ROM \$([0-9A-F]+)-\$([0-9A-F]+)", line)
             if m:
                 self.rom[m.group(1)] = (int(m.group(2), 16), int(m.group(3), 16))
 

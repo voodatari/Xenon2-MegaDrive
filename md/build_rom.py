@@ -235,7 +235,7 @@ def jefe5_tiles(juego, base5):
     a = base5 + 0x55C4A - 0x54E00
     tabla = base5 + 0x57666 - 0x54E00
     assert bytes(juego[a:a + 18]) == bytes.fromhex("7E1143F9") + tabla.to_bytes(4, "big") + \
-        bytes.fromhex("20C130C1303C000E30D9"), "el mapa del jefe del nivel 5 no es el esperado"
+        bytes.fromhex("20C130C1303C000E30D9"), "the level 5 boss map is not the expected one"
     tids = {int.from_bytes(juego[tabla + i:tabla + i + 2], "big", signed=True) for i in range(0, 2 * 18 * 15, 2)}
     return {t: (6, 23) for t in tids if t}
 
@@ -285,7 +285,7 @@ def musica_generar(mp3, bucle, bin_dir, out, obj):
     fuente = ROOT / "tools" / "music" / "mp3_dac.c"
     if "X2MD_MP3DAC" not in os.environ and (not exe.exists() or exe.stat().st_mtime < fuente.stat().st_mtime):
         if not ZIG.exists():
-            raise SystemExit("no encuentro zig en %s (compila tools/music/mp3_dac.c)" % ZIG)
+            raise SystemExit("zig not found at %s (build tools/music/mp3_dac.c)" % ZIG)
         exe.parent.mkdir(parents=True, exist_ok=True)
         run([ZIG, "cc", "-O2", "-std=c11", "-I", fuente.parent / "third_party" / "minimp3", fuente, "-o", exe])
     hasta, vuelta = (int(x) for x in bucle.split(",")) if bucle else (BUCLE_HASTA, BUCLE_VUELTA)
@@ -299,15 +299,15 @@ def musica_generar(mp3, bucle, bin_dir, out, obj):
         raise SystemExit(1)
     if r.returncode:
         sys.stderr.write(r.stdout + r.stderr)
-        raise SystemExit("falló mp3_dac con " + str(mp3))
+        raise SystemExit("mp3_dac failed on " + str(mp3))
     info = json.loads(r.stdout.strip().splitlines()[-1])
     datos = destino.read_bytes()
     assert len(datos) == info["fin"] and info["nivel"] % 256 == 0 and info["fin"] % 256 == 0, info
     print("music: recording recognised (%d%% match, offset %.3f s)" % (info["coincide"], info["desfase"]))
     ini, niv, fin = MUSICA_ROM, MUSICA_ROM + info["nivel"], MUSICA_ROM + info["fin"]
     if fin > 8 << 20:
-        raise SystemExit("la música ocupa %d bytes: no cabe en una ROM de 8 MB desde $%X" % (len(datos), MUSICA_ROM))
-    print("música: %s, %.1f s a %.1f Hz (bucle desde %.1f s), ganancia %+.1f dB, %d recortes; $%06X-$%06X" % (
+        raise SystemExit("the music takes %d bytes: it does not fit in an 8 MB ROM from $%X" % (len(datos), MUSICA_ROM))
+    print("music: %s, %.1f s at %.1f Hz (loop from %.1f s), gain %+.1f dB, %d clipped samples; $%06X-$%06X" % (
         Path(mp3).name, info["fin"] / MUSICA_TASA, MUSICA_TASA, info["nivel"] / MUSICA_TASA, info["ganancia_db"],
         info["recortes"], ini, fin))
     # music.s80: banco de 32 KB y dirección en la ventana del Z80 (FIN: la de detrás del último byte, #0000 si acaba
@@ -320,17 +320,17 @@ def musica_generar(mp3, bucle, bin_dir, out, obj):
     for k, v in valores.items():
         viejo = [l for l in s80.splitlines() if l.startswith(k + " ") and " equ " in l]
         if len(viejo) != 1:
-            raise SystemExit("port/music.s80: no encuentro %s equ" % k)
+            raise SystemExit("port/music.s80: cannot find %s equ" % k)
         s80 = s80.replace(viejo[0], "%-7s equ %s" % (k, v))
     (obj / "music.s80").write_text(s80, encoding="utf-8")
     r = subprocess.run([str(bin_dir / "sjasm.exe"), "music.s80", "music_z80.bin", "musica_z80.lst"], cwd=obj,
                        capture_output=True, text=True, env=ENV)
     if r.returncode != 0 or "Errors: 0" not in r.stdout:
         sys.stdout.write(r.stdout + r.stderr)
-        raise SystemExit("falló sjasm con port/music.s80")
+        raise SystemExit("sjasm failed on port/music.s80")
     z80 = (obj / "music_z80.bin").read_bytes()
     if len(z80) > 0x0D00:
-        raise SystemExit("port/music.s80: el programa (%d bytes) pisa sus variables (#0D00)" % len(z80))
+        raise SystemExit("port/music.s80: the program (%d bytes) overlaps its variables (#0D00)" % len(z80))
     return datos, niv, fin, info["ganancia_db"]
 
 
@@ -338,7 +338,7 @@ def run(cmd):
     r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, env=ENV)
     if r.returncode:
         sys.stderr.write(r.stdout + r.stderr)
-        raise SystemExit("falló: " + " ".join(str(c) for c in cmd[:3]))
+        raise SystemExit("failed: " + " ".join(str(c) for c in cmd[:3]))
     if r.stderr.strip():
         sys.stderr.write(r.stderr)
 
@@ -346,7 +346,7 @@ def run(cmd):
 def elf_cargas(path):
     """Segmentos PT_LOAD de un ELF32 big-endian: [(dirección de carga, bytes)]."""
     b = path.read_bytes()
-    assert b[:4] == b"\x7fELF" and b[4] == 1 and b[5] == 2, "no es un ELF32 big-endian"
+    assert b[:4] == b"\x7fELF" and b[4] == 1 and b[5] == 2, "is not a big-endian ELF32"
     phoff, = struct.unpack(">I", b[28:32])
     phentsize, phnum = struct.unpack(">HH", b[42:46])
     out = []
@@ -377,25 +377,25 @@ def suma_control(rom):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--assets", required=True, help="carpeta con game_0400.bin y disc2.bin (de los discos del jugador)")
+    ap.add_argument("--assets", required=True, help="folder with game_0400.bin and disc2.bin (from the player's disks)")
     ap.add_argument("--sgdk", default=str(DEFAULT_SGDK))
     ap.add_argument("--consola", default=str(ROOT / "out" / "md" / "console"))
     ap.add_argument("--out", default=str(ROOT / "out" / "md"))
-    ap.add_argument("--depurar", action="store_true", help="controlador con el puerto de depuración del banco")
+    ap.add_argument("--depurar", action="store_true", help="driver with the debug port of the test bench")
     ap.add_argument("--exacto", action="store_true",
-                    help="el juego hace también el trabajo de su blitter (al ciclo con el Amiga, para comparar)")
-    ap.add_argument("--sin-sonido", action="store_true", help="ROM de pruebas sin ningún sonido (el banco no carga las de 8 MB)")
+                    help="the game also does its blitter work (cycle-exact with the Amiga, to compare)")
+    ap.add_argument("--sin-sonido", action="store_true", help="test ROM with no sound at all (the bench does not load 8 MB ones)")
     ap.add_argument("--sin-intro", action="store_true",
-                    help="sin la intro del disco 1 ni el aviso del arranque (el banco de pruebas arranca en el juego)")
-    ap.add_argument("--sin-gancho", default="", help="enganches que no se ponen, separados por comas (para buscar cuál "
-                    "cambia la partida: esa rutina la hace el juego)")
+                    help="without the disk 1 intro or the start-up notice (the test bench starts in the game)")
+    ap.add_argument("--sin-gancho", default="", help="hooks to leave out, comma separated (to find which one "
+                    "changes the game: the game runs that routine itself)")
     ap.add_argument("--contador", action="store_true",
-                    help="contador de imágenes perdidas bajo el marcador (total y peor paso)")
-    ap.add_argument("--mp3", help="música grabada: el MP3 de la canción (01-Megablast.mp3 de la carpeta music del "
-                    "port de PC); ROM de 8 MB")
+                    help="lost frame counter under the status panel (total and worst step)")
+    ap.add_argument("--mp3", help="recorded music: the MP3 of the song (01-Megablast.mp3 from the music folder of the "
+                    "PC port); 8 MB ROM")
     ap.add_argument("--efectos-prueba", action="store_true",
-                    help="con --mp3: sin juego ni música, los 41 efectos uno tras otro cada 2 s (port/effects.c)")
-    ap.add_argument("--bucle", help="con --mp3: HASTA,VUELTA en muestras a 44100 Hz (para probar otros puntos)")
+                    help="with --mp3: no game or music, the 41 effects one after another every 2 s (port/effects.c)")
+    ap.add_argument("--bucle", help="with --mp3: END,RETURN in samples at 44100 Hz (to try other loop points)")
     args = ap.parse_args()
     if args.depurar:
         CFLAGS.append("-DDEPURAR")
@@ -404,7 +404,7 @@ def main():
     if args.sin_sonido or args.exacto:     # la ROM exacta es para comparar la lógica con el Amiga: sin sonido
         CFLAGS.append("-DSIN_SONIDO")
     elif not args.mp3:
-        raise SystemExit("falta --mp3: la música grabada es obligatoria (01-Megablast.mp3)")
+        raise SystemExit("--mp3 missing: the recorded music is mandatory (01-Megablast.mp3)")
     asflags = ["-Wa,--defsym,EXACTO=1"] if args.exacto else []
     if args.depurar:
         asflags.append("-Wa,--defsym,DEPURAR=1")
@@ -413,11 +413,11 @@ def main():
     if args.sin_intro or args.exacto:
         CFLAGS.append("-DSIN_AVISO")        # las ROMs de pruebas entran directas (partidas grabadas por imagen)
     if args.mp3 and args.exacto:
-        raise SystemExit("--mp3 y --exacto no van juntos (la ROM exacta no tiene sonido)")
+        raise SystemExit("--mp3 and --exacto do not go together (the exact ROM has no sound)")
     bin_dir = Path(args.sgdk) / "bin"
     gcc, nm = bin_dir / "gcc.exe", bin_dir / "nm.exe"
     if not gcc.exists():
-        raise SystemExit("no encuentro el gcc de SGDK en " + str(bin_dir))
+        raise SystemExit("SGDK gcc not found in " + str(bin_dir))
     ENV["PATH"] = str(bin_dir) + os.pathsep + ENV.get("PATH", "")
     cons_dir = Path(args.consola)
     cons = json.loads((cons_dir / "console.json").read_text(encoding="ascii"))
@@ -497,7 +497,7 @@ def main():
                                       jefe5_tiles(juego, base5) if base5 <= far < cons["rom_base"]["level6"] else None)
         except IndexError:
             continue
-        nombre = "nivel_%d" % int(sec)
+        nombre = "level_%d" % int(sec)
         directa, junto = til.tabla(LEJANA_CELDA + len(cel.lista) - 1)
         datos = {"fc": cel.datos()[32:], "ft": tabla, "tc": til.datos(), "td": directa, "tj": junto}
         for k, v in datos.items():
@@ -509,7 +509,7 @@ def main():
         assert til.sitios <= 584, "TIL_SITIOS (scene.c)"
         niveles.append((far, nombre, len(cel.lista) - 1, til.sitios, til.trio))
         sitios_jefe[far] = (til.sitios_base, til.umbral)
-        print("nivel (sector %s): capa lejana %d celdas, tiles %d (%d celdas en %d sitios), píxeles de color equivocado %d" % (
+        print("level (sector %s): far layer %d cells, tiles %d (%d cells in %d slots), pixels of wrong colour %d" % (
             sec, len(cel.lista) - 1, len(til.tids), len(til.orden), til.sitios, til.mal))
     # Catálogo de patrones de los objetos (catalogue.py): por nivel, claves ordenadas y dónde están sus patrones.
     cat = catalogue.Catalogo()
@@ -527,7 +527,7 @@ def main():
         # (los gráficos residentes, los mismos en todos los niveles: así están en el mismo sitio del catálogo)
         todas = catalogue.claves_nivel(juego, set(claves.get(far, [])) | residentes, claves_tiles[far], residente, modulo)
         n = cat.nivel(far, juego, sorted(todas), trio, len(juego), rayos)
-        print("catálogo %s: %d claves" % (nombre, n))
+        print("catalogue %s: %d keys" % (nombre, n))
     # patrones en el sitio de los píxeles originales (al montar la ROM: hasta entonces hacen falta los originales)
     # y también en las imágenes de la capa lejana (van convertidas aparte) y, sin el sonido de Paula (con --mp3 los
     # efectos son FM), en las 20 muestras de $1BB80: longitud (4), frecuencia (2) y datos; el juego solo lee eso
@@ -536,7 +536,7 @@ def main():
         a = 0x1BB80
         for _ in range(20):
             n = int.from_bytes(juego[a:a + 4], "big")
-            assert 0 < n < 0x8000, "muestra rara en $%X" % a
+            assert 0 < n < 0x8000, "unexpected sample at $%X" % a
             otros.append((a + 6, a + 6 + n))
             a += 6 + n
     if args.mp3:
@@ -549,8 +549,8 @@ def main():
     (obj / "huecos.txt").write_text("".join("%X %X\n" % h for h in huecos + [(a, a + len(b)) for a, b in notas]),
                                     encoding="ascii")
     patrones_rom += notas
-    print("catálogo: %d gráficos con anotación" % len(notas))
-    print("catálogo: %d KB de patrones y %d KB en el sitio de los originales" % (
+    print("catalogue: %d graphics with a note" % len(notas))
+    print("catalogue: %d KB of patterns and %d KB in place of the originals" % (
         len(cat.datos) // 1024, sum(len(p) for _, p in patrones_rom) // 1024))
     (obj / "catalogue.bin").write_bytes(bytes(cat.datos))
     t.append("niveles:")
@@ -640,7 +640,7 @@ def main():
     # orden de enlazado fijo (el de las ROMs probadas y medidas); un fichero nuevo de port/ hay que apuntarlo aqui
     orden = ("startup.s notice.c driver.c effects.c hooks.s scene.c stars.s intro.c intro_s.s menu.c movement.s "
              "music.c objects.s options.s shop.c").split()
-    assert set(orden) == {p.name for p in PORT.iterdir() if p.suffix in (".c", ".s")}, "port/: falta en el orden"
+    assert set(orden) == {p.name for p in PORT.iterdir() if p.suffix in (".c", ".s")}, "port/: file missing from the link order"
     fuentes = [PORT / n for n in orden] + [obj / "tables.s"]
     for src in fuentes:
         o = obj / (src.stem + ".o")
@@ -664,12 +664,12 @@ def main():
         rom[a:a + len(pat)] = pat
     anotados = {a - 8 for a, _ in notas}
     for a in cabeceras:                 # lo que parece una anotación lo es
-        assert a in anotados or rom[a + 8:a + 10] != catalogue.MAGIA.to_bytes(2, "big"), "anotación falsa en $%X" % a
+        assert a in anotados or rom[a + 8:a + 10] != catalogue.MAGIA.to_bytes(2, "big"), "false note at $%X" % a
     for addr, data in elf_cargas(elf):
         if addr < 0x400:
-            assert addr + len(data) <= 0x400, "el arranque no cabe antes de $400"
+            assert addr + len(data) <= 0x400, "the start-up code does not fit before $400"
         elif addr < ctrl_rom:
-            raise SystemExit("segmento del controlador en $%06X, dentro del juego" % addr)
+            raise SystemExit("driver segment at $%06X, inside the game" % addr)
         end = addr + len(data)
         if end > len(rom):
             rom.extend(bytes(end - len(rom)))
@@ -718,8 +718,8 @@ def main():
         n = len(antes)
         # con 6 bytes o más (jsr o jmp abs.l) se salta directamente al código del controlador, sin el jmp del trampolín
         dest = sym[tramp + "_c"] if n >= 6 else sym[tramp]
-        assert n in (4, 6, 8), "enganche de %d bytes" % n
-        assert n >= 6 or dest < 0x8000, "trampolín fuera del alcance de jsr abs.w"
+        assert n in (4, 6, 8), "hook of %d bytes" % n
+        assert n >= 6 or dest < 0x8000, "trampoline out of reach of jsr abs.w"
         if antes[:2] == b"\x4e\xf9":                 # jmp abs.l: el trampolín vuelve con jmp
             nuevo = bytes.fromhex("4EF9") + dest.to_bytes(4, "big")
         elif tramp in SALTOS:                       # se entra con jmp (el trampolín hace lo que se quitó y sigue)
@@ -739,13 +739,13 @@ def main():
         antes = resolver(antes)
         a = amiga if mod == "game" else cons["rom_base"][mod] + amiga - 0x54E00
         if bytes(rom[a:a + len(antes)]) != antes:
-            raise SystemExit("parche %s $%06X: esperaba %s y hay %s" % (mod, amiga, antes.hex(), rom[a:a + len(antes)].hex()))
+            raise SystemExit("patch %s $%06X: expected %s and found %s" % (mod, amiga, antes.hex(), rom[a:a + len(antes)].hex()))
         rom[a:a + len(nuevo)] = nuevo
     if len(rom) & 1:
         rom.append(0)
     if musica:
         if len(rom) > MUSICA_ROM:
-            raise SystemExit("el juego y el controlador acaban en $%06X, después de donde va la música ($%06X)" % (
+            raise SystemExit("the game and the driver end at $%06X, past where the music goes ($%06X)" % (
                 len(rom), MUSICA_ROM))
         rom.extend(b"\xFF" * (MUSICA_ROM - len(rom)))
         rom.extend(musica[0])
@@ -758,7 +758,7 @@ def main():
     rom[0x1A4:0x1A8] = (len(rom) - 1).to_bytes(4, "big")
     suma_control(rom)
     (out / "x2md.bin").write_bytes(rom)
-    print("ROM: %s (%d KB; controlador en $%06X; RAM del controlador $%06X-$%06X, usada hasta $%06X)" % (
+    print("ROM: %s (%d KB; driver at $%06X; driver RAM $%06X-$%06X, used up to $%06X)" % (
         out / "x2md.bin", len(rom) // 1024, ctrl_rom, cons["ram_lo"], cons["ram_hi"], sym.get("__bss_end", 0)))
 
 

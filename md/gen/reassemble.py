@@ -88,7 +88,7 @@ def sym(value, cls):
 def generate(name, img, mod, out_dir):
     """Escribe <name>.s y mapa_<name>.inc (identidad). Devuelve estadísticas."""
     data = img.data
-    lines = ["| %s: generado por md/gen/reassemble.py a partir de la copia del jugador. No distribuir." % name,
+    lines = ["| %s: made by md/gen/reassemble.py from the player's copy. Do not distribute." % name,
              "    .include \"map_%s.inc\"" % name, "    .text"]
     symbols = {}
     stats = collections.Counter()
@@ -134,7 +134,7 @@ def generate(name, img, mod, out_dir):
             a += 1
     flush()
     (out_dir / ("%s.s" % name)).write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")
-    inc = ["| mapa identidad de %s (A_ = campo de direccion, P_ = inmediato que podria ser puntero)" % name]
+    inc = ["| identity map of %s (A_ = address field, P_ = immediate that could be a pointer)" % name]
     for s in sorted(symbols):
         inc.append("    .equ %s, 0x%X" % (s, symbols[s]))
     (out_dir / ("map_%s.inc" % name)).write_text("\n".join(inc) + "\n", encoding="ascii", newline="\n")
@@ -149,22 +149,22 @@ def assemble_and_compare(name, img, out_dir):
     r = subprocess.run([str(SGDK_BIN / "as.exe"), "-m68000", "-I", str(out_dir), "-o", str(obj),
                         str(out_dir / ("%s.s" % name))], capture_output=True, text=True, env=env)
     if r.returncode:
-        return "as falló: " + r.stderr[:2000]
+        return "as failed: " + r.stderr[:2000]
     subprocess.run([str(SGDK_BIN / "objcopy.exe"), "-O", "binary", "-j", ".text", str(obj), str(binf)], check=True,
                    env=env)
     got = binf.read_bytes()
     if got == img.data:
-        return "idéntico (%d bytes)" % len(got)
+        return "identical (%d bytes)" % len(got)
     n = min(len(got), len(img.data))
     first = next((i for i in range(n) if got[i] != img.data[i]), n)
-    return "DISTINTO: %d frente a %d bytes, primera diferencia en $%X" % (len(got), len(img.data), img.base + first)
+    return "DIFFERENT: %d against %d bytes, first difference at $%X" % (len(got), len(img.data), img.base + first)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--assets", required=True)
     ap.add_argument("--out", default=str(ROOT / "out" / "gen"))
-    ap.add_argument("--comprobar", action="store_true", help="ensamblar con el mapa identidad y comparar con el original")
+    ap.add_argument("--comprobar", action="store_true", help="assemble with the identity map and compare with the original")
     args = ap.parse_args()
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -174,7 +174,7 @@ def main():
     resumen = {}
     for n in names:
         stats, symbols, pcrel = generate(n, imgs[n], mods[n], out_dir)
-        line = "%-7s %5d instr, campos: abs.w %4d, abs.l %4d, imm %3d; %4d símbolos; %4d relativos al PC" % (
+        line = "%-7s %5d instr, fields: abs.w %4d, abs.l %4d, imm %3d; %4d symbols; %4d PC-relative" % (
             n, stats["instr"], stats["absw"], stats["absl"], stats["imml"], stats["simbolos"], stats["pcrel"])
         if args.comprobar:
             line += " | " + assemble_and_compare(n, imgs[n], out_dir)

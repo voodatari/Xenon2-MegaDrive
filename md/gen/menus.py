@@ -236,6 +236,6 @@ def generar(m, carpeta):
         t.append("    .balign 2")
         t.append("%s:" % k)
         t.append('    .incbin "%s"' % (carpeta / (k + ".bin")).as_posix())
-    resumen = "menús: %d+%d letras, zoom %d KB, logotipo %d celdas (%s)" % (
+    resumen = "menus: %d+%d letters, zoom %d KB, logo %d cells (%s)" % (
         n22, n16, len(zoom) // 1024, len(lc) // 32, " ".join(str(v[1]) for v in linfo))
     return t, resumen

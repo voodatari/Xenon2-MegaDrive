@@ -312,7 +312,7 @@ def generar(rom, base6, carpeta):
                 sin_linea += 1
         opaco0 = trio[linea - 1] if linea else 0
         if g is ranura:
-            assert linea, "ranura sin negro opaco"
+            assert linea, "slot without opaque black"
             opaco_ranura = opaco0
         c0 = len(datos) // 32
         p0 = len(pz_t)
@@ -392,7 +392,7 @@ def generar(rom, base6, carpeta):
           "    .balign 2", "tienda_spr_celdas:", '    .incbin "%s"' % (carpeta / "tienda_spr.bin").as_posix()]
     assert len(lista) <= 400, "port/shop.c: NGID"
     mayor = max(g[1] for g in gid_t)
-    resumen = ("tienda: fondo %d celdas (bocas %s, 2 jugadores %d), %d sprites en %d celdas (el mayor %d), "
-               "trío %s, %d sin negro opaco" % (len(cel.lista), [len(p) for p in parches[:3]], len(parches[3]),
+    resumen = ("shop: background %d cells (mouths %s, 2 players %d), %d sprites in %d cells (largest %d), "
+               "trio %s, %d without opaque black" % (len(cel.lista), [len(p) for p in parches[:3]], len(parches[3]),
                                                 len(lista), len(datos) // 32, mayor, trio, sin_linea))
     return t, resumen, imgs

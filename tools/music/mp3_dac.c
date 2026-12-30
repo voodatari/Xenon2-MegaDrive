@@ -3,7 +3,7 @@
 // mono, 8 bits sin signo, a la frecuencia del temporizador A, con un bucle que cierra sin salto.
 //
 //   mp3_dac ENTRADA.mp3 SALIDA.bin --tasa HZ --hasta N --vuelta N [--base 44100] [--pico DB] [--forma 0|1|2]
-//           [--alinear N] [--wav PRUEBA.wav] [--wav-bucle BUCLE.wav] [--ref HUELLA]
+//           [--alinear N] [--wav TEST.wav] [--wav-bucle LOOP.wav] [--ref FINGERPRINT]
 //
 // Con --ref (md/megablast.ref, la huella de la grabación sobre la que se eligieron los puntos: la técnica del port de
 // PC, su src/soundtrack.cpp) comprueba que el MP3 es esa grabación y la desplaza para que la muestra 0 sea la de la
@@ -186,7 +186,7 @@ static inline float x_de(long n) {
 
 static void wav(const char* nombre, const uint8_t* a, long na, const uint8_t* b, long nb, uint32_t tasa) {
     FILE* f = fopen(nombre, "wb");
-    if (!f) { fprintf(stderr, "no puedo escribir %s\n", nombre); exit(1); }
+    if (!f) { fprintf(stderr, "cannot write %s\n", nombre); exit(1); }
     uint32_t datos = (uint32_t)(na + nb);
     uint8_t c[44];
     memcpy(c, "RIFF", 4);
@@ -224,25 +224,25 @@ int main(int argc, char** argv) {
         else if (!strcmp(a, "--wav-bucle") && v) wav2 = argv[++i];
         else if (!ent) ent = a;
         else if (!sal) sal = a;
-        else { fprintf(stderr, "no entiendo %s\n", a); return 2; }
+        else { fprintf(stderr, "unknown option %s\n", a); return 2; }
     }
     if (!ent || !sal || tasa <= 0 || hasta <= 0 || vuelta < 0 || vuelta >= hasta || forma < 0 || forma > 2 || alinear < 1) {
-        fprintf(stderr, "uso: mp3_dac ENTRADA.mp3 SALIDA.bin --tasa HZ --hasta N --vuelta N [--base 44100] [--pico DB]"
-                        " [--forma 0|1|2] [--alinear N] [--wav PRUEBA.wav] [--wav-bucle BUCLE.wav] [--ref HUELLA]\n");
+        fprintf(stderr, "usage: mp3_dac INPUT.mp3 OUTPUT.bin --tasa HZ --hasta N --vuelta N [--base 44100] [--pico DB]"
+                        " [--forma 0|1|2] [--alinear N] [--wav TEST.wav] [--wav-bucle LOOP.wav] [--ref FINGERPRINT]\n");
         return 2;
     }
     FILE* f = fopen(ent, "rb");
-    if (!f) { fprintf(stderr, "no puedo abrir %s\n", ent); return 1; }
+    if (!f) { fprintf(stderr, "cannot open %s\n", ent); return 1; }
     fseek(f, 0, SEEK_END);
     long tam = ftell(f);
     fseek(f, 0, SEEK_SET);
     uint8_t* mp3 = malloc((size_t)tam);
-    if (!mp3 || fread(mp3, 1, (size_t)tam, f) != (size_t)tam) { fprintf(stderr, "no puedo leer %s\n", ent); return 1; }
+    if (!mp3 || fread(mp3, 1, (size_t)tam, f) != (size_t)tam) { fprintf(stderr, "cannot read %s\n", ent); return 1; }
     fclose(f);
     static mp3dec_t dec;
     mp3dec_file_info_t info;
     if (mp3dec_load_buf(&dec, mp3, (size_t)tam, &info, 0, 0) || !info.samples || info.channels < 1) {
-        fprintf(stderr, "%s: no es un MP3 que entienda\n", ent);
+        fprintf(stderr, "%s: not an MP3 I can read\n", ent);
         return 1;
     }
     free(mp3);
@@ -258,17 +258,17 @@ int main(int argc, char** argv) {
     int coincide = 0;
     if (ref) {
         Huella h;
-        if (!leer_huella(ref, &h)) { fprintf(stderr, "no puedo leer la huella %s\n", ref); return 1; }
+        if (!leer_huella(ref, &h)) { fprintf(stderr, "cannot read the fingerprint %s\n", ref); return 1; }
         long nu;
         float* u = envolvente(info.buffer, n_mono, can, hz, &nu);
         if (hz < 8000 || !alinear_huella(&h, u, nu, &desfase, &coincide)) {
-            fprintf(stderr, "%s: no es la grabación de Megablast con la que se eligieron los puntos\n", ent);
+            fprintf(stderr, "%s: not the Megablast recording the loop points were chosen with\n", ent);
             return 3;
         }
         free(u);
         if (fabs(desfase) >= 0.0005) {          // que la muestra 0 sea la de la huella
             const long salto = (long)llround(desfase * hz), n = n_mono - salto;
-            if (n <= 0) { fprintf(stderr, "%s: la grabación es demasiado corta\n", ent); return 3; }
+            if (n <= 0) { fprintf(stderr, "%s: the recording is too short\n", ent); return 3; }
             float* m = malloc(sizeof(float) * (size_t)n);
             for (long i = 0; i < n; ++i) m[i] = i + salto >= 0 ? mono[i + salto] : 0;
             free(mono);
@@ -281,7 +281,7 @@ int main(int argc, char** argv) {
     hasta = lround((double)hasta * hz / base);
     vuelta = lround((double)vuelta * hz / base);
     if (hasta > n_mono) {
-        fprintf(stderr, "%s: dura %ld muestras y el bucle acaba en la %ld\n", ent, n_mono, hasta);
+        fprintf(stderr, "%s: it lasts %ld samples and the loop ends at sample %ld\n", ent, n_mono, hasta);
         return 1;
     }
     // tasa efectiva: el bucle (hasta - vuelta) ocupa un número de muestras de salida múltiplo de alinear
@@ -344,7 +344,7 @@ int main(int argc, char** argv) {
         q[k] = (uint8_t)((int)r + 128);
     }
     f = fopen(sal, "wb");
-    if (!f || fwrite(q, 1, (size_t)fin, f) != (size_t)fin) { fprintf(stderr, "no puedo escribir %s\n", sal); return 1; }
+    if (!f || fwrite(q, 1, (size_t)fin, f) != (size_t)fin) { fprintf(stderr, "cannot write %s\n", sal); return 1; }
     fclose(f);
     double tasa_ef = hz / paso;
     if (wav1) wav(wav1, q, fin, 0, 0, (uint32_t)lround(tasa_ef));

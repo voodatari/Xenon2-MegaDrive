@@ -147,7 +147,7 @@ def simular_sintetico(m, d, maximo=400):
             while S > 0 and salida[S - 1] == salida[S - 1 + P]:
                 S -= 1
             return salida[:S + P], largo, S
-    raise SystemExit("efecto %02X: sin final ni bucle" % d)
+    raise SystemExit("effect %02X: no end and no loop" % d)
 
 
 def muestras(m):
@@ -332,7 +332,7 @@ def generar(juego):
         for fm, tl, at, n in filas:
             t.append("    .word %d; .byte %d, %d; .word %d" % (fm, tl, at, n))
         total += 6 + 6 * len(filas)
-    resumen = "efectos: %d guiones, %d bytes (%s)" % (len(g), total, " ".join(
+    resumen = "effects: %d scripts, %d bytes (%s)" % (len(g), total, " ".join(
         "%02X:%d%s" % (k, len(f), "b" if b is not None else "") for k, (_, f, b) in sorted(g.items())))
     return t, resumen
 
@@ -374,16 +374,16 @@ def tienda_dac(modulo, base6, detras, hasta, tasa, ganancia_db):
         trozos.append((sitio, y))
         sitio += len(y)
     if sitio > tope:
-        raise SystemExit("tienda: las voces no caben donde estaban sus muestras (sobran %d bytes)" % (sitio - tope))
+        raise SystemExit("shop: the voices do not fit where their samples were (%d bytes too many)" % (sitio - tope))
     # la página de 512 KB en que acaba la música es la última que pone music.c en el mapa: la puerta, en la misma
     fin = detras + len(sonidos[3])
     if detras % 256 or fin > hasta or (fin - 1) >> 19 != (detras - 1) >> 19:
-        raise SystemExit("tienda: detrás de la música ($%06X) no caben los %d KB del sonido de la puerta" % (
+        raise SystemExit("shop: the %d KB of the door sound do not fit after the music ($%06X)" % (
             detras, len(sonidos[3]) // 1024))
     trozos.append((detras, sonidos[3]))
     t = ["    .section .rodata", "    .globl tienda_muestras", "    .even", "tienda_muestras:"]
     t += ["    .long 0x%X, 0x%X, 0x%X" % (p, p + len(y) - SILENCIO_TIENDA, p + len(y)) for p, y in trozos]
-    return t, trozos, "tienda: muestras de %s s para el DAC (%d KB)" % (
+    return t, trozos, "shop: samples of %s s for the DAC (%d KB)" % (
         " ".join("%.2f" % s for s in seg), sum(map(len, sonidos)) // 1024)
 
 
@@ -437,5 +437,5 @@ if __name__ == "__main__":
             escribir_wav(d / ("efecto_%02X.wav" % k), original(m, k), 22050)
     else:
         for k, (inst, filas, bucle) in sorted(guiones(m).items()):
-            print("%02X inst %d, %d imágenes%s: %s" % (k, inst, len(filas), "" if bucle is None else " bucle %d" % bucle,
+            print("%02X inst %d, %d frames%s: %s" % (k, inst, len(filas), "" if bucle is None else " loop %d" % bucle,
                   " ".join("%04X/%d/%d/%d" % f for f in filas[:12])))

@@ -395,7 +395,7 @@ class Layout:
         self.free_lo = cur
         self.free_hi = self.map_dst
         if self.free_lo > self.free_hi:
-            raise SystemExit("la RAM alta no alcanza")
+            raise SystemExit("not enough high RAM")
         self.mod_rom_base = mod_rom_base
         self.mod_end = mod_end
 
@@ -455,11 +455,11 @@ class Layout:
                     return self.thunk_for(off)
                 if off < HDR_LEN:
                     return self.hdr_dst + off
-                self.report.append("residente %s apunta dentro del módulo: $%06X" % (
-                    "$%06X" % field.pc if field else "(dato)", v))
+                self.report.append("resident %s points inside the module: $%06X" % (
+                    "$%06X" % field.pc if field else "(data)", v))
                 return None
             if v >= self.mod_end[ctx] and v != self.mod_end[ctx]:
-                self.report.append("%s: dirección $%06X pasada del final del módulo" % (ctx, v))
+                self.report.append("%s: address $%06X past the end of the module" % (ctx, v))
                 return None
             for (lo, hi), d in self.mod_islands[ctx].items():
                 if lo <= v < hi:
@@ -521,16 +521,16 @@ def relocate_image(name, img, fields, layout, ptr_locs, base_out):
             if nv is None or nv - v24 == base_out - img.base:
                 continue   # el dato se mueve con el código: el desplazamiento sigue valiendo
             if f.cls == "pcx":
-                layout.report.append("%s $%06X: lectura (d8,PC,Xn) de $%06X movida: no se puede convertir" % (
+                layout.report.append("%s $%06X: (d8,PC,Xn) read of $%06X moved: cannot be converted" % (
                     name, f.pc, v24))
                 continue
             if not (SHADOW <= nv <= 0xFFFFFF):
-                layout.report.append("%s $%06X: lectura relativa al PC de $%06X -> $%06X fuera de la ventana abs.w" % (
+                layout.report.append("%s $%06X: PC-relative read of $%06X -> $%06X outside the abs.w window" % (
                     name, f.pc, v24, nv))
                 continue
             op = (data[f.pc - img.base] << 8) | data[f.pc - img.base + 1]
             if op & 0x3F != 0x3A:
-                layout.report.append("%s $%06X: relativo al PC sin el modo en los bits 0-5 (op %04X)" % (name, f.pc, op))
+                layout.report.append("%s $%06X: PC-relative without the mode in bits 0-5 (op %04X)" % (name, f.pc, op))
                 continue
             put(f.pc, 2, (op & ~0x3F) | 0x38)
             put(f.pc + f.off, 2, nv & 0xFFFF)
@@ -543,7 +543,7 @@ def relocate_image(name, img, fields, layout, ptr_locs, base_out):
                 t = target if t is None else long_value(0, t)      # sin traducir: se queda donde está
                 b = base if b is None else long_value(0, b)
                 put(f.pc + f.off, 4, (t - b) & 0xFFFFFFFF)
-                stats["diferencia"] += 1
+                stats["difference"] += 1
                 continue
             if f.op == "cmpi" and f.dst_kind == "dn":
                 continue
@@ -552,14 +552,14 @@ def relocate_image(name, img, fields, layout, ptr_locs, base_out):
             if (name, f.pc) in IMM_NOT_POINTER:
                 continue
         if (name, f.pc) in HUD_KEEP_SCREEN and any(lo <= v24 < hi for lo, hi in HUD_RANGES):
-            stats["pantalla sin marcador"] += 1
+            stats["screen without panel"] += 1
             continue
         nv = layout.map_value(v24, name, f)
         if nv is None:
             continue
         if f.n == 2:
             if not (SHADOW <= nv <= 0xFFFFFF):
-                layout.report.append("%s $%06X: abs.w a $%06X -> $%06X no cabe en abs.w" % (name, f.pc, v24, nv))
+                layout.report.append("%s $%06X: abs.w to $%06X -> $%06X does not fit in abs.w" % (name, f.pc, v24, nv))
                 continue
             put(f.pc + f.off, 2, nv & 0xFFFF)
         else:
@@ -574,19 +574,19 @@ def relocate_image(name, img, fields, layout, ptr_locs, base_out):
         if nv is None:
             continue
         data[o:o + 4] = long_value(v, nv).to_bytes(4, "big")
-        stats["puntero en datos"] += 1
+        stats["pointer in data"] += 1
     return data, stats
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--assets", required=True)
-    ap.add_argument("--accesos", required=True, help="carpeta con los .acc / .acc.mN del banco (modo amiga)")
+    ap.add_argument("--accesos", required=True, help="folder with the bench .acc / .acc.mN files (amiga mode)")
     ap.add_argument("--out", default=str(ROOT / "out" / "md"))
     ap.add_argument("--consola", action="store_true",
-                    help="registros del hardware del Amiga a RAM (ROM para la consola, con el controlador)")
+                    help="Amiga hardware registers moved to RAM (ROM for the console, with the driver)")
     ap.add_argument("--original", action="store_true",
-                    help="en el banco, las instrucciones que leen código como dato leen la imagen original")
+                    help="on the bench, instructions that read code as data read the original image")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -635,7 +635,7 @@ def main():
             nuevas += len(m.code) - antes
             for v in sorted(cand):
                 sin_confirmar.add((n, v))
-        return t, "%-7s instrucciones: %d descubiertas, %d de confianza (%d por punteros)" % (
+        return t, "%-7s instructions: %d found, %d trusted (%d through pointers)" % (
             n, len(mods[n].code), len(t), nuevas)
 
     routines = set()
@@ -657,9 +657,9 @@ def main():
             table_report += ["%s $%06X=%08X" % (n, a, v) for a, v in added]
             if not added:
                 last = max(a for a in trusted[n] if a < MOD_BASE + 0x4000)
-                table_report += ["%s $%06X=%08X (sin tabla: no se toca)" % (n, a, v) for a, v in rest if a < last]
+                table_report += ["%s $%06X=%08X (no table: left alone)" % (n, a, v) for a, v in rest if a < last]
                 break
-            print("%-7s punteros añadidos al completar tablas: %d" % (n, len(added)))
+            print("%-7s pointers added when completing tables: %d" % (n, len(added)))
             trusted[n], resumen = trust(n)          # las rutinas a las que apuntan también son código
         if n != "game":
             print(resumen)
@@ -674,7 +674,7 @@ def main():
     trusted["game"], resumen = trust("game")
     print(resumen)
     for n, v in sorted(sin_confirmar):
-        print("%-7s rutina apuntada sin confirmar: $%06X" % (n, v))
+        print("%-7s unconfirmed pointed routine: $%06X" % (n, v))
     fields = {n: collect_fields(imgs[n], mods[n], trusted[n]) for n in names}
     if args.consola:
         # Una dirección del hardware del Amiga no se confunde con un dato: también se cambia en el código que solo
@@ -690,7 +690,7 @@ def main():
                      if (f.pc, f.off) not in have and f.cls in ("abs", "imm") and is_hw(f.val)
                      and not (n == "game" and dead[0] <= f.pc < dead[1])]
             for f in extra:
-                print("%s $%06X: dirección del hardware $%06X en código no confirmado: se cambia" % (n, f.pc, f.val))
+                print("%s $%06X: hardware address $%06X in unconfirmed code: changed" % (n, f.pc, f.val))
             fields[n] += extra
 
     def code_bytes(n):
@@ -719,17 +719,17 @@ def main():
     ends = {f.val & 0xFFFFFF for f in fields["game"] if f.op in ("cmpi", "cmpa", "cmp")}
     base_islands, ext = extend_islands(base_islands, targets, acc_game, 0, code["game"], LOW_END, BLOCK_LO, ends)
     for lo, hi, nlo, nhi in ext:
-        print("isla del residente $%06X-$%06X ampliada a $%06X-$%06X" % (lo, hi, nlo, nhi))
+        print("resident island $%06X-$%06X extended to $%06X-$%06X" % (lo, hi, nlo, nhi))
     game_islands, grew = close_islands(base_islands, pc_ranges.get(-1, ()), LOW_END, BLOCK_LO)
     game_islands = [r for r in game_islands if not (r[0] >= SOUND[0] and r[1] <= SOUND[1])]
     for pc, lo, hi in grew:
-        print("isla del residente ampliada por $%06X: $%06X-$%06X" % (pc, lo, hi))
+        print("resident island extended by $%06X: $%06X-$%06X" % (pc, lo, hi))
     game_islands = sorted(game_islands + [SOUND])
     # una isla no debe tocar código ejecutable
     for lo, hi in game_islands:
         clash = [a for a in range(lo, hi) if a in code["game"]]
         if clash:
-            print("aviso: la isla $%06X-$%06X pisa código en $%06X" % (lo, hi, clash[0]))
+            print("warning: island $%06X-$%06X overlaps code at $%06X" % (lo, hi, clash[0]))
 
     # Islas de cada módulo.
     mod_islands = {}
@@ -767,16 +767,16 @@ def main():
                                   MOD_BASE + (HDR_LEN if n != SHOP else 0), min(img.end, MAP_END_AMIGA - MAP_SIZE),
                                   ends)
         for lo, hi, nlo, nhi in ext:
-            print("isla de %s $%06X-$%06X ampliada a $%06X-$%06X" % (n, lo, hi, nlo, nhi))
+            print("island of %s $%06X-$%06X extended to $%06X-$%06X" % (n, lo, hi, nlo, nhi))
         src_lo = int.from_bytes(img.data[4:8], "big") & 0xFFFFFF if n != SHOP else 0
         isl, grew = close_islands(isl, pc_ranges.get(MODULE_SECTOR[n], ()), MOD_BASE + (HDR_LEN if n != SHOP else 0),
                                   min(img.end, MAP_END_AMIGA - MAP_SIZE))
         for pc, lo, hi in grew:
-            print("isla de %s ampliada por $%06X: $%06X-$%06X" % (n, pc, lo, hi))
+            print("island of %s extended by $%06X: $%06X-$%06X" % (n, pc, lo, hi))
         isl = [r for r in isl if not any(r[0] >= lo and r[1] <= hi for lo, hi in whole)]
         for lo, hi in whole:
             if any(r[0] < hi and r[1] > lo for r in isl):
-                raise SystemExit("%s: una isla se cruza con la zona entera $%06X-$%06X" % (n, lo, hi))
+                raise SystemExit("%s: an island crosses the whole zone $%06X-$%06X" % (n, lo, hi))
         mod_islands[n] = sorted(isl + whole)
 
     rom_base = {}
@@ -789,7 +789,7 @@ def main():
                     {n: frozenset(trusted[n]) for n in names[1:]}, hw=args.consola)
 
     rom = bytearray(templates_at + 0x2000)
-    lines = ["# mapa para bench.exe --modo md, generado por md/gen/relocate.py"]
+    lines = ["# map for bench.exe --modo md, made by md/gen/relocate.py"]
     report = []
     # Residente
     ptr_report = []
@@ -809,7 +809,7 @@ def main():
             keep.add(loc)
         for pc in sorted(groups):
             g = groups[pc]
-            ptr_report.append("%s lector $%06X: %d punteros, p. ej. %s" % (
+            ptr_report.append("%s reader $%06X: %d pointers, e.g. %s" % (
                 name, pc, len(g), " ".join("$%06X=%08X" % x for x in g[:4])))
         return keep
 
@@ -833,18 +833,18 @@ def main():
             if mn != n:
                 continue
             o = pc - MOD_BASE
-            assert data[o:o + 4] == bytes([0x33, 0xFC, 0xFF, 0xFF]), "%s $%06X no es move.w #$FFFF,abs.l" % (n, pc)
+            assert data[o:o + 4] == bytes([0x33, 0xFC, 0xFF, 0xFF]), "%s $%06X is not move.w #$FFFF,abs.l" % (n, pc)
             table = int.from_bytes(imgs[n].data[hoff:hoff + 4], "big") & 0xFFFFFF
             t = table
             while int.from_bytes(imgs[n].data[t - MOD_BASE:t - MOD_BASE + 2], "big") < 0x8000:
                 t += EVENT_STRIDE
             rt, rtable = rom_base[n] + t - MOD_BASE, rom_base[n] + table - MOD_BASE
-            assert rt >> 16 == rtable >> 16, "el cierre de la tabla cae en otra página de 64 KB"
+            assert rt >> 16 == rtable >> 16, "the end of the table falls in another 64 KB page"
             data[o:o + 8] = bytes([0x31, 0xFC]) + (rt & 0xFFFF).to_bytes(2, "big") + \
                 ((layout.hdr_dst + hoff + 2) & 0xFFFF).to_bytes(2, "big") + bytes([0x4E, 0x71])
-            st["cierre de tabla"] += 1
+            st["table end"] += 1
         rom[rom_base[n]:rom_base[n] + len(data)] = data
-        report.append("%s: en ROM $%06X-$%06X; %s" % (n, rom_base[n], rom_base[n] + len(data),
+        report.append("%s: in ROM $%06X-$%06X; %s" % (n, rom_base[n], rom_base[n] + len(data),
                                                      ", ".join("%s %d" % kv for kv in sorted(st.items()))))
     # Plantillas por módulo: cabecera (reubicada, tal como queda en la copia de ROM) y trampolines.
     t = templates_at
@@ -966,26 +966,26 @@ def main():
         (out / "console.json").write_text(json.dumps(cons, indent=1) + "\n", encoding="ascii", newline="\n")
     (out / "console_rom.bin").write_bytes(rom)
 
-    rep = ["Reubicación para la Mega Drive", ""]
-    rep.append("RAM: bloque $%06X-$%06X; ventana baja $%06X-$%06X; mapa $%06X-$%06X; cabecera $%06X; "
-               "trampolines $%06X; islas de módulo desde $%06X; libre desde $%06X (%d bytes hasta $1000000)" % (
+    rep = ["Relocation for the Mega Drive", ""]
+    rep.append("RAM: block $%06X-$%06X; low window $%06X-$%06X; map $%06X-$%06X; header $%06X; "
+               "trampolines $%06X; module islands from $%06X; free from $%06X (%d bytes up to $1000000)" % (
                    BLOCK_DST, BLOCK_DST + BLOCK_HI - BLOCK_LO, SHADOW, SHADOW + LOW_END, layout.map_dst,
                    layout.map_end_dst, layout.hdr_dst, layout.thunk_dst, layout.mod_ram, layout.free_lo,
                    0x1000000 - layout.free_lo))
-    rep.append("islas del residente: " + " ".join("$%06X-$%06X->$%06X" % (lo, hi, d)
+    rep.append("resident islands: " + " ".join("$%06X-$%06X->$%06X" % (lo, hi, d)
                                                     for (lo, hi), d in layout.game_islands.items()))
     for n in names[1:]:
-        rep.append("islas de %s: %s" % (n, " ".join("$%06X-$%06X" % r for r in mod_islands[n])))
-    rep += ["", "Instrucciones que leen código como dato (pc: rango leído; en la consola hay que tratarlas aparte):"]
-    rep += ["  %s $%06X: %s $%06X-$%06X" % ("residente" if pc < 0x40000 else "módulo (sector %d)" % m if m >= 0 else
-                                            "módulo", pc, "código" if k == "C" else "espejo", lo, hi)
+        rep.append("islands of %s: %s" % (n, " ".join("$%06X-$%06X" % r for r in mod_islands[n])))
+    rep += ["", "Instructions that read code as data (pc: range read; on the console they need separate handling):"]
+    rep += ["  %s $%06X: %s $%06X-$%06X" % ("resident" if pc < 0x40000 else "module (sector %d)" % m if m >= 0 else
+                                            "module", pc, "code" if k == "C" else "mirror", lo, hi)
             for m, pc, lo, hi, k in code_reads]
-    rep += [""] + report + [""] + sorted(set(layout.report)) + ["", "Punteros en datos por instrucción lectora:"] + ptr_report + \
-        ["", "Punteros añadidos al completar las tablas:"] + table_report
+    rep += [""] + report + [""] + sorted(set(layout.report)) + ["", "Pointers in data by reading instruction:"] + ptr_report + \
+        ["", "Pointers added when completing the tables:"] + table_report
     (out / "relocation_report.txt").write_text("\n".join(rep) + "\n", encoding="utf-8", newline="\n")
     print("\n".join(rep[:6 + len(names)]))
-    print("avisos: %d (ver %s)" % (len(set(layout.report)), out / "relocation_report.txt"))
-    print("ROM del banco: %s (%d bytes)" % (out / "console_rom.bin", len(rom)))
+    print("warnings: %d (see %s)" % (len(set(layout.report)), out / "relocation_report.txt"))
+    print("bench ROM: %s (%d bytes)" % (out / "console_rom.bin", len(rom)))
 
 
 if __name__ == "__main__":
