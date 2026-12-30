@@ -299,6 +299,7 @@ def generar(rom, base6, carpeta):
     lista = [graf[k] for k in claves] + ruidos + [ranura, ranura] + [punto]
     gid_t, pz_t, datos = [], [], bytearray()
     sin_linea = 0
+    compuestos = {id(graf[k]) for k in claves if k & 0x01000000 and not k & 0x80000000}
     for g in lista:
         linea = 0
         cols = g.colores()
@@ -322,7 +323,9 @@ def generar(rom, base6, carpeta):
             pz_t.append((g.dx + bx, g.dy + by, (cw - 1) << 2 | (ch - 1), off))
         ncel = len(datos) // 32 - c0
         assert ncel <= 255 and g.w <= 255 and g.h <= 255
-        gid_t.append((c0, ncel, len(pz_t) - p0, p0, g.w, g.h, 1 if g.opaco else 0, linea, g.dx, g.dy))
+        # bit 1: objeto sobre el fondo de su casilla (port/tienda.c le da un sitio fijo en la VRAM)
+        casilla = 2 if id(g) in compuestos and ncel == 16 else 0
+        gid_t.append((c0, ncel, len(pz_t) - p0, p0, g.w, g.h, (1 if g.opaco else 0) | casilla, linea, g.dx, g.dy))
     # la persiana y 4 ruidos, por columnas de 8 puntos (28 filas de 4 bytes): trozos de esto van a las ranuras
     def columnas(px):
         return b"".join(bytes(((px[y][x] or opaco_ranura) << 4) | (px[y][x + 1] or opaco_ranura)
@@ -341,10 +344,15 @@ def generar(rom, base6, carpeta):
 
     (carpeta / "tienda_fondo.bin").write_bytes(b"".join(celda_bytes(p) for p in cel.lista))
     (carpeta / "tienda_spr.bin").write_bytes(bytes(datos))
+    # número de dibujo de cada celda (las iguales, el mismo): de un paso al siguiente una casilla solo cambia unas 4 de
+    # sus 16 celdas, y solo esas se suben
+    vistas = {}
+    (carpeta / "tienda_ids.bin").write_bytes(b"".join(
+        vistas.setdefault(bytes(datos[i:i + 32]), len(vistas)).to_bytes(2, "big") for i in range(0, len(datos), 32)))
     t = ["    .section .rodata", "    .even",
          "    .globl tienda_fondo_n, tienda_fondo_mapa, tienda_parches, tienda_trio, tienda_ngid, tienda_claves",
          "    .globl tienda_clave_gid, tienda_hash, tienda_gid, tienda_piezas, tienda_letras, tienda_digitos, tienda_nclaves",
-         "    .globl tienda_fondo_celdas, tienda_spr_celdas, tienda_persiana",
+         "    .globl tienda_fondo_celdas, tienda_spr_celdas, tienda_persiana, tienda_spr_ids",
          "tienda_fondo_n: .word %d" % len(cel.lista),
          "tienda_trio: .byte %d, %d, %d, 0" % tuple(trio),
          "tienda_nclaves: .word %d" % len(claves),
@@ -378,6 +386,7 @@ def generar(rom, base6, carpeta):
     t += ["    .byte " + ", ".join(str(b) for b in letras[i:i + 32]) for i in range(0, len(letras), 32)]
     t.append("tienda_digitos:")
     t += ["    .byte " + ", ".join(str(b) for b in cifras[i:i + 32]) for i in range(0, len(cifras), 32)]
+    t += ["    .balign 2", "tienda_spr_ids:", '    .incbin "%s"' % (carpeta / "tienda_ids.bin").as_posix()]
     t += ["    .balign 4096", "tienda_persiana:", '    .incbin "%s"' % (carpeta / "tienda_persiana.bin").as_posix()]
     t += ["    .balign 2", "tienda_fondo_celdas:", '    .incbin "%s"' % (carpeta / "tienda_fondo.bin").as_posix(),
           "    .balign 2", "tienda_spr_celdas:", '    .incbin "%s"' % (carpeta / "tienda_spr.bin").as_posix()]
