@@ -25,7 +25,7 @@ import recomp  # noqa: E402
 READ_ONLY_DST = {"cmp", "cmpi", "cmpa", "cmpm", "tst", "btst", "chk", "jmp", "jsr", "lea", "pea"}
 CHIP_END = 0x80000
 
-# Zonas del mapa de memoria del Amiga (CLAUDE.md / memory-map.md).
+# Zonas del mapa de memoria del Amiga (knowledge/re-notes/memory-map.md).
 ZONES = [
     (0x000000, 0x000400, "vectores"),
     (0x000400, 0x009658, "codigo+vars residentes"),

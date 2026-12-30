@@ -37,7 +37,7 @@ From the command line
 
 Licence
 -------
-GPL-3.0-or-later. Source: https://github.com/voodatari/Xenon2-MegaDrive (private for now). Third-party programs and
+GPL-3.0-or-later. Source: https://github.com/voodatari/Xenon2-MegaDrive. Third-party programs and
 code are listed in the licenses folder.
 
 Xenon 2 Megablast is a game by The Bitmap Brothers. This is an unofficial fan project, not affiliated with them or
