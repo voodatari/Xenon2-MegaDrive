@@ -13,14 +13,15 @@ data of the game, and no ready-made ROM exists: the ROM builder makes it on your
 
 ## See it running
 
-Click a picture to get the 40 second video **at 60 fps with sound** (MP4, about 9 MB).
+**[Watch it in your browser](https://voodatari.github.io/Xenon2-MegaDrive/): gameplay videos at 60 fps with sound**, and the comparison with the official
+version.
 
 | Level 1 | Level 3 |
 |---|---|
-| [![Level 1 running on the Mega Drive port](docs/images/gameplay-level1.webp)](https://github.com/voodatari/Xenon2-MegaDrive/releases/download/v0.2.0-preview/gameplay-level1-60fps.mp4) | [![Level 3 running on the Mega Drive port](docs/images/gameplay-level3.webp)](https://github.com/voodatari/Xenon2-MegaDrive/releases/download/v0.2.0-preview/gameplay-level3-60fps.mp4) |
-| [Video of level 1](https://github.com/voodatari/Xenon2-MegaDrive/releases/download/v0.2.0-preview/gameplay-level1-60fps.mp4) | [Video of level 3](https://github.com/voodatari/Xenon2-MegaDrive/releases/download/v0.2.0-preview/gameplay-level3-60fps.mp4) |
+| [![Level 1 running on the Mega Drive port](docs/images/gameplay-level1.webp)](https://voodatari.github.io/Xenon2-MegaDrive/) | [![Level 3 running on the Mega Drive port](docs/images/gameplay-level3.webp)](https://voodatari.github.io/Xenon2-MegaDrive/) |
 
-Recorded in the Genesis Plus GX emulator with immunity on; a script flies the ship.
+Recorded in the Genesis Plus GX emulator with immunity on; a script flies the ship. The animated pictures hold 60 frames
+a second, but browsers do not always play pictures that fast: the videos do.
 
 ## The ROM builder
 
@@ -70,9 +71,7 @@ Real time, start of level 1, official game on the left and this port on the righ
 
 ![Official Mega Drive version and this port side by side, real time](docs/images/comparison-realtime.webp)
 
-The first second and a half again, four times slower:
-
-![The same comparison at a quarter of the speed](docs/images/comparison-slow.webp)
+[The same as video, also at a quarter of the speed](https://voodatari.github.io/Xenon2-MegaDrive/).
 
 | | Official (PAL) | This port (NTSC) |
 |---|---|---|
