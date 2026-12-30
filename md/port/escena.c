@@ -148,12 +148,13 @@ typedef struct {
     uint8_t activa;            // empezada en el bucle de dibujo
     int16_t nave_x, nave_y;    // la nave y su movimiento (dy << 8 | dx; 0 = no se sabe)
     uint16_t naved;
+    int16_t d0x, d0y;          // lo que se mueve la primera pieza del objeto que se empareja (objetos.s)
 } Lista;
 Lista L;
 _Static_assert(__builtin_offsetof(Lista, spr) == 4 && __builtin_offsetof(Lista, sitio) == 8 &&
                    __builtin_offsetof(Lista, fin) == 12 && __builtin_offsetof(Lista, ultimo) == 16 &&
                    __builtin_offsetof(Lista, llena) == 18 && __builtin_offsetof(Lista, activa) == 19 &&
-                   __builtin_offsetof(Lista, nave_x) == 20 && __builtin_offsetof(Lista, naved) == 24,
+                   __builtin_offsetof(Lista, nave_x) == 20 && __builtin_offsetof(Lista, naved) == 24 && __builtin_offsetof(Lista, d0x) == 26,
                "objetos.s usa estos desplazamientos");
 // No es igual a ninguno ni pareja de ninguno: va detrás del último objeto y delante del primero (ahí, objetos.s apunta de
 // x a attr dónde empieza cada una de las cinco listas del juego; < 0 = no se sabe).
@@ -358,26 +359,36 @@ void escena_bob(uint32_t objeto, uint32_t modo) {
 }
 
 // Cuerpo de un rayo (gráficos de construir.py, juego w): la misma línea opaca en todas sus filas, así que se apunta en
-// trozos que pueden pisarse: de 32 líneas, de 8 si es más corto, o uno de 1-7. Líneas y0-y1, ya recortadas.
+// trozos que pueden pisarse: de 32 líneas, de 8 si es más corto, o uno de 1-7. Líneas arriba-abajo sin recortar por
+// arriba. Cada trozo lleva su propio número de objeto (el del rayo + impar): los de arriba a abajo se emparejan entre sí
+// (se mueven con la punta) y el que cierra por abajo con el que cerraba (con la base); por orden de dibujo se cruzaban.
 extern const uint32_t rayo_graficos[4 * 9];
-static void rayo_trozos(int w, int x, int y0, int y1) {
-    int n = y1 - y0 + 1;
+static void rayo_trozos(int w, int x, int arriba, int abajo) {
+    int n = abajo - arriba + 1;
     if (n <= 0) return;
     int paso = n >= 32 ? 32 : n >= 8 ? 8 : n;
     uint32_t gfx = rayo_graficos[w * 9 + (paso == 32 ? 8 : paso - 1)];
-    int y = y0;
-    for (; y + paso <= y1 + 1; y += paso) bob_apuntar(gfx, (int16_t)x, y);
-    if (y <= y1) bob_apuntar(gfx, (int16_t)x, y1 - paso + 1);
+    uint32_t objeto = objeto_actual;
+    int y = arriba, k = 1;
+    for (; y + paso <= abajo + 1; y += paso, k += 2)
+        if (y + paso > -48) { objeto_actual = objeto + k; bob_apuntar(gfx, (int16_t)x, y); }
+    if (y <= abajo) { objeto_actual = objeto + 0x31; bob_apuntar(gfx, (int16_t)x, abajo - paso + 1); }
+    objeto_actual = objeto;
 }
 
 // Rayo ancho del jugador ($64A0, enganche de $6522): x = su columna izquierda, abajo = su última línea; el registro
-// del objeto da el largo (+$28: tantas líneas hacia arriba desde abajo, hasta la línea 0) y el ancho (+$42: 0-2).
+// del objeto da el largo (+$28: tantas líneas hacia arriba desde abajo, hasta la línea 0) y el ancho (+$42: 0-2). Sus
+// extremos ya están apuntados (el de abajo, si lo hay, y el de arriba): se numeran aparte, o al soltarse el de abajo
+// todos cambiarían de número.
 void rayo_cuerpo(uint32_t objeto, int32_t x, int32_t abajo) {
     const volatile uint8_t* o = (const volatile uint8_t*)(objeto & 0xFFFFFF);
     int w = *(const volatile int16_t*)(o + 0x42), largo = *(const volatile int16_t*)(o + 0x28);
-    int y1 = (int16_t)abajo, y0 = y1 - largo + 1;
+    int y1 = (int16_t)abajo;
     if (w < 0 || w > 2 || largo <= 0 || y1 < 0) return;
-    rayo_trozos(w, (int16_t)x, y0 < 0 ? 0 : y0, y1);
+    Bob* q = bob_libre;
+    for (int k = 0x41; k <= 0x43 && zona && q > construyendo->bobs && (q - 1)->obj == (uint16_t)objeto_actual; k += 2)
+        (--q)->obj = (uint16_t)(objeto_actual + k);
+    rayo_trozos(w, (int16_t)x, y1 - largo + 1, y1);
 }
 
 // Rayo vertical de los enemigos del nivel 5 ($56A10, enganche de $56A5E): +$20 x, +$24 línea de arriba, +$28 largo
@@ -386,7 +397,7 @@ void rayo_bajo(uint32_t objeto) {
     const volatile uint8_t* o = (const volatile uint8_t*)(objeto & 0xFFFFFF);
     int x = *(const volatile int16_t*)(o + 0x20), y0 = *(const volatile int16_t*)(o + 0x24);
     int y1 = y0 + *(const volatile int16_t*)(o + 0x28) - 1;
-    rayo_trozos(3, x, y0 < 0 ? 0 : y0, y1 > 191 ? 191 : y1);       // (LINEA_FIN - 1)
+    rayo_trozos(3, x, y0, y1 > 191 ? 191 : y1);       // (LINEA_FIN - 1)
 }
 
 // ---- VDP desde el hilo del juego ------------------------------------------------------------------------------

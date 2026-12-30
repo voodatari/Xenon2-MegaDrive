@@ -42,6 +42,8 @@
     .set    L_ACTIVA, 19
     .set    L_NAVE, 20                  | x, y de la nave
     .set    L_NAVED, 24                 | su dy, dx (0 = no se sabe)
+    .set    L_D0, 26                    | lo que se mueve la primera pieza del objeto que se empareja (dx, dy)
+    .set    D0_NADA, -32768             | (en su dx: no se sabe)
     | tablas de los huecos, desde a6 = H.paso
     .set    HUECOS, 115
     .set    UNIDADES_MAX, 216
@@ -69,7 +71,9 @@
     .set    SPR_MAX, 80
     .set    SPR, 12
     .set    LINEA_FIN, 192
-    .set    MAXD, 64                    | un objeto que salta más que esto entre dos pasos no se interpola
+    .set    MAXD, 48                    | un objeto que salta más que esto entre dos pasos no se interpola (como en PC)
+    .set    SALTO_OTRO, 12
+    .set    B_CLAVE, 17                 | byte bajo de la rutina del objeto: otra = su hueco lo usa ya otro objeto
 
     .section .text
 | Registros mientras se hace la lista: a3 = cursor, a4 = sitio del sprite, a5 = sitio del objeto, a6 = H.paso,
@@ -285,7 +289,9 @@ dib_cabe:
     move.w  %d4,(%a4)+
     addi.w  #128,%d1
     move.w  %d1,(%a4)+
-    clr.w   (%a5)+                      | ord 0
+    moveq   #0,%d0
+    move.b  5(%a0),%d0
+    move.w  %d0,(%a5)+                  | ord 0 y la clave
     addq.l  #2,%a3
     addq.w  #1,%d6
     cmpi.w  #SPR_MAX-1,%d6
@@ -330,7 +336,9 @@ dib_fuera:
     bpl     dib_lento10b
 3:  moveq   #-1,%d0
     move.l  %d0,(%a5)+                  | sin hueco
-    clr.l   (%a5)+                      | ord 0
+    moveq   #0,%d0
+    move.b  5(%a0),%d0
+    move.l  %d0,(%a5)+                  | atributos, ord 0 y la clave
     addq.l  #8,%a3
     bra     dib_sigue
 dib_llena:                              | (no caben más objetos: se pierden los primeros para el paso siguiente)
@@ -393,14 +401,15 @@ dib_cambia:
     move.w  (%a3)+,%d5
     sub.w   %d2,%d5
     addq.l  #8,%a3
-    moveq   #MAXD,%d3
+    moveq   #SALTO_OTRO,%d3             | un salto corto (lo normal) no necesita mirar nada más
     add.w   %d4,%d3
-    cmpi.w  #2*MAXD,%d3
-    bhi     dib_c_quieta
-    moveq   #MAXD,%d3
+    cmpi.w  #2*SALTO_OTRO,%d3
+    bhi     dib_c_grande
+    moveq   #SALTO_OTRO,%d3
     add.w   %d5,%d3
-    cmpi.w  #2*MAXD,%d3
-    bhi     dib_c_quieta
+    cmpi.w  #2*SALTO_OTRO,%d3
+    bhi     dib_c_grande
+dib_c_visto:
     sub.w   (%a1)+,%d1
     sub.w   (%a1)+,%d2
     cmpi.w  #LINEA_FIN,%d2
@@ -439,7 +448,9 @@ dib_c_poner:
     move.w  %d0,(%a4)+
     move.w  %d2,(%a5)+
     move.w  %d2,(%a4)+
-    clr.w   (%a5)+                      | ord 0
+    moveq   #0,%d0
+    move.b  5(%a0),%d0
+    move.w  %d0,(%a5)+                  | ord 0 y la clave
     add.w   %d4,%d4
     move.w  %d4,(%a4)+
     swap    %d1
@@ -469,6 +480,7 @@ dib_c_sube:
     move.l  %a0,-(%sp)
     pea     dib_vuelve(%pc)
     clr.b   B_ORD-B_HUECO(%a5)
+    move.b  5(%a0),B_CLAVE-B_HUECO(%a5)
     move.w  #-1,(%a5)
     movea.l %d0,%a1
     move.w  G_HASH(%a1),%d2
@@ -487,16 +499,51 @@ dib_c_borde:
     pea     dib_vuelve(%pc)
     move.w  #-1,(%a5)
     clr.b   B_ORD-B_HUECO(%a5)
+    move.b  5(%a0),B_CLAVE-B_HUECO(%a5)
     bra     bob_sprite
 dib_c_quieta:
     move.l  %a0,-(%sp)
     pea     dib_vuelve(%pc)
     move.w  #-1,(%a5)
     clr.b   B_ORD-B_HUECO(%a5)
+    move.b  5(%a0),B_CLAVE-B_HUECO(%a5)
     bra     bob_quieta
+    | salto largo: ¿otro objeto que usa ya el hueco (otra rutina)?, ¿se ha dado la vuelta (cambian a la vez el gráfico
+    | y el anclaje y la esquina casi no se mueve: se mueve como ella)?
+dib_c_grande:
+    move.b  5(%a0),%d3
+    cmp.b   -1(%a3),%d3                 | (la clave del anterior)
+    bne     dib_c_quieta
+    moveq   #15,%d3
+    add.w   %d4,%d3
+    cmpi.w  #30,%d3
+    bls.s   1f
+    movea.l -16(%a3),%a1                | (el gráfico del anterior)
+    move.w  (%a1),%d3                   | anclaje x del anterior - el de ahora
+    movea.l %d0,%a1
+    sub.w   (%a1),%d3
+    neg.w   %d3
+    add.w   %d4,%d3                     | lo que se mueve la esquina
+    addq.w  #8,%d3
+    cmpi.w  #16,%d3
+    bhi.s   1f
+    subq.w  #8,%d3
+    move.w  %d3,%d4
+1:  moveq   #MAXD,%d3
+    add.w   %d4,%d3
+    cmpi.w  #2*MAXD,%d3
+    bhi     dib_c_quieta
+    moveq   #MAXD,%d3
+    add.w   %d5,%d3
+    cmpi.w  #2*MAXD,%d3
+    bhi     dib_c_quieta
+    bra     dib_c_visto
 dib_cambia_lento:
     btst    #2,B_GFX-B_X(%a3)           | (era un bloque de tiles)
-    bne.s   dib_lento6
+    bne     dib_lento6
+    move.b  5(%a0),%d4
+    cmp.b   B_CLAVE-B_X(%a3),%d4
+    bne     dib_lento6                  | (el camino general)
     cmp.w   B_Y-BOB(%a5),%d2
     beq.s   dib_lento6
     move.l  %a0,-(%sp)
@@ -507,6 +554,7 @@ dib_cambia_lento:
     move.w  %d2,(%a5)+
     move.w  #-1,(%a5)
     clr.b   B_ORD-B_HUECO(%a5)
+    move.b  5(%a0),B_CLAVE-B_HUECO(%a5)
     move.w  (%a3)+,%d4
     sub.w   %d1,%d4
     move.w  (%a3)+,%d5
@@ -580,20 +628,32 @@ bob_hacer:
     beq.s   bob_nada
 1:  moveq   #0,%d5                      | ord
     cmp.w   B_OBJ-BOB(%a5),%d3
-    bne.s   2f
+    bne.s   6f
     move.b  B_ORD-BOB(%a5),%d5
     addq.b  #1,%d5
-2:  movea.l %a3,%a2                     | la pareja: el del cursor o uno de los 7 de detrás
-    movea.l L+L_FIN,%a1
-    moveq   #7,%d4
+    bra.s   2f
+6:  move.w  #D0_NADA,L+L_D0
+2:  movea.l %a3,%a2                     | la pareja: el del cursor o uno de los 15 de detrás (los que mueren de
+    lea     16*BOB(%a3),%a1             | golpe dejan el cursor atrás)
+    cmpa.l  L+L_FIN,%a1
+    bhi     5f
+    .rept   16                          | (sin salirse de la lista: desenrollado)
+    cmp.w   (%a2),%d3
+    bne.s   4f
+    cmp.b   B_ORD(%a2),%d5
+    beq     bob_pareja
+4:  lea     BOB(%a2),%a2
+    .endr
+    bra.s   bob_sola
+5:  movea.l L+L_FIN,%a1
 3:  cmpa.l  %a1,%a2
     bcc.s   bob_sola
     cmp.w   (%a2),%d3
     bne.s   4f
     cmp.b   B_ORD(%a2),%d5
-    beq.s   bob_pareja
+    beq     bob_pareja
 4:  lea     BOB(%a2),%a2
-    dbf     %d4,3b
+    bra.s   3b
 bob_sola:
     move.w  %d3,(%a5)+
     move.l  %d0,(%a5)+
@@ -601,6 +661,18 @@ bob_sola:
     move.w  %d2,(%a5)+
     move.w  #-1,(%a5)
     move.b  %d5,B_ORD-B_HUECO(%a5)
+    clr.b   B_CLAVE-B_HUECO(%a5)        | la clave (la rutina del objeto); un trozo de rayo (impar) no tiene
+    btst    #0,%d3
+    bne.s   4f
+    moveq   #-1,%d4
+    move.w  %d3,%d4
+    movea.l %d4,%a0
+    move.b  5(%a0),B_CLAVE-B_HUECO(%a5)
+4:
+    tst.b   B_ORD-B_HUECO(%a5)          | otra pieza del mismo objeto, sin pareja: como la primera
+    beq.s   bob_quieta
+    cmpi.w  #D0_NADA,L+L_D0
+    bne     bob_como_primera
 bob_quieta:                             | sin interpolar...
     moveq   #0,%d4
     moveq   #0,%d5
@@ -616,12 +688,12 @@ bob_quieta:                             | sin interpolar...
     sub.w   L+L_NAVE+2,%d3
     addi.w  #64,%d3
     cmpi.w  #96,%d3
-    bhi.s   bob_sprite
+    bhi     bob_sprite
     move.b  L+L_NAVED,%d5
     ext.w   %d5
     move.b  L+L_NAVED+1,%d4
     ext.w   %d4
-    bra.s   bob_sprite
+    bra     bob_sprite
 bob_pareja:                             | a2 = pareja, d5.b = ord
     movea.l %a3,%a1
     lea     BOB(%a2),%a3                | el cursor pasa detrás
@@ -631,6 +703,14 @@ bob_pareja:                             | a2 = pareja, d5.b = ord
     move.w  %d2,(%a5)+
     move.w  #-1,(%a5)
     move.b  %d5,B_ORD-B_HUECO(%a5)
+    clr.b   B_CLAVE-B_HUECO(%a5)        | la clave (la rutina del objeto); un trozo de rayo (impar) no tiene
+    btst    #0,%d3
+    bne.s   4f
+    moveq   #-1,%d4
+    move.w  %d3,%d4
+    movea.l %d4,%a0
+    move.b  5(%a0),B_CLAVE-B_HUECO(%a5)
+4:
     move.w  B_X(%a2),%d4                | dx, dy = lo que se ha movido (la pareja menos este)
     move.w  B_Y(%a2),%d5
     sub.w   %d2,%d5
@@ -638,28 +718,122 @@ bob_pareja:                             | a2 = pareja, d5.b = ord
     swap    %d0
     eor.w   %d0,%d3
     btst    #10,%d3
-    bne.s   7f                          | un bloque de tiles y un gráfico: no
+    bne     7f                          | un bloque de tiles y un gráfico: no
     btst    #10,%d0
-    bne.s   6f
+    bne     6f
     swap    %d0
     sub.w   %d1,%d4
-5:  move.w  %d4,%d3                     | si salta más de MAXD, nada
-    addi.w  #MAXD,%d3
-    cmpi.w  #2*MAXD,%d3
-    bhi.s   8f
+5:  moveq   #SALTO_OTRO,%d3
+    add.w   %d4,%d3
+    cmpi.w  #2*SALTO_OTRO,%d3
+    bhi     bob_grande
+    moveq   #SALTO_OTRO,%d3
+    add.w   %d5,%d3
+    cmpi.w  #2*SALTO_OTRO,%d3
+    bhi     bob_grande
+bob_visto:
+    tst.b   B_ORD-B_HUECO(%a5)
+    bne.s   9f
+    move.w  %d4,L+L_D0                  | la primera pieza: lo que se mueve, para las demás
+    move.w  %d5,L+L_D0+2
+    bra     bob_sprite
+9:  cmpi.w  #D0_NADA,L+L_D0                   | las demás: con su pareja si se mueven casi como la primera
+    beq     bob_sprite
+    move.w  %d4,%d3
+    sub.w   L+L_D0,%d3
+    addq.w  #8,%d3
+    cmpi.w  #16,%d3
+    bhi.s   1f
     move.w  %d5,%d3
-    addi.w  #MAXD,%d3
+    sub.w   L+L_D0+2,%d3
+    addq.w  #8,%d3
+    cmpi.w  #16,%d3
+    bls     bob_sprite
+1:  cmp.l   B_GFX(%a2),%d0              | otro gráfico: como la primera (como en PC)
+    bne.s   bob_como_primera
+    | el mismo gráfico: si hay otra pieza igual donde dice la primera, se han cruzado (piezas que entran y salen);
+    | si no, se mueve de verdad por su cuenta (las que se alargan desde una pared)
+    movem.w %d4-%d5,-(%sp)
+    move.w  %d1,%d4
+    add.w   L+L_D0,%d4                  | donde estaría
+    move.w  %d2,%d5
+    add.w   L+L_D0+2,%d5
+    movea.l %a1,%a0
+    lea     16*BOB(%a1),%a1
+    cmpa.l  L+L_FIN,%a1
+    bls.s   2f
+    movea.l L+L_FIN,%a1
+2:  cmpa.l  %a1,%a0
+    bcc.s   4f
+    cmp.l   B_GFX(%a0),%d0
+    bne.s   3f
+    move.w  B_X(%a0),%d3
+    sub.w   %d4,%d3
+    addq.w  #8,%d3
+    cmpi.w  #16,%d3
+    bhi.s   3f
+    move.w  B_Y(%a0),%d3
+    sub.w   %d5,%d3
+    addq.w  #8,%d3
+    cmpi.w  #16,%d3
+    bhi.s   3f
+    move.w  (%a0),%d3
+    cmp.w   B_OBJ-B_HUECO(%a5),%d3
+    bne.s   3f
+    addq.l  #4,%sp
+    bra.s   bob_como_primera
+3:  lea     BOB(%a0),%a0
+    bra.s   2b
+4:  movem.w (%sp)+,%d4-%d5
+    bra     bob_sprite
+bob_como_primera:
+    move.w  L+L_D0,%d4
+    move.w  L+L_D0+2,%d5
+    bra     bob_sprite
+bob_grande:                             | como dib_c_grande
+    move.b  B_CLAVE(%a2),%d3
+    cmp.b   B_CLAVE-B_HUECO(%a5),%d3
+    bne     8f
+    btst    #26,%d0                     | (bloque de tiles: no tiene anclaje)
+    bne.s   1f
+    cmp.l   B_GFX(%a2),%d0
+    beq.s   1f
+    moveq   #15,%d3
+    add.w   %d4,%d3
+    cmpi.w  #30,%d3
+    bls.s   1f
+    movea.l B_GFX(%a2),%a0
+    move.w  (%a0),%d3
+    movea.l %d0,%a0
+    sub.w   (%a0),%d3
+    neg.w   %d3
+    add.w   %d4,%d3
+    addq.w  #8,%d3
+    cmpi.w  #16,%d3
+    bhi.s   1f
+    subq.w  #8,%d3
+    move.w  %d3,%d4
+1:  moveq   #MAXD,%d3
+    add.w   %d4,%d3
     cmpi.w  #2*MAXD,%d3
-    bhi.s   8f
-    bra.s   bob_sprite
+    bhi     8f
+    moveq   #MAXD,%d3
+    add.w   %d5,%d3
+    cmpi.w  #2*MAXD,%d3
+    bhi     8f
+    bra     bob_visto
 6:  swap    %d0
     andi.w  #-16,%d4                    | bloque: x lleva las columnas en los 4 bits bajos
     move.w  %d1,%d3
     andi.w  #-16,%d3
     sub.w   %d3,%d4
-    bra.s   5b
+    bra     5b
 7:  swap    %d0
 8:  movea.l %a1,%a3                     | un registro que se ha vuelto a usar: el cursor, donde estaba
+    tst.b   B_ORD-B_HUECO(%a5)
+    beq     bob_quieta
+    cmpi.w  #D0_NADA,L+L_D0
+    bne     bob_como_primera
     bra     bob_quieta
 
     | el sprite, desde la cabecera del gráfico (a5 = B_HUECO del registro, d4 = dx, d5 = dy)
