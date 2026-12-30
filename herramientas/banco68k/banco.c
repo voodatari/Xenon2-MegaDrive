@@ -1551,13 +1551,14 @@ int main(int argc, char** argv) {
         for (int i = 0; i < ncap; ++i)
             if (cap_frame[i] == f) { if (consola) vdp_capture_ppm(cap_file[i]); else capture_ppm(cap_file[i]); }
         if (tr_f) {
-            if (tr_cuando < 0) fwrite(mem + 0xFF0000 + tr_de, 1, tr_n, tr_f);
+            if (tr_cuando < 0) fwrite(mem + (consola ? 0xFF0000 : 0) + tr_de, 1, tr_n, tr_f);   // (Amiga: desde $0)
             else {                                  // con el número de imagen delante
-                int v = mem[0xFF0000 + tr_cuando] << 8 | mem[0xFF0001 + tr_cuando];
+                const uint8_t* m = mem + (consola ? 0xFF0000 : 0) + tr_cuando;
+                int v = m[0] << 8 | m[1];
                 if (v != tr_ultimo) {
                     tr_ultimo = v;
                     fwrite(&f, 4, 1, tr_f);
-                    fwrite(mem + 0xFF0000 + tr_de, 1, tr_n, tr_f);
+                    fwrite(mem + (consola ? 0xFF0000 : 0) + tr_de, 1, tr_n, tr_f);   // (Amiga: desde $0)
                 }
             }
         }
