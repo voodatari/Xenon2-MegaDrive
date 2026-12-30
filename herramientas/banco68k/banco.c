@@ -532,6 +532,8 @@ static int espera_last, espera_prev;   // --cobrar-drv: el tiempo del controlado
 static int game_started;        // la primera imagen que cuenta empieza cuando el juego ejecuta su entrada ($400)
 static int consola_boot_done, boot_spill;
 static const char* vram_dump;   // --volcar-vram: VRAM, CRAM, VSRAM y registros del VDP al terminar
+static FILE* tr_f;              // --traza-ram: un trozo de la RAM de la consola en cada imagen
+static uint32_t tr_de, tr_n;
 static const char* ram_dump;    // --volcar-ram: los 64 KB de RAM de la consola ($FF0000-$FFFFFF) al terminar
 static int md_cyc_line = 488;   // --ciclos N: otros ciclos por línea (454 = los del Amiga, para comparar la lógica)
 static uint32_t drv_lo = 0x160000;   // código del controlador: sus lecturas no se comprueban (copias iniciales, cargas)
@@ -1367,6 +1369,12 @@ int main(int argc, char** argv) {
         }
         else if (!strcmp(argv[i], "--volcar-vram") && i + 1 < argc) vram_dump = argv[++i];
         else if (!strcmp(argv[i], "--volcar-ram") && i + 1 < argc) ram_dump = argv[++i];
+        else if (!strcmp(argv[i], "--traza-ram") && i + 1 < argc) {   // DESDE:LARGO (hex, en $FF0000):FICHERO
+            unsigned de = 0, n = 0; int k = 0;
+            if (sscanf(argv[++i], "%x:%x:%n", &de, &n, &k) == 2 && k && de + n <= 0x10000) {
+                tr_de = de; tr_n = n; tr_f = fopen(argv[i] + k, "wb");
+            }
+        }
         else if (!strcmp(argv[i], "--cobrar-drv")) cobrar_drv = 1;
         else if (!strcmp(argv[i], "--perfil-juego")) perfil_juego = 1;
         else if (!strcmp(argv[i], "--partes") && i + 2 < argc) {
@@ -1539,6 +1547,7 @@ int main(int argc, char** argv) {
             if (vol_frame[i] == f) dump_view(vol_file[i]);
         for (int i = 0; i < ncap; ++i)
             if (cap_frame[i] == f) { if (consola) vdp_capture_ppm(cap_file[i]); else capture_ppm(cap_file[i]); }
+        if (tr_f) fwrite(mem + 0xFF0000 + tr_de, 1, tr_n, tr_f);
         if (cap_every && f > 0 && f % cap_every == 0) {
             char path[1100];
             snprintf(path, sizeof path, "%s_%05u.ppm", cap_prefix, f);
@@ -1550,6 +1559,7 @@ int main(int argc, char** argv) {
             dump_view(path);
         }
     }
+    if (tr_f) fclose(tr_f);
     if (ram_dump) {
         FILE* rf = fopen(ram_dump, "wb");
         if (rf) { fwrite(mem + 0xFF0000, 1, 0x10000, rf); fclose(rf); }

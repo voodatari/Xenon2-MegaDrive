@@ -186,12 +186,13 @@ static void window_line(int y, uint8_t* out, int width) {
 }
 
 // Sprites de una línea en orden de la lista enlazada (el primero tapa a los siguientes). Máximo 20 por línea y
-// 320 píxeles por línea en H40 (el resto se pierde, como en el VDP).
+// 320 píxeles por línea en H40 (el resto se pierde, como en el VDP). Un sprite con x = 0 tapa a los siguientes de la
+// línea si antes hay otro en ella con otra x.
 static int spr_lost;
 static void sprite_line(int y, uint8_t* out, int width) {
     memset(out, 0, (size_t)width);
     uint32_t sat = (uint32_t)(vdp_regs[5] & 0x7E) << 9;
-    int link = 0, count = 0, pix = 0;
+    int link = 0, count = 0, pix = 0, otro = 0;
     for (int n = 0; n < 80; ++n) {
         uint32_t a = (sat + (uint32_t)link * 8) & 0xFFFF;
         int sy = ((vram[a] << 8 | vram[a + 1]) & 0x3FF) - 128;
@@ -202,6 +203,8 @@ static void sprite_line(int y, uint8_t* out, int width) {
         int sx = ((vram[a + 6] << 8 | vram[a + 7]) & 0x1FF) - 128;
         if (y >= sy && y < sy + vsz * 8) {
             if (++count > 20) { ++spr_lost; break; }
+            if (sx != -128) otro = 1;
+            else if (otro) break;
             int ry = y - sy;
             if (e & 0x1000) ry = vsz * 8 - 1 - ry;
             for (int px = 0; px < hsz * 8; ++px) {
