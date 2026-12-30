@@ -15,7 +15,7 @@ El código residente se queda en $400 (ROM). Lo que el juego usa como RAM se mue
 Cada módulo va entero a su sitio en la ROM a partir de $80000; la zona vieja $40000-$7FFFF queda vacía (en el banco,
 envenenada). Se cambian: los campos de dirección de las instrucciones (abs.w, abs.l, inmediatos que son punteros), las
 lecturas relativas al PC de variables movidas (pasan a abs.w, misma longitud y ciclos) y los punteros guardados en los
-datos que el banco ha visto leer (bit A_PTR de los mapas de accesos).
+datos que el banco ha visto leer (bit A_PTR de los mapas de accesos), con sus tablas completas (complete_tables).
 
 Salida (solo en out/md/, nunca en el repo): rom_banco.bin (imagen para el banco, sin cabecera de Mega Drive) y
 mapa_banco.txt (órdenes para banco.exe --modo md), más informe_reubicacion.txt.
@@ -245,6 +245,59 @@ def data_ptr_values(img, acc, base, code):
             if img.base <= t < img.end:
                 out.add(t)
     return out
+
+
+TABLE_GAP = 16              # entre un puntero de una tabla y el siguiente (el final de una animación son 14 bytes)
+
+
+def complete_tables(img, acc, base, code, refs, routines, not_ptr):
+    """Las partidas no leen todas las entradas de las tablas de punteros de un módulo (animaciones, saltos por número de
+    objeto, trayectorias, textos): sin reubicar, el juego lee o salta a la dirección del Amiga. Desde cada puntero
+    confirmado (bit A_PTR), o al que apunta el código (refs) u otro puntero, se sigue la tabla mientras haya largos que
+    apunten al módulo o a una rutina del residente (routines; esos no cambian, pero están en las mismas tablas).
+    not_ptr: largos leídos como punteros que no lo son. Marca A_PTR en acc y devuelve ([(dir, valor)] añadidos que apuntan al
+    módulo, [(dir, valor)] parecidos sin tabla)."""
+    known = {base + i for i, v in enumerate(acc) if v & A_PTR and base + i not in code and base + i < img.end - 3
+             and base + i not in not_ptr}
+
+    def long_at(a):
+        return int.from_bytes(img.data[a - img.base:a - img.base + 4], "big")
+
+    def is_pointer(v):
+        # (un $0006 o $0007 seguido de una palabra pequeña son dos números: coordenadas, tiempos)
+        return v in routines or img.base + HDR_LEN <= v < img.end and (v < 0x60000 or v & 0xFFFF >= 0x60)
+
+    cand = {}
+    for a in range(img.base + (HDR_LEN if img.name != SHOP else 0), img.end - 3, 2):
+        # (lo que las partidas han leído, y nunca como puntero, son números: coordenadas como 7, -17 = $0007FFEF)
+        if any(v & A_R for v in acc[a - base:a - base + 4]):
+            continue
+        if a not in known and not any(b in code for b in range(a, a + 4)) and is_pointer(long_at(a)):
+            cand[a] = long_at(a)
+    added = []
+    work = sorted(a for a in known if is_pointer(long_at(a) & 0xFFFFFF))
+    taken = set(known)
+    targets = {long_at(a) & 0xFFFFFF for a in work} | set(refs)
+    module = lambda v: img.base <= v < img.end
+
+    def take(a):
+        if a in cand and not any(b in taken for b in range(a - 2, a + 4, 2)):
+            taken.add(a)
+            added.append((a, cand[a]))
+            work.append(a)
+
+    for a in sorted(targets):
+        take(a)
+    while work:
+        k = work.pop()
+        for d in range(4, TABLE_GAP + 1, 2):
+            take(k + d)
+            take(k - d)
+        take(long_at(k) & 0xFFFFFF)
+    for a, _ in added:
+        acc[a - base] |= A_PTR
+    return (sorted(x for x in added if module(x[1])),
+            sorted((a, v) for a, v in cand.items() if a not in taken and module(v)))
 
 
 def merge_ranges_pairs(rs):
@@ -545,8 +598,10 @@ def main():
     # Código de confianza: lo alcanzado desde las entradas conocidas siguiendo saltos y llamadas, más todo lo que el
     # banco vio ejecutar. Lo que solo encontró el barrido puede ser un dato que parece código: sus "campos" no se tocan.
     seeds = recomp.collect_seeds(imgs, "disk", str(R.SEEDS))
-    trusted = {}
-    for n in names:
+
+    sin_confirmar = set()
+
+    def trust(n):
         m = recomp.Module(imgs[n], mods["game"].code if n != "game" else ())
         m.reach(seeds[n])
         t = set(m.code)
@@ -566,7 +621,8 @@ def main():
             return 0 <= i < len(x) and (x[i] & A_R) and not (x[i] & A_I)
         nuevas = 0
         while True:
-            cand = {v for v in dptr if v in sweep and v not in t and not es_dato(v)}
+            cand = {v for v in (dptr | desde_modulos if n == "game" else dptr)
+                    if v in sweep and v not in t and not es_dato(v)}
             for f in collect_fields(imgs[n], mods[n], t):
                 v = f.val & 0xFFFFFF
                 if f.cls == "imm" and f.op in ("move", "movea") and v in sweep and v not in t and not es_dato(v):
@@ -578,10 +634,47 @@ def main():
             t |= set(m.code)
             nuevas += len(m.code) - antes
             for v in sorted(cand):
-                print("%-7s rutina apuntada sin confirmar: $%06X" % (n, v))
-        trusted[n] = t
-        print("%-7s instrucciones: %d descubiertas, %d de confianza (%d por punteros)" % (
-            n, len(mods[n].code), len(t), nuevas))
+                sin_confirmar.add((n, v))
+        return t, "%-7s instrucciones: %d descubiertas, %d de confianza (%d por punteros)" % (
+            n, len(mods[n].code), len(t), nuevas)
+
+    routines = set()
+    desde_modulos = set()
+    trusted, table_report = {}, []
+    for n in names:
+        trusted[n], resumen = trust(n)
+        if n == "game":
+            routines = {a for a in mods[n].code if LOW_END <= a < SOUND[0]}
+        not_ptr = {MOD_BASE + i for i, pc in pc_mods.get(MODULE_SECTOR.get(n), {}).items()
+                   if (n, pc) in NOT_POINTER_PCS or ("*", pc) in NOT_POINTER_PCS}
+        while n != "game" and MODULE_SECTOR[n] in acc_mods:
+            tb = set()
+            for a in trusted[n]:
+                tb.update(range(a, a + mods[n].code[a][0].length))
+            refs = {f.val & 0xFFFFFF for f in collect_fields(imgs[n], mods[n], trusted[n])}
+            added, rest = complete_tables(imgs[n], acc_mods[MODULE_SECTOR[n]], MOD_BASE, tb, refs, routines,
+                                          not_ptr)
+            table_report += ["%s $%06X=%08X" % (n, a, v) for a, v in added]
+            if not added:
+                last = max(a for a in trusted[n] if a < MOD_BASE + 0x4000)
+                table_report += ["%s $%06X=%08X (sin tabla: no se toca)" % (n, a, v) for a, v in rest if a < last]
+                break
+            print("%-7s punteros añadidos al completar tablas: %d" % (n, len(added)))
+            trusted[n], resumen = trust(n)          # las rutinas a las que apuntan también son código
+        if n != "game":
+            print(resumen)
+        # Rutinas del residente a las que solo se llega desde este módulo (sus tablas, sus saltos)
+        x = acc_mods.get(MODULE_SECTOR.get(n), b"")
+        for i, v in enumerate(x):
+            if v & A_PTR and MOD_BASE + i not in not_ptr and i + 4 <= len(imgs[n].data):
+                desde_modulos.add(int.from_bytes(imgs[n].data[i:i + 4], "big") & 0xFFFFFF)
+        if n != "game":
+            desde_modulos |= {f.val & 0xFFFFFF for f in collect_fields(imgs[n], mods[n], trusted[n])
+                              if f.op in ("jsr", "jmp") or f.cls == "imm" and f.op in ("move", "movea")}
+    trusted["game"], resumen = trust("game")
+    print(resumen)
+    for n, v in sorted(sin_confirmar):
+        print("%-7s rutina apuntada sin confirmar: $%06X" % (n, v))
     fields = {n: collect_fields(imgs[n], mods[n], trusted[n]) for n in names}
     if args.consola:
         # Una dirección del hardware del Amiga no se confunde con un dato: también se cambia en el código que solo
@@ -887,7 +980,8 @@ def main():
     rep += ["  %s $%06X: %s $%06X-$%06X" % ("residente" if pc < 0x40000 else "módulo (sector %d)" % m if m >= 0 else
                                             "módulo", pc, "código" if k == "C" else "espejo", lo, hi)
             for m, pc, lo, hi, k in code_reads]
-    rep += [""] + report + [""] + sorted(set(layout.report)) + ["", "Punteros en datos por instrucción lectora:"] + ptr_report
+    rep += [""] + report + [""] + sorted(set(layout.report)) + ["", "Punteros en datos por instrucción lectora:"] + ptr_report + \
+        ["", "Punteros añadidos al completar las tablas:"] + table_report
     (out / "informe_reubicacion.txt").write_text("\n".join(rep) + "\n", encoding="utf-8", newline="\n")
     print("\n".join(rep[:6 + len(names)]))
     print("avisos: %d (ver %s)" % (len(set(layout.report)), out / "informe_reubicacion.txt"))
