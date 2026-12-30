@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Xenon 2 Megablast for Mega Drive: see it running</title>
+<style>
+  body { margin: 0; background: #0a1424; color: #f0f6fc; font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  h2 { font-size: 1.15rem; color: #64f0e0; margin: 32px 0 8px; }
+  p { margin: 8px 0; color: #a0b4c8; }
+  a { color: #64f0e0; }
+  video { display: block; width: 100%; height: auto; background: #000; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<main>
+<h1>Xenon 2 Megablast for Mega Drive</h1>
+<p>Preview 0.2. <a href="https://github.com/voodatari/Xenon2-MegaDrive">Project and ROM builder on GitHub</a>
+(bring your own disks; no game files and no ROM are distributed).</p>
+
+<h2>Level 1, 60 fps, with sound</h2>
+<video controls playsinline preload="metadata" poster="media/poster-level1.jpg" src="media/gameplay-level1-60fps.mp4"></video>
+
+<h2>Level 3, 60 fps, with sound</h2>
+<video controls playsinline preload="metadata" poster="media/poster-level3.jpg" src="media/gameplay-level3-60fps.mp4"></video>
+
+<h2>Next to the official Mega Drive version</h2>
+<p>Left: the official game (PAL, its only supported video standard). Right: this port (NTSC). Start of level 1;
+the two games are not in step.</p>
+<video autoplay loop muted playsinline controls src="media/comparison-realtime.mp4"></video>
+<p>The first second and a half, four times slower:</p>
+<video autoplay loop muted playsinline controls src="media/comparison-slow.mp4"></video>
+
+<p>Recorded in the Genesis Plus GX emulator; in this port immunity is on and a script flies the ship.
+Xenon 2 Megablast, its graphics and the <em>Megablast</em> music belong to their owners; unofficial fan project.</p>
+</main>
+</body>
+</html>
