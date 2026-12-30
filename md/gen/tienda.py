@@ -343,7 +343,7 @@ def generar(rom, base6, carpeta):
     (carpeta / "tienda_spr.bin").write_bytes(bytes(datos))
     t = ["    .section .rodata", "    .even",
          "    .globl tienda_fondo_n, tienda_fondo_mapa, tienda_parches, tienda_trio, tienda_ngid, tienda_claves",
-         "    .globl tienda_clave_gid, tienda_gid, tienda_piezas, tienda_letras, tienda_digitos, tienda_nclaves",
+         "    .globl tienda_clave_gid, tienda_hash, tienda_gid, tienda_piezas, tienda_letras, tienda_digitos, tienda_nclaves",
          "    .globl tienda_fondo_celdas, tienda_spr_celdas, tienda_persiana",
          "tienda_fondo_n: .word %d" % len(cel.lista),
          "tienda_trio: .byte %d, %d, %d, 0" % tuple(trio),
@@ -360,6 +360,16 @@ def generar(rom, base6, carpeta):
     t += ["    .long 0x%X" % k for k in claves]
     t.append("tienda_clave_gid:")
     t += ["    .word %d" % i for i in range(len(claves))]
+    # de clave a imagen sin buscar: tabla de 1024 sitios (el producto y el número de bits, como en port/tienda.c)
+    hsh = [0xFFFF] * 1024
+    assert len(claves) < 768
+    for i, k in enumerate(claves):
+        h = ((((k & 0xFFFF) ^ (k >> 16)) * 0x9E37) & 0xFFFF) >> 6
+        while hsh[h] != 0xFFFF:
+            h = (h + 1) & 1023
+        hsh[h] = i
+    t.append("tienda_hash:")
+    t += ["    .word " + ", ".join("0x%X" % v for v in hsh[i:i + 16]) for i in range(0, 1024, 16)]
     t.append("tienda_gid:")             # celda, ncel, npz, pz, ancho, alto, opaco, línea, dx, dy (12 bytes)
     t += ["    .word %d\n    .byte %d, %d\n    .word %d\n    .byte %d, %d, %d, %d, %d, %d" % g for g in gid_t]
     t.append("tienda_piezas:")

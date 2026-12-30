@@ -36,6 +36,7 @@ _Static_assert(sizeof(Gid) == 12 && sizeof(Pieza) == 4, "gen/tienda.py");
 extern const uint16_t tienda_fondo_n, tienda_nclaves, tienda_ngid, tienda_fondo_mapa[1000], tienda_parches[];
 extern const uint8_t tienda_trio[4];
 extern const uint32_t tienda_claves[];
+extern const uint16_t tienda_hash[];
 extern const Gid tienda_gid[];
 extern const Pieza tienda_piezas[];
 extern const uint32_t tienda_letras[], tienda_digitos[];
@@ -82,7 +83,8 @@ extern const uint8_t tienda_persiana[];         // persiana de casilla y 4 ruido
 #define NPER 24
 #define NGID 400
 #define UNIDADES 190
-#define NCOLA 64
+#define NCOLA 64                                // potencia de 2
+#define HASH_BITS 10                            // como en gen/tienda.py
 #define NR 40
 typedef struct { uint16_t gid; int16_t x, y; uint8_t c0, recorte; } Sello;
 // c0: rectángulos de lo opaco anteriores a él; recorte: última línea que se ve ([$420] al dibujarlo)
@@ -94,6 +96,7 @@ typedef struct {
     uint8_t ndyn, nper, nr, boca, vacia, sucia;
     int8_t fondo;                               // sello del fondo de casilla recién puesto (-1 = no)
     uint8_t per_toca;                           // algún sello de per pisa el interior de una casilla
+    Rect toca;                                  // lo que ocupan esos, todos juntos
 } Pant;
 typedef struct { uint16_t vram, palabras; const uint8_t* src; } Copia;
 // Persianas: el juego las mueve 3 o 4 puntos por paso; aquí la posición que se ve la sigue en cada imagen.
@@ -113,9 +116,14 @@ typedef struct {
     uint8_t gid_unidad[NGID];                   // su primer grupo de la caché + 1 (0 = no está)
     uint16_t gid_paso[NGID];                    // último paso que lo ha usado
     uint16_t libre;                             // antes de esta no hay unidades libres
+    uint16_t rueda;                             // detrás de lo último que se ha dado: desde ahí se busca
     uint16_t unidad[UNIDADES];                  // gid + 1 de cada grupo de celdas de la caché
     Copia cola[NCOLA];
-    uint8_t ncola, icola;
+    uint8_t ncola, icola;                       // copias puestas y hechas (dan la vuelta; en cola[n & (NCOLA - 1)])
+    uint8_t cola_pend;                          // las que tiene que haber hechas para enseñar la tabla publicada
+    uint16_t rueda1;                            // como rueda, para las de una unidad (que se buscan desde el final)
+    uint16_t libres;                            // cuántas unidades hay libres
+    uint8_t lleno;                              // no cupo un dibujo adelantado: no se intenta más hasta publicar
     uint8_t pend, sat_pend, sat_vis, boca_pend, boca_vis, vacia_pend, vacia_vis, encendida, iniciando;
     uint16_t paso, paso_pend, paso_vis;
     uint16_t texto0, cache0, nu;                // celdas del texto, de la caché; unidades de la caché baja
@@ -180,14 +188,13 @@ static void vram_cero(uint16_t vram, uint16_t largos) {
 // ---- gráficos ---------------------------------------------------------------------------------------------------
 
 static int gid_de(uint32_t clave) {
-    int lo = 0, hi = (int)tienda_nclaves - 1;
-    while (lo <= hi) {
-        int m = (lo + hi) >> 1;
-        uint32_t k = tienda_claves[m];
-        if (k == clave) return m;
-        if (k < clave) lo = m + 1; else hi = m - 1;
+    // tienda_hash la genera gen/tienda.py (mismo producto; si el sitio está cogido, el siguiente)
+    unsigned h = (uint16_t)(((uint16_t)clave ^ (uint16_t)(clave >> 16)) * 0x9E37u) >> (16 - HASH_BITS);
+    for (;; h = (h + 1) & ((1 << HASH_BITS) - 1)) {
+        uint16_t g = tienda_hash[h];
+        if (g == 0xFFFF) return -1;
+        if (tienda_claves[g] == clave) return g;
     }
-    return -1;
 }
 
 static void sin_clave(uint32_t clave) {
@@ -225,10 +232,11 @@ static inline int fuera(const Sello* s, const Rect* q) {
 }
 
 // Quita los sellos que lo opaco dibujado después de ellos en este paso tapa enteros.
-static void tapar_lista(Pant* p, Sello* s, uint8_t* n, const Rect* q, int en_lista) {
+static void tapar_lista(Pant* p, Sello* s, uint8_t* n, const Rect* q, int en_lista, int casilla) {
     Sello* d = s;
     for (Sello* f = s + *n; s != f; ++s) {
-        if (!fuera(s, q)) {
+        // (un rectángulo del panel no llega a lo de las casillas: ni se mira)
+        if ((casilla ? s->recorte == PISA_CASILLA : s->x >= PANEL_X - 40) && !fuera(s, q)) {
             const Gid* g = &tienda_gid[s->gid];
             int x0 = s->x + g->dx, y0 = s->y + g->dy, x1 = x0 + g->w, y1 = y0 + g->h;
             if (en_lista ? cubierto(x0, y0, x1, y1, p->r, s->c0, p->nr) : cubierto(x0, y0, x1, y1, q, 0, 1)) {
@@ -254,27 +262,27 @@ static int en_casilla(const Sello* s) {
 }
 static void tapar(Pant* p, int x0, int y0, int x1, int y1) {
     Rect q = {(int16_t)x0, (int16_t)y0, (int16_t)x1, (int16_t)y1};
-    if (x0 < PANEL_X) {
-        // una casilla: en este paso solo la pisan sus propios sellos, que son los últimos; la lista larga, solo si toca
-        // algo de lo que se queda (el cursor)
-        if (!p->per_toca) {
-            while (p->ndyn) {
-                const Sello* s = &p->dyn[p->ndyn - 1];
-                if (s->x >= PANEL_X - 40 || fuera(s, &q)) break;
-                const Gid* g = &tienda_gid[s->gid];
-                int sx = s->x + g->dx, sy = s->y + g->dy;
-                if (sx < x0 || sy < y0 || sx + g->w > x1 || sy + g->h > y1) break;
-                --p->ndyn;
-            }
-            p->fondo = -1;
-            return;
-        }
-    }
     int en_lista = p->nr < NR;                  // (si no cabe, solo cuenta este)
-    if (en_lista) p->r[p->nr++] = q;
-    tapar_lista(p, p->dyn, &p->ndyn, &q, en_lista);
-    tapar_lista(p, p->per, &p->nper, &q, en_lista);
     p->fondo = -1;
+    if (x0 < PANEL_X) {
+        // una casilla: en este paso solo la pisan sus propios sellos, que son los últimos; la lista larga, solo la de
+        // los que se quedan y si alguno (el cursor) pisa una casilla. Recorrerlo todo por cada casilla hacía que la
+        // tienda con muchos artículos fuera al 60 % de su velocidad al mover el cursor.
+        while (p->ndyn) {
+            const Sello* s = &p->dyn[p->ndyn - 1];
+            if (s->x >= PANEL_X - 40 || fuera(s, &q)) break;
+            const Gid* g = &tienda_gid[s->gid];
+            int sx = s->x + g->dx, sy = s->y + g->dy;
+            if (sx < x0 || sy < y0 || sx + g->w > x1 || sy + g->h > y1) break;
+            --p->ndyn;
+        }
+        if (!p->per_toca || q.x1 <= p->toca.x0 || q.x0 >= p->toca.x1 || q.y1 <= p->toca.y0 || q.y0 >= p->toca.y1) return;
+        if (en_lista) p->r[p->nr++] = q;
+    } else {
+        if (en_lista) p->r[p->nr++] = q;
+        tapar_lista(p, p->dyn, &p->ndyn, &q, en_lista, 0);
+    }
+    tapar_lista(p, p->per, &p->nper, &q, en_lista, x0 < PANEL_X);
 }
 
 // Lo que la tienda redibuja en cada paso: al empezar el paso en esta pantalla se olvida el anterior.
@@ -283,6 +291,16 @@ static void paso_empieza(Pant* p) {
     p->sucia = 0;
     p->ndyn = 0;
     p->fondo = -1;
+}
+
+// Pide ya los patrones de un dibujo del paso que se está haciendo: se suben mientras el juego sigue dibujando, y al
+// publicar el paso ya están casi todos (antes la tienda esperaba a que acabara de subirlos, casi una imagen por paso).
+// Si no hay sitio, no pasa nada: se vuelve a pedir al publicar.
+static uint16_t cargar(int gid);
+static void adelantar(int gid) {
+    // (solo con el paso anterior ya en pantalla: antes habría tres tablas a la vez y no caben)
+    if (gid < tienda_nclaves + 8 && !*(volatile uint8_t*)&T.pend && !T.lleno && !cargar(gid))   // (si ya está, se
+        T.lleno = 1;                                                                            // apunta que se usa)
 }
 
 static void sellar(Pant* p, int gid, int x, int y) {
@@ -298,6 +316,7 @@ static void sellar(Pant* p, int gid, int x, int y) {
     s->gid = (uint16_t)gid;
     s->x = (int16_t)x;
     s->y = (int16_t)y;
+    adelantar(gid);
     s->c0 = p->nr;
     int16_t r = (int16_t)VAR16(0x420);
     s->recorte = (uint8_t)(r < 0 ? 0 : r > 199 ? 199 : r);
@@ -405,14 +424,25 @@ void tienda_bob(uint32_t grafico, int32_t x, int32_t y, uint32_t vuelta) {
         s->c0 = p->nr;
         s->recorte = en_casilla(s) ? PISA_CASILLA : 199;
         p->per_toca = 0;
+        p->toca.x0 = p->toca.y0 = 32000;
+        p->toca.x1 = p->toca.y1 = -32000;
         for (uint8_t i = 0; i < p->nper; ++i)
-            if (p->per[i].recorte == PISA_CASILLA) p->per_toca = 1;
+            if (p->per[i].recorte == PISA_CASILLA) {
+                const Gid* c = &tienda_gid[p->per[i].gid];
+                int x0 = p->per[i].x + c->dx, y0 = p->per[i].y + c->dy;
+                p->per_toca = 1;
+                if (x0 < p->toca.x0) p->toca.x0 = (int16_t)x0;
+                if (y0 < p->toca.y0) p->toca.y0 = (int16_t)y0;
+                if (x0 + c->w > p->toca.x1) p->toca.x1 = (int16_t)(x0 + c->w);
+                if (y0 + c->h > p->toca.y1) p->toca.y1 = (int16_t)(y0 + c->h);
+            }
         return;
     }
     if (vuelta == M6(VUELTA_OBJETO) && p->fondo >= 0 && p->fondo < p->ndyn) {
         int g = gid_de(a | 0x01000000);         // el objeto sobre el fondo de su casilla: una imagen
         if (g >= 0) {
             p->dyn[(uint8_t)p->fondo].gid = (uint16_t)g;
+            adelantar(g);
             p->fondo = -1;
             return;
         }
@@ -540,6 +570,7 @@ void tienda_entrar(void) {
     T.cache0 = (uint16_t)((T.texto0 + TEXTO_N + 7) & ~7);
     T.nu = (uint16_t)((CACHE_FIN - T.cache0) / UC);
     if (T.nu + MEDIA_U + ALTA_U > UNIDADES) T.nu = UNIDADES - MEDIA_U - ALTA_U;
+    T.libres = (uint16_t)(T.nu + MEDIA_U + ALTA_U);
     T.paso = 2;
     T.paso_vis = 1;
     T.iniciando = 1;
@@ -609,15 +640,15 @@ static inline uint16_t unidad_celda(int u) {
     return (uint16_t)(u < MEDIA_U ? MEDIA0 + u * UC : ALTA0 + (u - MEDIA_U) * UC);
 }
 
-static int hueco(int nu) {
+// nu unidades libres seguidas que empiecen en desde..hasta-1.
+static int hueco_en(int desde, int hasta, int nu) {
     int total = T.nu + MEDIA_U + ALTA_U, media = T.nu, alta = T.nu + MEDIA_U;
-    if (nu == 1) {                              // los pequeños, desde el final: que no partan el sitio de los objetos
-        for (int u = total - 1; u >= 0; --u)
-            if (!T.unidad[u]) return u;
-        return -1;
-    }
-    while (T.libre < total && T.unidad[T.libre]) ++T.libre;
-    for (int u = T.libre; u + nu <= total; ++u) {
+    if (hasta > total - nu + 1) hasta = total - nu + 1;
+    // los grandes, de 4 en 4 unidades (contando desde el principio de su zona): se prueban muchos menos sitios
+    unsigned salto = nu >= 3 ? 3 : 0;
+    for (int u = desde; u < hasta; ++u) {
+        unsigned fuera_de = (unsigned)(u - (u >= alta ? alta : u >= media ? media : 0)) & salto;
+        if (fuera_de) { u += (int)(salto - fuera_de); continue; }
         if (u < media && u + nu > media) { u = media - 1; continue; }   // no cruza de una zona a otra
         if (u < alta && u + nu > alta) { u = alta - 1; continue; }
         int k = 0;
@@ -628,16 +659,47 @@ static int hueco(int nu) {
     return -1;
 }
 
+static int hueco(int nu) {
+    int total = T.nu + MEDIA_U + ALTA_U;
+    if (T.libres < nu) return -1;               // (sin recorrer la caché para nada)
+    if (nu == 1) {                              // los pequeños, desde el final: que no partan el sitio de los objetos
+        int u = T.rueda1 ? T.rueda1 - 1 : total - 1;
+        for (int k = total; k; --k, u = u ? u - 1 : total - 1)
+            if (!T.unidad[u]) { T.rueda1 = (uint16_t)(u ? u : total); return u; }
+        return -1;
+    }
+    while (T.libre < total && T.unidad[T.libre]) ++T.libre;
+    int desde = T.rueda > T.libre ? T.rueda : T.libre;
+    int u = hueco_en(desde, total, nu);
+    if (u < 0) u = hueco_en(T.libre, desde, nu);
+    if (u >= 0) T.rueda = (uint16_t)(u + nu);
+    return u;
+}
+
 static void soltar_viejos(void) {
     int total = T.nu + MEDIA_U + ALTA_U;
     T.libre = 0;
+    T.rueda1 = 0;
     for (int u = 0; u < total; ++u) {
         uint16_t g = T.unidad[u];
         if (!g--) continue;
-        if ((int16_t)(T.gid_paso[g] - T.paso_vis) >= 0) continue;   // lo usa la tabla que se ve o la que se hace
+        if ((int16_t)(T.gid_paso[g] - T.paso_vis) >= 0) {   // lo usa la tabla que se ve o la que se hace
+            u += (tienda_gid[g].ncel - 1) / UC;                 // (y sus demás unidades)
+            continue;
+        }
         T.gid_unidad[g] = 0;
-        for (int v = u; v < total && T.unidad[v] == g + 1; ++v) T.unidad[v] = 0;
+        for (int v = u; v < total && T.unidad[v] == g + 1; ++v) { T.unidad[v] = 0; ++T.libres; }
     }
+}
+
+// La copia ya es del vblank al subir ncola (se escribe entera antes).
+static void encolar(uint16_t vram, uint16_t palabras, const uint8_t* src) {
+    Copia* q = &T.cola[T.ncola & (NCOLA - 1)];
+    q->vram = vram;
+    q->palabras = palabras;
+    q->src = src;
+    __asm__ volatile("" : : : "memory");
+    ++T.ncola;
 }
 
 // Celda de la VRAM con los patrones del gid (los pide por DMA si no están); 0 si no caben.
@@ -646,17 +708,15 @@ static uint16_t cargar(int gid) {
     if (T.gid_unidad[gid]) return unidad_celda(T.gid_unidad[gid] - 1);
     const Gid* g = &tienda_gid[gid];
     int nu = (g->ncel + UC - 1) / UC;
-    if (T.ncola >= NCOLA) { ++T.cola_llena; return 0; }
+    if ((uint8_t)(T.ncola - T.icola) >= NCOLA) { ++T.cola_llena; return 0; }
     int u = hueco(nu);
     if (u < 0) { soltar_viejos(); u = hueco(nu); }
     if (u < 0) return 0;
     for (int k = 0; k < nu; ++k) T.unidad[u + k] = (uint16_t)(gid + 1);
+    T.libres = (uint16_t)(T.libres - nu);
     uint16_t c = unidad_celda(u);
     T.gid_unidad[gid] = (uint8_t)(u + 1);
-    Copia* q = &T.cola[T.ncola++];
-    q->vram = (uint16_t)(c * 32);
-    q->palabras = (uint16_t)(g->ncel * 16);
-    q->src = tienda_spr_celdas + (uint32_t)g->celda * 32;
+    encolar((uint16_t)(c * 32), (uint16_t)(g->ncel * 16), tienda_spr_celdas + (uint32_t)g->celda * 32);
     return c;
 }
 
@@ -819,12 +879,9 @@ void tienda_cambio(void) {
         n = sprites_lista(j, n, p->per, p->nper, 1);
         n = sprites_lista(j, n, p->dyn, p->ndyn, 1);
     }
-    if (T.nrecorte && T.ncola < NCOLA) {        // las piezas recortadas, con los demás patrones
-        Copia* q = &T.cola[T.ncola++];
-        q->vram = (uint16_t)((RECORTE0 + j * RECORTE_N) * 32);
-        q->palabras = (uint16_t)(T.nrecorte * 16);
-        q->src = T.recorte;
-    }
+    if (T.nrecorte && (uint8_t)(T.ncola - T.icola) < NCOLA)     // las piezas recortadas, con los demás patrones
+        encolar((uint16_t)((RECORTE0 + j * RECORTE_N) * 32), (uint16_t)(T.nrecorte * 16), T.recorte);
+    T.cola_pend = T.ncola;
     if (n > T.sprites_max) T.sprites_max = (uint16_t)n;
     if (n > 80) n = 80;
     if (!n) poner_sprite(n++, -128, 0, 0, 0);
@@ -835,6 +892,7 @@ void tienda_cambio(void) {
     T.vacia_pend = p->vacia;
     T.paso_pend = T.paso;
     ++T.paso;
+    T.lleno = 0;
     __asm__ volatile("" : : : "memory");
     T.pend = 1;                                 // desde aquí es del vblank
     T.pant[0].sucia = T.pant[1].sucia = 1;      // el paso siguiente en cada pantalla la redibuja
@@ -907,8 +965,7 @@ static void ensenar(void) {
 void tienda_imagen(void) {
     int apagada = !T.encendida;
     for (int m = 0; m < N_MOVILES; ++m) movil_avanza(&T.movil[m]);
-    if (T.pend && T.icola >= T.ncola && (apagada || lineas_quedan() > 20)) {
-        T.icola = T.ncola = 0;
+    if (T.pend && (int8_t)(T.icola - T.cola_pend) >= 0 && (apagada || lineas_quedan() > 20)) {
         ensenar();
         if (apagada) {
             T.encendida = 1;
@@ -929,8 +986,8 @@ void tienda_imagen(void) {
         T.texto_sucio[b] = m;
         if (m) break;
     }
-    if (T.pend) while (T.icola < T.ncola) {
-        Copia* q = &T.cola[T.icola];
+    while (T.icola != *(volatile uint8_t*)&T.ncola) {
+        Copia* q = &T.cola[T.icola & (NCOLA - 1)];
         int n = apagada ? q->palabras : (lineas_quedan() - 2) * PALABRAS_LINEA;
         if (n < 16) break;
         if (n > q->palabras) n = q->palabras;
