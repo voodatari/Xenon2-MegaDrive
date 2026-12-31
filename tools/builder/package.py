@@ -22,6 +22,8 @@ DEPS = Path(os.environ.get("X2MD_DEPS", ROOT.parent / "deps"))
 DEPS_MD = Path(os.environ.get("X2MD_DEPS_MD", ROOT.parent / "deps-md"))
 ZIG = DEPS / "zig" / "zig.exe"
 SGDK = DEPS_MD / "sgdk"
+# Sin -target, zig compila para el procesador de ESTE equipo (AVX...) y el exe se cierra al arrancar en otros.
+CPU = ["-target", "x86_64-windows-gnu", "-mcpu=baseline"]
 VERSION = (ROOT / "md" / "VERSION").read_text(encoding="ascii").strip()
 SALIDA = ROOT / "out" / "builder"
 PAQUETE = SALIDA / ("x2md-builder-" + VERSION)
@@ -53,17 +55,17 @@ def compilar():
     objs = []
     for f in fuentes:
         o = obj / (f.stem + ".o")
-        run([ZIG, "c++", "-std=c++20", "-O2", '-DX2MD_VERSION="%s"' % VERSION, *inc, "-c", f, "-o", o])
+        run([ZIG, "c++", *CPU, "-std=c++20", "-O2", '-DX2MD_VERSION="%s"' % VERSION, *inc, "-c", f, "-o", o])
         objs.append(o)
-    run([ZIG, "cc", "-O2", "-c", imp / "third_party" / "puff" / "puff.c", "-o", obj / "puff.o"])
+    run([ZIG, "cc", *CPU, "-O2", "-c", imp / "third_party" / "puff" / "puff.c", "-o", obj / "puff.o"])
     for n in ("ui2d", "ui2d_fonts"):
-        run([ZIG, "cc", "-O2", "-c", HERE / "ui2d" / (n + ".c"), "-o", obj / (n + ".o")])
+        run([ZIG, "cc", *CPU, "-O2", "-c", HERE / "ui2d" / (n + ".c"), "-o", obj / (n + ".o")])
         objs.append(obj / (n + ".o"))
     run([ZIG, "rc", "/fo", obj / "builder.res", "builder.rc"], cwd=HERE)
-    run([ZIG, "c++", "-O2", "-s", *objs, obj / "puff.o", obj / "builder.res", DEPS / "sdl3" / "lib" / "libSDL3.dll.a",
+    run([ZIG, "c++", *CPU, "-O2", "-s", *objs, obj / "puff.o", obj / "builder.res", DEPS / "sdl3" / "lib" / "libSDL3.dll.a",
          "-Wl,--subsystem,windows", "-o", PAQUETE / "x2md-builder.exe"])
     musica = ROOT / "tools" / "music"
-    run([ZIG, "cc", "-O2", "-s", "-std=c11", "-I", musica / "third_party" / "minimp3", musica / "mp3_dac.c", "-o",
+    run([ZIG, "cc", *CPU, "-O2", "-s", "-std=c11", "-I", musica / "third_party" / "minimp3", musica / "mp3_dac.c", "-o",
          PAQUETE / "mp3_dac.exe"])
     for sobra in PAQUETE.glob("*.pdb"):
         sobra.unlink()
