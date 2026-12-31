@@ -11,6 +11,10 @@
 //      x2md-builder DISCO... --mp3 F --try F.bmp             abre la ventana, construye, guarda cómo queda y sale
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define NOGDI
+#include <windows.h>
 
 #include <algorithm>
 #include <atomic>
@@ -132,38 +136,66 @@ static std::string a_utf8(const std::string& s) {
     return d;
 }
 
+static std::wstring ancho(const std::string& s) {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), n);
+    return w;
+}
+
+// Un argumento de la línea de órdenes, entre comillas según las reglas de Windows.
+static std::wstring citado(const std::wstring& a) {
+    if (!a.empty() && a.find_first_of(L" \t\"") == std::wstring::npos) return a;
+    std::wstring r = L"\"";
+    size_t barras = 0;
+    for (wchar_t c : a) {
+        if (c == L'\\') { ++barras; continue; }
+        r.append(c == L'"' ? barras * 2 + 1 : barras, L'\\');
+        barras = 0;
+        r += c;
+    }
+    r.append(barras * 2, L'\\');
+    return r + L"\"";
+}
+
 // Ejecuta un programa y lleva su salida al registro. Devuelve 1 si termina con 0.
+// Con CreateProcessW y no con SDL, por CREATE_NO_WINDOW: sin él, Windows abre una terminal para Python y para el
+// compilador. Los programas que lancen ellos heredan la consola sin ventana.
 static bool ejecutar(const std::vector<std::string>& orden) {
-    std::vector<const char*> argv;
-    for (auto& a : orden) argv.push_back(a.c_str());
-    argv.push_back(nullptr);
-    SDL_Environment* env = SDL_CreateEnvironment(true);
-    SDL_SetEnvironmentVariable(env, "X2MD_SGDK", u8(g_base / "m68k").c_str(), true);
-    SDL_SetEnvironmentVariable(env, "X2MD_MP3DAC", u8(g_base / "mp3_dac.exe").c_str(), true);
-    SDL_PropertiesID p = SDL_CreateProperties();
-    SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void*)argv.data());
-    SDL_SetPointerProperty(p, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, env);
-    SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_NULL);
-    SDL_SetNumberProperty(p, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
-    SDL_SetBooleanProperty(p, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
-    SDL_Process* pr = SDL_CreateProcessWithProperties(p);
-    SDL_DestroyProperties(p);
-    SDL_DestroyEnvironment(env);
-    if (!pr) {
-        anotar(std::string("cannot run ") + orden[0] + ": " + SDL_GetError());
+    std::wstring linea_orden;
+    for (auto& a : orden) linea_orden += (linea_orden.empty() ? L"" : L" ") + citado(ancho(a));
+    SetEnvironmentVariableW(L"X2MD_SGDK", ancho(u8(g_base / "m68k")).c_str());
+    SetEnvironmentVariableW(L"X2MD_MP3DAC", ancho(u8(g_base / "mp3_dac.exe")).c_str());
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE leer = nullptr, escribir = nullptr;
+    if (!CreatePipe(&leer, &escribir, &sa, 0)) {
+        anotar("cannot run " + orden[0] + ": no pipe");
         return false;
     }
-    SDL_IOStream* sal = SDL_GetProcessOutput(pr);
+    SetHandleInformation(leer, HANDLE_FLAG_INHERIT, 0);
+    HANDLE nada = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = nada;
+    si.hStdOutput = si.hStdError = escribir;
+    PROCESS_INFORMATION pi{};
+    const bool lanzado = CreateProcessW(ancho(orden[0]).c_str(), linea_orden.data(), nullptr, nullptr, TRUE,
+                                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    const DWORD error = lanzado ? 0 : GetLastError();
+    CloseHandle(escribir);
+    CloseHandle(nada);
+    if (!lanzado) {
+        CloseHandle(leer);
+        anotar("cannot run " + orden[0] + ": Windows error " + std::to_string(error));
+        return false;
+    }
     std::string linea, causa;
     char buf[512];
     for (;;) {
-        size_t n = SDL_ReadIO(sal, buf, sizeof buf);
-        if (!n) {
-            if (SDL_GetIOStatus(sal) != SDL_IO_STATUS_NOT_READY) break;
-            SDL_Delay(20);
-            continue;
-        }
-        for (size_t i = 0; i < n; ++i) {
+        DWORD n = 0;
+        if (!ReadFile(leer, buf, sizeof buf, &n, nullptr) || !n) break;    // fin: ha cerrado su salida
+        for (DWORD i = 0; i < n; ++i) {
             if (buf[i] == '\n') {
                 if (linea.compare(0, 7, "error: ") == 0) causa = a_utf8(linea.substr(7));   // build_rom.py
                 anotar(a_utf8(linea));
@@ -172,9 +204,12 @@ static bool ejecutar(const std::vector<std::string>& orden) {
         }
     }
     if (!linea.empty()) anotar(a_utf8(linea));
-    int codigo = -1;
-    SDL_WaitProcess(pr, true, &codigo);
-    SDL_DestroyProcess(pr);
+    DWORD codigo = 1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    GetExitCodeProcess(pi.hProcess, &codigo);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseHandle(leer);
     if (codigo && !causa.empty()) motivo(causa);    // lo que se enseña en la ventana
     return codigo == 0;
 }

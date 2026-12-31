@@ -1,3 +1,6 @@
+The icon of x2md-builder.exe (xenon2.ico, the same as Xenon 2 Megablast: Enhanced Recomp) is the first player's ship of
+Xenon 2 Megablast, taken from a screenshot of the game. It belongs to its owners and is here only to identify the program.
+
 Programs and code by others in the ROM builder package:
 
 - SDL 3.4 (zlib licence): SDL3.dll. https://libsdl.org
