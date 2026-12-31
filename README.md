@@ -131,10 +131,12 @@ The documentation and the messages are in English; the comments in the source co
 | `tools/builder/` | The ROM builder window and its packaging |
 | `tools/import/`, `tools/recomp/` | Disk importer and 68000 translator from Enhanced Recomp |
 | `tools/bench68k/`, `measurements/` | Test bench and measurement scripts |
-| `knowledge/` | Notes on the original game |
 
 `tools/builder/accesses.zip` records which addresses of the game were read, written or run in the test games.
 It holds no bytes of the game.
+
+The research notes on the original Amiga game are in
+[Enhanced Recomp](https://github.com/voodatari/Xenon2-Enhanced-Recomp/tree/main/docs/re-notes).
 
 ## Credit
 

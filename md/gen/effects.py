@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Efectos de sonido con el FM del YM2612 y el ruido del PSG, imitando los de Paula (md/port/effects.c).
 
-El juego tiene 41 efectos (knowledge/re-notes/audio-notes.md §3): 23 "sintéticos" ($00-$16: un trozo de muestra
+El juego tiene 41 efectos (Enhanced Recomp, docs/re-notes/audio-notes.md §3): 23 "sintéticos" ($00-$16: un trozo de muestra
 en bucle, casi siempre ruido, con barridos de periodo y envolvente de volumen por imagen) y 18 muestras ($80-$91,
 explosiones y disparos grabados). Aquí, con la copia del juego del jugador:
 - se imita el controlador de efectos ($1B540, una vez por VBL) para saber periodo, volumen y forma de onda de cada

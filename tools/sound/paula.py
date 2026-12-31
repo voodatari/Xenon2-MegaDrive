@@ -4,7 +4,7 @@
 Mega Drive: toma las escrituras a los registros de audio que registra el banco (bench.exe --modo amiga --paula F) y
 las muestras de la memoria del juego, y escribe un WAV.
 
-Lo que el motor de sonido del juego necesita (knowledge/re-notes/audio-notes.md):
+Lo que el motor de sonido del juego necesita (Enhanced Recomp, docs/re-notes/audio-notes.md):
 - LC y LEN se toman al arrancar el DMA del canal y al acabar cada vuelta del búfer;
 - el periodo se lee en cada muestra (una muestra cada PER ciclos de 3,546895 MHz en PAL);
 - volumen 0-64 (bits 0-6 de AUDxVOL, 64 o más = 64); sin modulación entre canales;
