@@ -186,7 +186,7 @@ Mega Drive's memory. What touched the Amiga's hardware is done by our own driver
 - Check of each optimisation: with the `--depurar` ROM, 56 captures of 4 games (levels 1, 3, 4 and 5) identical pixel by
   pixel to the previous ones, the same number of steps and the same game memory step by step.
 
-## ROM builder (`tools/builder/`, preview 0.2)
+## ROM builder (`tools/builder/`, preview 0.2.1)
 
 `x2md-builder.exe`: window in English with the look of the PC port, drawn by the CPU (`ui2d/`, copied from the port) and
 put with SDL3 on the window surface, without a 3D card. It imports the disks with the port's importer

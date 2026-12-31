@@ -1,11 +1,13 @@
-Xenon 2 Megablast for Mega Drive - ROM builder (preview 0.2)
-============================================================
+Xenon 2 Megablast for Mega Drive - ROM builder (preview 0.2.1)
+==============================================================
 
 This program makes the ROM on your PC from YOUR copy of the game. It contains nothing from the game and no music.
 The ROM it makes does contain game data: it is for you only, do not share it.
 
 What you need
 -------------
+Windows 10 or 11, 64-bit, on any 64-bit processor. Nothing has to be installed.
+
 1. The original Amiga release, PAL version (SPS 0297): the ADF of disk 1 and of disk 2, or an LHA / DMS / IPF that
    holds them. Other versions are not accepted.
 2. The Megablast MP3 (Bomb the Bass): 01-Megablast.mp3 from the music folder of Xenon 2 Megablast: Enhanced Recomp.

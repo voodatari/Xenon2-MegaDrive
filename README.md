@@ -5,10 +5,10 @@ code runs on the console's 68000, and everything that used the Amiga's chips is 
 scroll planes, hardware sprites and DMA on the VDP, the Z80 and the YM2612 for sound. It is not a software frame buffer
 turned into tiles.
 
-**Preview version 0.2.** It needs **your own copy of the Amiga disks** and the *Megablast* MP3. This repository contains no
+**Preview version 0.2.1.** It needs **your own copy of the Amiga disks** and the *Megablast* MP3. This repository contains no
 data of the game, and no ready-made ROM exists: the ROM builder makes it on your PC.
 
-**[Download the ROM builder](https://github.com/voodatari/Xenon2-MegaDrive/releases/download/v0.2.0-preview/x2md-builder-0.2-windows.zip)** (Windows, 64-bit, 30 MB) ·
+**[Download the ROM builder](https://github.com/voodatari/Xenon2-MegaDrive/releases/download/v0.2.1-preview/x2md-builder-0.2.1-windows.zip)** (Windows, 64-bit, 30 MB) ·
 [All releases](https://github.com/voodatari/Xenon2-MegaDrive/releases/latest)
 
 ## See it running
@@ -29,9 +29,10 @@ a second, but browsers do not always play pictures that fast: the videos do.
 
 ## Make your ROM
 
-1. Download `x2md-builder-0.2-windows.zip` from the releases of this repository and unzip the whole of it into a folder
+1. Download `x2md-builder-0.2.1-windows.zip` from the releases of this repository and unzip the whole of it into a folder
    you can write to.
-2. Run `x2md-builder.exe` (Windows, 64-bit). No 3D card is needed and nothing has to be installed.
+2. Run `x2md-builder.exe` (Windows 10 or 11, 64-bit, any 64-bit processor). No 3D card is needed and nothing has to be
+   installed.
 3. Choose your disks (or drop them on the window) and your `01-Megablast.mp3`.
 4. Press **Build ROM**. It takes about half a minute. The ROM is `output\Xenon2-MegaDrive.bin`.
 
@@ -147,7 +148,7 @@ Sans fonts (SIL Open Font License).
 
 No game files are in this repository or its releases: no disks, code, graphics or music of Xenon 2 Megablast, and no
 ROM. The builder works only from disk images you own. The pictures and videos show the game running, with its graphics
-and with *Megablast*; those belong to their owners. Xenon 2 Megablast belongs to its authors and publishers; this
+and with *Megablast*, and the builder's icon is the game's ship; those belong to their owners. Xenon 2 Megablast belongs to its authors and publishers; this
 project is not affiliated with them.
 
 Free software under the **GNU General Public License, version 3 or later** ([`LICENSE`](LICENSE)). Third-party
